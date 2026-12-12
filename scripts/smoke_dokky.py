@@ -147,7 +147,7 @@ def main():
                 "bootstrap": bootstrap,
             }
         elif path == "auth/start":
-            value = {"authorize_url": "https://dokky.goshkow.com/oauth/authorize?test=1"}
+            value = {"authorize_url": "https://dokky.dev/oauth/authorize?test=1"}
         elif path == "cloud/preferences":
             preferences.update(body)
             value = preferences
@@ -402,7 +402,7 @@ def main():
             page.evaluate(
                 """failed => {
               const original=window.fetch;
-              window.fetch=(url,options)=>String(url).endsWith('/chats/chat_1/messages?limit=100')?new Promise(resolve=>{
+              window.fetch=(url,options)=>String(url).endsWith('/chats/chat_1/messages?limit=40')?new Promise(resolve=>{
                 window.releaseOldChat=()=>{window.fetch=original;resolve(new Response(JSON.stringify(failed?{detail:'Запоздалая ошибка'}:{items:[{id:'stale',role:'assistant',content:'Запоздалый ответ'}],next_cursor:null}),{status:failed?503:200,headers:{'Content-Type':'application/json'}}));};
               }):original(url,options);
               void openChat(dokkyState.chats[0]);

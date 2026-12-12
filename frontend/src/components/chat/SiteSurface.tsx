@@ -1,10 +1,11 @@
 import { Cloud, Monitor } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { atRest, LEAD, stepEdge, TRAIL, type SpringEdge } from '../../lib/spring';
 import { reducedMotion } from '../../lib/motion';
 import { createPortal } from 'react-dom';
 import { appColor, glassActive, nextFade, useNativeTiles, type GlassFade } from '../../lib/glass';
 import { useFieldHost } from '../../state/field';
+import { SurfaceIcon } from '../sidebar/SurfaceIcon';
 import { siteFieldHeight } from '../../state/siteField';
 import { useConnection } from '../../state/connection';
 import { bindFrame, closeSurfaceOverlay, command, openSurfaceWorkspace, pressSurfaceTab, reloadSurface, sendLayout, setLayoutProvider, setSurfaceProduct, surface, useSurface, type SiteTabs, type SurfaceBox } from '../../state/surface';
@@ -239,7 +240,7 @@ export function HomeTabs({ tabs }: { tabs: SiteTabs }) {
           }}
         >
           {tab.icon && tab.iconW > 0 && (
-            <span className="surface-icon" aria-hidden="true" style={{ '--icon': `url("${tab.icon}")`, width: tab.iconW, height: tab.iconW, opacity: tab.iconO } as CSSProperties} />
+            <SurfaceIcon icon={tab.icon} fallback={null} style={{ width: tab.iconW, height: tab.iconW, opacity: tab.iconO }} />
           )}
           {tab.text}
         </button>

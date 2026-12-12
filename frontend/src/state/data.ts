@@ -8,6 +8,7 @@ import {
 import { loadLimits, resetLimits } from './limits';
 import { setPanel, setPanelPersistence } from './panels';
 import { notify } from './overlay';
+import { resetSkills } from './skills';
 import { applyAppearance, ui, type Scope } from './ui';
 
 export interface DataState {
@@ -31,6 +32,7 @@ export interface DataState {
 }
 
 const OPEN_KEY = 'koddi-open-projects';
+const SEEN_KEY = 'koddi-seen-projects';
 const LAST_KEY = 'koddi-last-project';
 const SCOPE_KEY = 'koddi-product-scope';
 
@@ -51,6 +53,16 @@ export const data = createStore<DataState>({
   lastProjectId: Number(readText(LAST_KEY)) || null,
 });
 
+let skillsAccount = '';
+data.subscribe(() => {
+  const account = data.get().account;
+  const key = account?.authenticated ? `user:${String(account.user?.id ?? '')}` : account?.internal_test ? 'test' : '';
+  if (key !== skillsAccount) {
+    skillsAccount = key;
+    resetSkills();
+  }
+});
+
 export const useData = <S,>(selector: (state: DataState) => S): S => useStore(data, selector);
 
 export const isReady = (account: Account | null): boolean => Boolean(account?.authenticated || account?.internal_test);
@@ -63,6 +75,16 @@ export function setProjectOpen(id: number | string, open: boolean): void {
   const next = [...items];
   data.set({ openProjects: next });
   writeJson(OPEN_KEY, next);
+}
+
+/** Новая папка сразу раскрыта, откуда бы она ни появилась: из диалога, из окна выбора или от агента. */
+function openNewProjects(projects: Project[]): void {
+  const ids = projects.map((project) => String(project.id));
+  const seen = readJson<string[] | null>(SEEN_KEY, null);
+  // прежние папки остаются такими, какими их оставили; если их ещё ни разу не трогали - раскрываем все
+  const known = seen ?? (readJson<string[] | null>(OPEN_KEY, null) ? ids : []);
+  for (const id of ids) if (!known.includes(id)) setProjectOpen(id, true);
+  if (!seen || seen.length !== ids.length || ids.some((id) => !seen.includes(id))) writeJson(SEEN_KEY, ids);
 }
 
 export function rememberProject(project: Project | null): void {
@@ -122,6 +144,7 @@ export async function loadLocal(includeModels = true): Promise<void> {
     includeModels ? api<ModelOption[]>('/api/models/options') : Promise.resolve(null),
     api<ModeOption[]>('/api/modes'),
   ]);
+  openNewProjects(projects);
   data.set({ projects, localChats: chats, modes, ...(models ? { models } : {}) });
   applySettings({ ...defaultSettings, ...settings });
 }

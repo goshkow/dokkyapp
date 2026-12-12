@@ -21,6 +21,9 @@ const TARGETS: ReadonlyArray<readonly [string, Anchor]> = [
   ['#ai-search-surface', 'center'],
 ];
 
+/** Затемнения краёв ленты: колонка сужается сразу, а текст ещё едет за её прежним краем, и затемнение должно его накрывать. */
+const FADES = ['.chat-edge-fade-top', '.chat-edge-fade-bottom'] as const;
+
 const edge = (rect: DOMRect, anchor: Anchor): number => (anchor === 'left' ? rect.left : anchor === 'right' ? rect.right : rect.left + rect.width / 2);
 
 /** Положение каждого элемента сейчас, вместе с идущими анимациями: так прерванное движение продолжается без скачка. */
@@ -29,6 +32,10 @@ export function snapshotLayout(): Snapshot {
   for (const [selector, anchor] of TARGETS) {
     const node = document.querySelector(selector);
     if (node) taken.set(selector, edge(node.getBoundingClientRect(), anchor));
+  }
+  for (const selector of FADES) {
+    const rect = document.querySelector(selector)?.getBoundingClientRect();
+    if (rect?.width) taken.set(`${selector}:left`, rect.left).set(`${selector}:right`, rect.right);
   }
   return taken;
 }
@@ -43,6 +50,18 @@ export function playFlip(before: Snapshot, duration: number, easing: string): vo
     const shift = was - edge(node.getBoundingClientRect(), anchor);
     if (Math.abs(shift) < 0.5) continue;
     node.animate([{ transform: `translateX(${shift}px)` }, { transform: 'translateX(0)' }], { duration, easing, composite: 'add' });
+  }
+  for (const selector of FADES) {
+    const node = document.querySelector(selector);
+    const left = before.get(`${selector}:left`);
+    const right = before.get(`${selector}:right`);
+    if (!node || left === undefined || right === undefined) continue;
+    // переходы самого затемнения (прозрачность, рост от края) не трогаем, отменяем только прежнее движение
+    for (const running of node.getAnimations()) if (running.id === 'edge-flip') running.cancel();
+    const rect = node.getBoundingClientRect();
+    const from = { left: `${Math.min(0, left - rect.left)}px`, right: `${Math.min(0, rect.right - right)}px` };
+    if (from.left === '0px' && from.right === '0px') continue;
+    node.animate([from, { left: '0px', right: '0px' }], { duration, easing, id: 'edge-flip' });
   }
   kickGlass();
 }

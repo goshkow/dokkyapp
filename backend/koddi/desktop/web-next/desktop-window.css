@@ -24,7 +24,7 @@ html.glass.desktop-window #shell:not(.right-collapsed) .inspector-heading { min-
     color:HighlightText; background:Highlight;
   }
 }
-/* macOS: в верхней строке сайдбара стоят системные кнопки окна и навигация, знак с названием и плашкой
+/* macOS: в верхней строке сайдбара стоят системные кнопки окна и навигация, знак с названием и переключателем
    режима переехали во вторую строку под ними; справа место под кнопки Windows не нужно */
 html.platform-mac {
   --caption-width: 0px;
@@ -43,5 +43,6 @@ html.platform-mac .shell-controls-right { right: calc(var(--lights-left) - 6px);
 html.platform-mac .chat-header { padding-inline: var(--lights-left); }
 html.platform-mac .chat-header .ai-product-switch { top: calc(var(--lights-center) - 15px); }
 html.platform-mac .side-top { height: calc(var(--controls-h) + var(--brand-row-h)); align-items: flex-end; padding: 0 4px; }
-html.platform-mac .side-top > .brand { box-sizing: border-box; width: 100%; height: 34px; padding: 0 8px 4px; }
-html.platform-mac .side-top .mode-badge { margin-left: auto; }
+/* правый край переключателя - ровно над краем плиток разделов */
+html.platform-mac .side-top > .brand { box-sizing: border-box; width: 100%; height: 34px; padding: 0 2px 4px 8px; }
+html.platform-mac .side-top .mode-switch { margin-left: auto; }

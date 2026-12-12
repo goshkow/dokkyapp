@@ -1,6 +1,6 @@
 import { cloudPath, del, patch, post } from '../lib/api';
 import type { Account, Chat, Project } from '../lib/types';
-import { data, isReady, lastProject, loadCloud, loadLocal, setScope } from './data';
+import { data, isReady, lastProject, loadCloud, loadLocal, setProjectOpen, setScope } from './data';
 import { confirmDialog, inputDialog, notify } from './overlay';
 import { setSurfaceProduct, surface } from './surface';
 import { ui, type Scope } from './ui';
@@ -81,9 +81,10 @@ export async function switchScope(scope: Scope): Promise<void> {
 setScopeRestorer(switchScope);
 
 export async function createProject(): Promise<Project | null> {
-  const value = await inputDialog('Новый проект', [{ name: 'name', label: 'Название', required: true }], 'Создать');
+  const value = await inputDialog('Создать проект', [{ name: 'name', label: 'Название', required: true }], 'Создать');
   if (!value) return null;
   const project = await post<Project>('/api/projects/create-empty', value);
+  setProjectOpen(project.id, true);
   await loadLocal(false);
   newChat(project);
   return project;
@@ -94,11 +95,30 @@ export async function openFolder(): Promise<void> {
     window.location.href = 'koddi://open-folder';
     return;
   }
-  const value = await inputDialog('Открыть проект', [{ name: 'path', label: 'Путь к папке', placeholder: 'C:\\Projects\\MyProject', required: true }]);
+  const value = await inputDialog('Открыть проект', [{ name: 'path', label: 'Путь к папке', placeholder: 'C:\\Projects\\MyProject', required: true }], 'Открыть');
   if (!value) return;
   const project = await post<Project>('/api/projects', value);
+  setProjectOpen(project.id, true);
   await loadLocal(false);
   newChat(project);
+}
+
+const folderSelections = new Map<string, { resolve: (project: Project | null) => void; reject: (error: Error) => void }>();
+
+/** Выбор папки для текущего чата без перехода в новый. */
+export async function selectWorkspaceFolder(): Promise<Project | null> {
+  if (window.koddiDesktop || navigator.userAgent.includes('QtWebEngine')) {
+    const request = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      folderSelections.set(request, { resolve, reject });
+      window.location.href = `koddi://open-folder?select=${request}`;
+    });
+  }
+  const value = await inputDialog('Открыть проект', [{ name: 'path', label: 'Путь к папке', required: true }], 'Открыть');
+  if (!value) return null;
+  const project = await post<Project>('/api/projects', value);
+  setProjectOpen(project.id, true);
+  return project;
 }
 
 /** Папку проекта перенесли или переименовали: чаты остаются у проекта. */
@@ -119,6 +139,13 @@ export function bindHostCallbacks(): void {
     void loadLocal(false).then(() => newChat(project));
   };
   (window as unknown as Record<string, unknown>).koddiProjectOpenFailed = (error: string) => notify(`Не удалось открыть папку: ${error}`, true);
+  (window as unknown as Record<string, unknown>).koddiProjectSelected = (request: string, project: Project | null, error: string | null) => {
+    const pending = folderSelections.get(request);
+    if (!pending) return;
+    folderSelections.delete(request);
+    if (error) pending.reject(new Error(`Не удалось открыть папку: ${error}`));
+    else pending.resolve(project);
+  };
 }
 
 export const accountName = (account: Account | null): string => account?.user?.display_name?.trim() ?? '';

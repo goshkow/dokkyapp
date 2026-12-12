@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { copyText } from '../../lib/clipboard';
 import { Popover } from './Popover';
-import { mod } from '../../lib/platform';
+import { isMac, isWindows, mod } from '../../lib/platform';
 import { markdownHooks } from '../../lib/markdown';
 import { ui } from '../../state/ui';
 
@@ -76,6 +76,13 @@ function buildEntries(target: Element): Entry[] {
   const href = link && /^https?:/i.test(link.href) ? link.href : '';
   const text = selectedText(editable);
   const entries: Entry[] = [];
+  const path = target.closest<HTMLElement>('a[data-target]')?.dataset.target;
+  if (path) {
+    entries.push({ label: 'Открыть', run: () => markdownHooks.openProjectFile?.(path) });
+    entries.push({ label: 'Открыть в…', run: () => markdownHooks.openProjectFile?.(path, 'choose') });
+    entries.push({ label: isMac() ? 'Показать в Finder' : isWindows() ? 'Показать в Проводнике' : 'Показать в папке', run: () => markdownHooks.openProjectFile?.(path, 'reveal') });
+    entries.push({ label: 'Копировать путь', run: async (event) => { await copyText(path, event as MouseEvent, 'Путь скопирован'); } });
+  }
   if (href) {
     // в режиме кода у ссылки два пути: вкладка браузера рабочей области или системный браузер
     if (ui.get().scope === 'development' && markdownHooks.openLink) {

@@ -4,9 +4,10 @@ import json
 import os
 import logging
 import re
+import sqlite3
 from typing import Any
 
-from koddi.storage.db import db, get_setting
+from koddi.storage.db import db, get_setting, is_locked
 
 
 LOGGER = logging.getLogger("koddi")
@@ -62,11 +63,17 @@ def log_event(level: str, event: str, message: str, data: dict[str, Any] | None 
     data = redact(data or {})
     message = str(redact(message))
     getattr(LOGGER, level.lower(), LOGGER.info)("%s: %s %s", event, message, data)
-    with db() as conn:
-        conn.execute(
-            "INSERT INTO logs(level, event, message, data_json, owner_id) VALUES (?, ?, ?, ?, ?)",
-            (level.upper(), event, message, json.dumps(data, ensure_ascii=False, default=str), log_owner()),
-        )
+    try:
+        # журнал не ждёт занятую базу и не роняет работу, которую описывает: строка уже есть в файле лога
+        with db(timeout=2) as conn:
+            conn.execute(
+                "INSERT INTO logs(level, event, message, data_json, owner_id) VALUES (?, ?, ?, ?, ?)",
+                (level.upper(), event, message, json.dumps(data, ensure_ascii=False, default=str), log_owner()),
+            )
+    except sqlite3.OperationalError as exc:
+        if not is_locked(exc):
+            raise
+        LOGGER.warning("logs: база занята, запись только в файле")
 
 
 def list_logs(limit: int = 200) -> list[dict[str, Any]]:

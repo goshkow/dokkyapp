@@ -190,8 +190,12 @@ async def test_recovered_session_is_checked_after_recovery_not_against_stale_cac
         assert pending_request == original_pending
         assert sum(message.get("content") == "Следующая задача" for message in state["requests"][1]["messages"]) == 1
     actual = state["requests"][0]["tools"]
-    actual[0]["function"]["name"] = "computer__use"
-    assert actual[0]["function"] == pinned["function"]
+    assert actual[0]["function"]["name"] == "computer.use"
+    if has_pending:
+        actual[0]["function"]["name"] = "computer__use"
+        assert actual[0]["function"] == pinned["function"]
+    else:
+        assert actual[0]["function"] == TOOL_SCHEMAS_BY_NAME["computer.use"]["function"]
 
 
 def test_sessions_pinned_before_code_intelligence_upgrade_stay_compatible():

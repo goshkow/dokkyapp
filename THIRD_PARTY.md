@@ -19,6 +19,8 @@
 | pi-heif (BSD-3-Clause), внутри libheif и libde265 как отдельные библиотеки (LGPL-3.0) | `pi_heif-*.dist-info/licenses/` |
 | agent-desktop 1.2.0 (Apache-2.0, управление приложениями) | `third_party/agent-desktop/LICENSE` |
 | Leaflet 1.9.4 (BSD-2-Clause) | `backend/koddi/desktop/web-next/assets/licenses/leaflet-LICENSE` |
+| OpenUI 0.2.2 (MIT, Thesys), блоки ответа | `frontend/public/dokky-ui/openui/LICENSE` |
+| Lucide Static (ISC) и Tabler Icons (MIT), иконки блоков ответа | `frontend/public/dokky-ui/icons/LICENSE`, `TABLER-LICENSE` |
 
 Плитки карты - © участники OpenStreetMap (ODbL). Приложение берёт их через свой
 сервер-посредник и подписывает источник прямо на карте.

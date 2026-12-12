@@ -17,9 +17,13 @@ export interface BrowserFrame {
   src: string;
   width: number;
   height: number;
+  device: BrowserDevice;
   url: string;
   title: string;
 }
+
+/** Экран, который изображает страница: одинаков для агента и для панели. */
+export type BrowserDevice = 'desktop' | 'tablet' | 'phone' | 'custom';
 
 interface BrowserState {
   sessions: BrowserSession[];
@@ -72,7 +76,7 @@ async function pullFrame(): Promise<void> {
     if (!response.ok) throw new Error(`Кадр не получен: ${response.status}`);
     const blob = await response.blob();
     if (browser.get().active !== id) return;
-    const [width, height] = (response.headers.get('x-browser-size') ?? '1280x800').split('x').map(Number);
+    const [width, height] = (response.headers.get('x-browser-size') ?? '1280x720').split('x').map(Number);
     const decode = (name: string) => {
       try {
         return decodeURIComponent(response.headers.get(name) ?? '');
@@ -80,7 +84,7 @@ async function pullFrame(): Promise<void> {
         return '';
       }
     };
-    setFrame({ sessionId: id, src: URL.createObjectURL(blob), width: width || 1280, height: height || 800, url: decode('x-browser-url'), title: decode('x-browser-title') });
+    setFrame({ sessionId: id, src: URL.createObjectURL(blob), width: width || 1280, height: height || 720, device: (response.headers.get('x-browser-device') as BrowserDevice) || 'desktop', url: decode('x-browser-url'), title: decode('x-browser-title') });
     if (browser.get().error) browser.set({ error: '' });
   } catch (error) {
     browser.set({ error: (error as Error).message });
@@ -150,9 +154,9 @@ export function sendBrowserInput(payload: Record<string, unknown>, { quiet = fal
   return inputQueue;
 }
 
-/** Размер страницы повторяет размер панели: без полос по краям и без мелкого шрифта. */
-export function fitBrowser(width: number, height: number): void {
-  void sendBrowserInput({ kind: 'resize', width: Math.round(width), height: Math.round(height) }, { quiet: true });
+/** Человек переключил экран: страница перестраивается для всех, агент дальше видит её такой же. */
+export function setBrowserDevice(device: BrowserDevice, rotated = false): void {
+  void sendBrowserInput({ kind: 'resize', device, rotated });
 }
 
 export async function closeBrowser(id: number): Promise<void> {

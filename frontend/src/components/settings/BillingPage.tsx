@@ -55,7 +55,7 @@ export function BillingPage({ say }: { say: Say }) {
   const name = current?.plan_name || planName(id, catalog);
   const left = remaining ?? current?.remaining_percent ?? null;
   const reset = resetFromCatalog(catalog);
-  const note = current?.unlimited ? 'Без ограничений' : current?.trial ? 'Пробный период' : current?.expires_at && current.paid_active ? `Действует до ${date(current.expires_at)}` : id === 'free' ? 'Бесплатный тариф' : undefined;
+  const note = current?.unlimited ? 'Без ограничений' : current?.trial && !current.paid_active ? 'Пробный период' : current?.expires_at && current.paid_active ? `Действует до ${date(current.expires_at)}` : id === 'free' ? 'Бесплатный тариф' : undefined;
   return <>
     {current && (
       <div className="billing-current">

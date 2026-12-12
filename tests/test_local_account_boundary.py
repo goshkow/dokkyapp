@@ -21,10 +21,26 @@ def test_local_chat_routes_reject_old_account(isolated):
     client = TestClient(create_app())
     assert client.get(f"/api/chats/{isolated}/messages").status_code == 200
     storage.set_setting("dokky_user", {"id": "b"})
-    for suffix in ("messages", "turn/events", "turn", "plan", "export", "changes"):
+    for suffix in ("messages", "messages/timeline", "turn/events", "turn", "plan", "export", "changes"):
         assert client.get(f"/api/chats/{isolated}/{suffix}").status_code == 404
     assert client.post(f"/api/chats/{isolated}/turn/cancel").status_code == 404
     assert client.get("/api/chats").json() == []
+
+
+def test_timeline_lists_only_user_questions_and_pages(isolated):
+    with storage.db() as conn:
+        first = conn.execute("INSERT INTO messages(chat_id,role,content) VALUES (?,'user',?)", (isolated, "а" * 300)).lastrowid
+        conn.execute("INSERT INTO messages(chat_id,role,content) VALUES (?,'assistant','ответ')", (isolated,))
+        second = conn.execute("INSERT INTO messages(chat_id,role,content) VALUES (?,'user','следующий вопрос')", (isolated,)).lastrowid
+    client = TestClient(create_app())
+    first_page = client.get(f"/api/chats/{isolated}/messages/timeline?limit=1").json()
+    assert [row["id"] for row in first_page["items"]] == [second]
+    assert first_page["before"] == second
+    next_page = client.get(f"/api/chats/{isolated}/messages/timeline?limit=1&before={second}").json()
+    assert [row["id"] for row in next_page["items"]] == [first]
+    assert len(next_page["items"][0]["content"]) == 240
+    assert next_page["before"] is None
+    assert client.get(f"/api/chats/{isolated}/messages/timeline?limit=101").status_code == 422
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 from typing import Any
 
@@ -14,12 +15,25 @@ class SkillError(ValueError):
     pass
 
 
+def _owner(owner: str | None = None) -> str:
+    from koddi.policy.account import local_owner
+
+    # метка не должна совпадать ни с одним идентификатором аккаунта
+    return "user:" + (local_owner() if owner is None else owner)
+
+
+def _visible_owner(owner: str) -> tuple[str, str, str]:
+    return "", "__legacy__", owner
+
+
 def ensure_builtin() -> None:
     """Стандартные навыки появляются сами и обновляются с версией каталога; пользовательские с тем же именем не трогаются."""
     from koddi.skills.catalog import BUILTIN, METADATA, VERSION
 
     with db() as conn:
-        rows = {row["name"]: json.loads(row["workflow_json"] or "{}") for row in conn.execute("SELECT name, workflow_json FROM skills")}
+        rows = {row["name"]: json.loads(row["workflow_json"] or "{}") for row in conn.execute(
+            "SELECT name, workflow_json FROM skills WHERE owner_id IN ('', '__legacy__') ORDER BY owner_id"
+        )}
         for item in BUILTIN:
             existing = rows.get(item["name"])
             if existing is not None and not existing.get("builtin"):
@@ -32,20 +46,23 @@ def ensure_builtin() -> None:
             }
             conn.execute(
                 """
-                INSERT INTO skills(name, description, workflow_json) VALUES (?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET description=excluded.description, workflow_json=excluded.workflow_json
+                INSERT INTO skills(owner_id, name, description, workflow_json) VALUES ('', ?, ?, ?)
+                ON CONFLICT(owner_id, name) DO UPDATE SET description=excluded.description, workflow_json=excluded.workflow_json
                 """,
                 (item["name"], item["description"], json.dumps(workflow, ensure_ascii=False)),
             )
 
 
 def create_skill(
-    name: str, description: str, workflow: dict[str, Any], task_id: int | None = None, *, skill_id: int | None = None
+    name: str, description: str, workflow: dict[str, Any], task_id: int | None = None, *, skill_id: int | None = None,
+    create_only: bool = False,
 ) -> dict:
     """Создаёт или меняет пользовательский навык. Стандартные менять нельзя: их можно скопировать под другим именем."""
     name = str(name).strip()
     if not name or len(name) > 80:
         raise SkillError("Название навыка: от 1 до 80 знаков")
+    owner = _owner()
+    ensure_builtin()
     workflow = dict(workflow or {})
     workflow.pop("builtin", None)
     instructions = str(workflow.get("instructions") or "").strip()
@@ -54,11 +71,16 @@ def create_skill(
     if instructions:
         workflow["instructions"] = instructions
     with db() as conn:
-        clash = conn.execute("SELECT id, workflow_json FROM skills WHERE name=?", (name,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        clash = conn.execute("SELECT id, workflow_json, owner_id FROM skills WHERE name=? AND owner_id IN (?, ?, ?)",
+                             (name, *_visible_owner(owner))).fetchone()
         if clash and json.loads(clash["workflow_json"] or "{}").get("builtin"):
             raise SkillError("Так называется стандартный навык. Выберите другое название")
+        if create_only and clash:
+            raise SkillError("Навык с таким названием уже есть. Выберите другое название")
         if skill_id is not None:
-            current = conn.execute("SELECT workflow_json FROM skills WHERE id=?", (skill_id,)).fetchone()
+            current = conn.execute("SELECT workflow_json FROM skills WHERE id=? AND owner_id IN (?, ?, ?)",
+                                   (skill_id, *_visible_owner(owner))).fetchone()
             if not current:
                 raise SkillError("Навык не найден")
             if json.loads(current["workflow_json"] or "{}").get("builtin"):
@@ -71,34 +93,39 @@ def create_skill(
             )
             row = conn.execute("SELECT * FROM skills WHERE id=?", (skill_id,)).fetchone()
         else:
-            conn.execute(
-                """
-                INSERT INTO skills(name, description, workflow_json, created_from_task_id)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET description=excluded.description, workflow_json=excluded.workflow_json
-                """,
-                (name, description, json.dumps(workflow, ensure_ascii=False), task_id),
-            )
-            row = conn.execute("SELECT * FROM skills WHERE name=?", (name,)).fetchone()
+            if clash:
+                conn.execute("UPDATE skills SET description=?, workflow_json=? WHERE id=?",
+                             (description, json.dumps(workflow, ensure_ascii=False), clash["id"]))
+                row = conn.execute("SELECT * FROM skills WHERE id=?", (clash["id"],)).fetchone()
+            else:
+                cur = conn.execute(
+                    "INSERT INTO skills(owner_id, name, description, workflow_json, created_from_task_id) VALUES (?, ?, ?, ?, ?)",
+                    (owner, name, description, json.dumps(workflow, ensure_ascii=False), task_id),
+                )
+                row = conn.execute("SELECT * FROM skills WHERE id=?", (cur.lastrowid,)).fetchone()
     return _skill_dict(row)
 
 
 def delete_skill(skill_id: int) -> None:
+    owner = _owner()
     with db() as conn:
-        row = conn.execute("SELECT workflow_json FROM skills WHERE id=?", (skill_id,)).fetchone()
+        row = conn.execute("SELECT workflow_json FROM skills WHERE id=? AND owner_id IN (?, ?, ?)",
+                           (skill_id, *_visible_owner(owner))).fetchone()
         if row and json.loads(row["workflow_json"] or "{}").get("builtin"):
             raise SkillError("Стандартный навык удалить нельзя")
-        conn.execute("DELETE FROM skills WHERE id=?", (skill_id,))
+        if row:
+            conn.execute("DELETE FROM skills WHERE id=?", (skill_id,))
 
 
-def list_skills() -> list[dict]:
+def list_skills(*, owner: str | None = None) -> list[dict]:
     ensure_builtin()
     with db() as conn:
-        rows = conn.execute("SELECT * FROM skills ORDER BY name").fetchall()
-    return [_skill_dict(row) for row in rows] + plugin_skills()
+        rows = conn.execute("SELECT * FROM skills WHERE owner_id IN (?, ?, ?) ORDER BY name",
+                            _visible_owner(_owner(owner))).fetchall()
+    return [_skill_dict(row, owner=owner) for row in rows] + plugin_skills(owner=owner)
 
 
-def plugin_skills() -> list[dict]:
+def plugin_skills(*, owner: str | None = None) -> list[dict]:
     """Навыки и команды включённых плагинов текущего аккаунта; id у них строка `plugin:<плагин>:<имя>`."""
     from fastapi import HTTPException
 
@@ -106,7 +133,7 @@ def plugin_skills() -> list[dict]:
     from koddi.policy.account import local_owner
 
     try:
-        owner = local_owner()
+        owner = local_owner() if owner is None else owner
     except HTTPException:
         return []
     try:
@@ -117,7 +144,7 @@ def plugin_skills() -> list[dict]:
 
         log_event("WARNING", "plugins.skills_failed", f"Навыки плагинов не загружены: {type(exc).__name__}")
         return []
-    disabled = disabled_skills()
+    disabled = disabled_skills(owner=owner)
     return [{**item, "enabled": item["name"] not in disabled} for item in entries]
 
 
@@ -211,7 +238,8 @@ def skill_block(skill_ids: list[int | str]) -> tuple[str, list[str]]:
 
 def apply_skill(skill_id: int, task: str) -> dict:
     with db() as conn:
-        row = conn.execute("SELECT * FROM skills WHERE id=?", (skill_id,)).fetchone()
+        row = conn.execute("SELECT * FROM skills WHERE id=? AND owner_id IN (?, ?, ?)",
+                           (skill_id, *_visible_owner(_owner()))).fetchone()
     if not row:
         return {"ok": False, "error": "skill not found"}
     skill = _skill_dict(row)
@@ -229,10 +257,18 @@ def apply_skill(skill_id: int, task: str) -> dict:
     return {"ok": True, "skill": skill, "task": created}
 
 
-def disabled_skills() -> set[str]:
+def disabled_skills(*, owner: str | None = None) -> set[str]:
     from koddi.storage.db import get_setting
 
-    return {str(item) for item in get_setting("skills_disabled", []) or []}
+    value = get_setting(_disabled_key(owner), None)
+    # старый общий список сохраняет прежний выбор, пока аккаунт не поменял его сам
+    if value is None:
+        value = get_setting("skills_disabled", [])
+    return {str(item) for item in value or []}
+
+
+def _disabled_key(owner: str | None = None) -> str:
+    return "skills_disabled:" + hashlib.sha256(_owner(owner).encode("utf-8")).hexdigest()
 
 
 def set_skill_enabled(skill_id: int, enabled: bool) -> dict:
@@ -240,20 +276,22 @@ def set_skill_enabled(skill_id: int, enabled: bool) -> dict:
     from koddi.storage.db import set_setting
 
     with db() as conn:
-        row = conn.execute("SELECT * FROM skills WHERE id=?", (skill_id,)).fetchone()
+        row = conn.execute("SELECT * FROM skills WHERE id=? AND owner_id IN (?, ?, ?)",
+                           (skill_id, *_visible_owner(_owner()))).fetchone()
     if not row:
         raise SkillError("Навык не найден")
     current = disabled_skills()
     name = row["name"]
     current.discard(name) if enabled else current.add(name)
-    set_setting("skills_disabled", sorted(current))
+    set_setting(_disabled_key(), sorted(current))
     return _skill_dict(row)
 
 
-def _skill_dict(row) -> dict:
+def _skill_dict(row, *, owner: str | None = None) -> dict:
     item = dict(row)
+    item.pop("owner_id", None)
     item["workflow"] = json.loads(item.pop("workflow_json") or "{}")
     item["builtin"] = bool(item["workflow"].get("builtin"))
-    item["enabled"] = item["name"] not in disabled_skills()
+    item["enabled"] = item["name"] not in disabled_skills(owner=owner)
     item["category"] = str(item["workflow"].get("category") or ("Мои навыки" if not item["builtin"] else "Прочее"))
     return item

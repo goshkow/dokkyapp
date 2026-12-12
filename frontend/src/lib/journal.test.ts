@@ -106,6 +106,7 @@ describe('короткие подписи состояния', () => {
     });
     const summary = journalSummary([entry('m1', 'project.map', 1), entry('m2', 'project.map_update', 2)]);
     expect(summary.text).toBe('Изучил проект, обновил карту проекта');
+    expect(journalSummary([entry('c1', 'chat.search', 1), entry('c2', 'chat.read', 2)]).text).toBe('Поискал в переписке');
     expect(actionText({ event: 'tool.call', data: { name: 'project.map', arguments: {} } })).toBe('Смотрю карту проекта');
     expect(actionText({ event: 'tool.result', data: { name: 'project.map_update', arguments: {}, result: { ok: true } } })).toBe('Карта проекта обновлена');
   });

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import fnmatch
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -9,9 +11,13 @@ from urllib.parse import urlsplit
 READ_ONLY_TOOLS = {
     "computer.status",
     "workspace.inspect",
+    "system.info",
     "project.map",
     "task.history",
+    "chat.search",
+    "chat.read",
     'attachment.read',
+    'attachment.view',
     "tool.output_read",
     "project.instructions",
     "directory.tree",
@@ -31,6 +37,7 @@ READ_ONLY_TOOLS = {
     "code.impact",
     "context.retrieve",
     "skill.load",
+    "skill.search",
     "git.status",
     "git.diff",
     "git.log",
@@ -190,6 +197,8 @@ _RUNS_DOWNLOAD = (
 )
 # что подают оболочке на вход, заранее не видно
 _INTO_SHELL = re.compile(rf"\|\s*(?:sudo\s+)?(?:\S*/)?{_SHELLS}(?:\s|$)", re.IGNORECASE)
+# метка, которой _unquote заменяет строку в кавычках
+_PLACEHOLDER = re.compile("\x00(\\d+)\x00")
 _DEVICE_WRITE = re.compile(r">\s*/dev/(?:r?disk|sd|nvme|hd|mmcblk)", re.IGNORECASE)
 _HOSTED_SCRIPT = re.compile(rf"\b{_SCRIPT_HOSTS}\b[^;&|\n]*?\x00(\d+)\x00", re.IGNORECASE)
 _SUBSTITUTION = re.compile(r"\$\(([^)]*)\)|`([^`]*)`")
@@ -342,14 +351,21 @@ _DISCARD = re.compile(
 )
 _SENSITIVE_PARTS = frozenset({
     ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud", "keychains", ".password-store", ".netrc",
-    ".pgpass", ".git-credentials", "credentials", "koddi", ".npmrc", ".pypirc",
+    ".pgpass", ".git-credentials", "credentials", "koddi", ".npmrc", ".pypirc", "gcloud",
 })
-_SENSITIVE_NAME = re.compile(r"(?:^\.env(?:\..*)?$|^id_[a-z0-9]+|\.(?:pem|key|p12|pfx|keychain|kdbx)$)", re.IGNORECASE)
+_SENSITIVE_NAME = re.compile(
+    r"(?:^\.env(?:\..*)?$|^id_[a-z0-9]+|\.(?:pem|key|p12|pfx|keychain|kdbx)$"
+    r"|^\.?credentials(?:\.\w+)?$|^\.vault-token$|^\.\w*_history$|^\.claude\.json$"
+    r"|^application_default_credentials\.json$|^(?:login data|cookies(?:\.binarycookies)?|web data|logins\.json|key[34]\.db|rclone\.conf)$"
+    r"|^(?:.*[-_.])?token$)",
+    re.IGNORECASE,
+)
 
 
 def sensitive_path(path: str) -> bool:
     """Ключи, пароли, токены и данные самой Докки: чтение вне проекта таких мест всегда спрашивается."""
-    parts = Path(path).expanduser().parts
+    # os.path.expanduser, а не Path.expanduser: тот падает на ~+ и незнакомом имени после ~
+    parts = Path(os.path.expanduser(path)).parts
     lowered = [part.casefold() for part in parts]
     if any(part in _SENSITIVE_PARTS for part in lowered):
         return True
@@ -363,45 +379,250 @@ def _short_flag(word: str, letter: str) -> bool:
     return word.startswith("-") and not word.startswith("--") and letter in word[1:]
 
 
-def _read_segment(segment: str) -> bool:
-    words = segment.split()
+def _segment_words(segment: str, texts: list[str]) -> list[str] | None:
+    """Слова команды без кавычек: флаг не должен прятаться в них ('--pre=x'). None - слова станут известны только в оболочке."""
+    raw = segment.split()
+    # {-o,x} раскроется во флаги, а { } и @{ } в PowerShell - это код: gci | sort { ... }
+    if any(word.startswith(("{", "@{")) or (word.startswith("-") and "{" in word) for word in raw[1:]):
+        return None
+    return raw[:1] + [_PLACEHOLDER.sub(lambda match: texts[int(match[1])], word) for word in raw[1:]]
+
+
+_SED_ADDRESS = r"(?:\d+(?:~\d+)?|\$|/(?:[^/\\\n]|\\.)+/I?)"
+# только печать, удаление из вывода, выход и замена: w пишет в файл, e запускает команду, r читает любой файл
+_SED_STEP = re.compile(
+    rf"\s*(?:{_SED_ADDRESS}(?:,(?:{_SED_ADDRESS}|\+\d+))?\s*!?\s*)?"
+    r"(?:[pPdq=]|s([/|#,:@])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpI\d]*)\s*(?:[;\n]|$)"
+)
+_SED_LONG = frozenset({"--quiet", "--silent", "--regexp-extended", "--posix", "--separate", "--unbuffered", "--null-data"})
+
+
+def _read_sed(words: list[str]) -> bool:
+    scripts: list[str] = []
+    files: list[str] = []
+    rest = iter(words)
+    for word in rest:
+        if word.startswith("--expression="):
+            scripts.append(word.split("=", 1)[1])
+        elif re.fullmatch(r"-[nErsuz]*e", word):
+            scripts.append(next(rest, ""))
+        elif word.startswith("-") and word != "-":
+            if word not in _SED_LONG and not re.fullmatch(r"-[nErsuz]+", word):
+                return False
+        else:
+            files.append(word)
+    for script in scripts or files[:1]:
+        position = 0
+        while position < len(script):
+            step = _SED_STEP.match(script, position)
+            if step is None:
+                return False
+            position = step.end()
+    return bool(scripts or files)
+
+
+# остальные общие опции git меняют папку, конфиг или сами программы git: --git-dir=, --exec-path=, --config-env=
+_GIT_SAFE_OPTIONS = frozenset({"--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs", "--no-replace-objects"})
+
+
+def _abbreviates(word: str, option: str) -> bool:
+    """git принимает длинные опции сокращёнными: --outp=x то же самое, что --output=x."""
+    head = word.split("=", 1)[0]
+    return len(head) > 2 and option.startswith(head)
+
+
+def _read_git(words: list[str]) -> bool:
+    index = 0
+    while index < len(words) and words[index].startswith("-"):
+        if words[index] not in _GIT_SAFE_OPTIONS:
+            return False
+        index += 1
+    if index >= len(words) or words[index] not in _READ_GIT:
+        return False
+    action, rest = words[index], words[index + 1:]
+    if any(_abbreviates(word, "--output") for word in rest):
+        return False
+    if action == "grep":
+        # -O открывает найденное указанной программой
+        return not any(_short_flag(word, "O") or _abbreviates(word, "--open-files-in-pager") for word in rest)
+    if action == "reflog":
+        return not any(word in {"expire", "delete", "drop"} for word in rest)
+    return True
+
+
+def _read_arguments(name: str, words: list[str]) -> bool:
+    if name == "git":
+        return _read_git(words)
+    if name == "find":
+        return not any(re.match(r"-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)$", word) for word in words)
+    if name == "sort":
+        # -o пишет в файл и в склейке (-ro, -oout), длинные опции GNU берёт и сокращёнными (--out, --compress)
+        return not any(
+            _short_flag(word, "o") or word.startswith(("--o", "--com"))
+            or (sys.platform == "win32" and word.casefold().startswith("/o"))
+            for word in words
+        )
+    if name == "uniq":
+        # второй файл у uniq - куда писать; одиночный дефис - это тоже файл
+        return "--" not in words and len([word for word in words if not word.startswith("-") or word == "-"]) <= 1
+    if name == "rg":
+        # обе опции запускают программу
+        return not any(word.startswith(("--pre", "--hostname-bin")) for word in words)
+    if name in {"ag", "ack"}:
+        # --pager запускает программу, --output у ack выполняет выражение, --ackrc подставляет чужие опции
+        return not any(word.startswith(("--pa", "--ou", "--ackrc")) for word in words)
+    if name == "tree":
+        return not any(_short_flag(word, "o") or word.startswith("--o") for word in words)
+    if name == "file":
+        return not any(_short_flag(word, "C") or word.startswith("--com") for word in words)
+    if name == "date":
+        return not any(word.startswith(("-s", "--s")) for word in words)
+    if name == "hostname":
+        # с именем или файлом - меняет имя компьютера
+        return all(word.startswith("-") and not word.startswith(("-F", "--file", "-b")) for word in words)
+    if name == "jq":
+        # env и $ENV - переменные окружения, в них бывают токены
+        return not any(re.search(r"(?<![.\w\"])env\b|\$ENV\b", word) for word in words)
+    return True
+
+
+def _read_segment(segment: str, texts: list[str]) -> bool:
+    words = _segment_words(segment, texts)
     if not words:
         return False
     name = words[0].replace("\\", "/").rsplit("/", 1)[-1].casefold()
     name = name[:-4] if name.endswith(".exe") else name
-    if name == "git":
-        index = 1
-        while index < len(words) and words[index].startswith("-"):
-            if words[index] in _GIT_VALUE_OPTIONS:
-                return False
-            index += 1
-        return index < len(words) and words[index] in _READ_GIT and "--output" not in " ".join(words)
-    if name == "find":
-        return not re.search(r"\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b", " ".join(words))
     if name == "sed":
-        return all(not word.startswith("-i") and word != "--in-place" for word in words[1:])
-    if name == "sort":
-        # -o пишет в файл и в склейке (-ro, -oout), длинные опции GNU берёт и сокращёнными (--out, --compress)
-        return not any(_short_flag(word, "o") or word.startswith(("--o", "--com")) for word in words[1:])
-    if name == "uniq":
-        # второй файл у uniq - куда писать
-        return len([word for word in words[1:] if not word.startswith("-")]) <= 1
-    if name in {"rg", "tree"}:
-        # rg --pre запускает программу, tree -o пишет в файл
-        return not any(word.startswith("--pre") or (name == "tree" and (_short_flag(word, "o") or word.startswith("--o"))) for word in words[1:])
-    return name in _READ_PROGRAMS or bool(_READ_VERSION.match(segment.strip()))
+        # обратная черта вне кавычек меняет и скрипт, и флаги: такую запись не разбираем
+        return "\\" not in segment and _read_sed(words[1:])
+    if name not in _READ_PROGRAMS and name not in {"git", "find"}:
+        return bool(_READ_VERSION.match(segment.strip()))
+    # \-o для оболочки то же самое, что -o
+    return all(_read_arguments(name, variant) for variant in (words[1:], [word.replace("\\", "") for word in words[1:]]))
 
 
-def read_only_command(command: str) -> bool:
+# переменные окружения: $VAR, ${VAR}, %VAR%, $env:VAR и диск Env: в PowerShell; /proc/<pid>/environ в Linux.
+# $'...' туда же: в такой строке путь и флаг можно записать кодами символов
+_ENV_REFERENCE = re.compile(r"\$(?=[^\s|;&])|%\w+%|(?<![\w.])env:|/proc/[^/]+/environ", re.IGNORECASE)
+_GLOB = re.compile(r"[*?\[{]")
+# имена, по которым видно, что маска в конце пути может раскрыться в файл с ключом или паролем
+_SENSITIVE_SAMPLES = (
+    ".env", ".env.local", "id_rsa", "id_ed25519", "key.pem", "private.key", "cert.p12", "cert.pfx", "login.keychain",
+    "passwords.kdbx", "credentials", ".credentials.json", "credentials.toml", ".vault-token", ".bash_history",
+    ".claude.json", "application_default_credentials.json", "login data", "cookies", "logins.json", "key4.db",
+)
+
+
+def _mask_reaches_secret(parts: tuple[str, ...]) -> bool:
+    """Маска в пути вне проекта может раскрыться в папку или файл с секретами: ~/.ss?/*, ~/*/id_rsa, ~/keys/id_*."""
+    for index, part in enumerate(parts):
+        if not _GLOB.search(part):
+            continue
+        pattern = re.sub(r"\{[^}]*\}", "*", part.casefold())
+        if any(fnmatch.fnmatchcase(name, pattern) for name in _SENSITIVE_PARTS):
+            return True
+        if index == len(parts) - 1 and any(fnmatch.fnmatchcase(name, pattern) for name in _SENSITIVE_SAMPLES):
+            return True
+    return False
+
+
+_WINDOWS_ABSOLUTE = re.compile(r"^[a-z]:[\\/]", re.IGNORECASE)
+# переменные внутри строки в кавычках; диск Env: PowerShell смотрим только в словах без кавычек: grep "env:" - обычный поиск
+_ENV_IN_TEXT = re.compile(r"\$\{?\w|%\w+%|/proc/[^/]+/environ", re.IGNORECASE)
+_QUOTED = re.compile(r"""\\.|"((?:[^"\\]|\\.)*)"|'([^']*)'""", re.DOTALL)
+_ATTACHED_PATH = re.compile(r"(?:~|/|\.\./|[A-Za-z]:[\\/]).*$")
+
+
+def _argument_words(outer: str, texts: list[str]) -> list[str]:
+    """Слова команды как их увидит оболочка: экранированный пробел и кавычки не рвут путь."""
+    words = []
+    for word in re.split(r"(?<!\\)\s+", outer):
+        word = _PLACEHOLDER.sub(lambda match: texts[int(match[1])], word).replace("\\ ", " ")
+        if word.startswith("-"):
+            # значение флага тоже путь: --file=~/.ssh/id_rsa и слитно -f/home/u/.ssh/id_rsa
+            attached = _ATTACHED_PATH.search(word)
+            if attached:
+                words.append(attached[0])
+            word = word.split("=", 1)[1] if "=" in word else ""
+        if word and "\x00" not in word:
+            words.append(word)
+    return words
+
+
+def _private_target(value: str, workspace: Path | None, private: Path, home: Path) -> bool:
+    windows = bool(_WINDOWS_ABSOLUTE.match(value))
+    absolute = windows or value.startswith(("/", "~"))
+    # относительный путь без .. - это проект; без папки проекта его не с чем сверить
+    inside = not absolute and ".." not in value
+    if inside and workspace is None:
+        return False
+    if not inside and sensitive_path(value):
+        return True
+    if windows:
+        return _mask_reaches_secret(Path(value.replace("\\", "/")).parts)
+    candidate = Path(os.path.expanduser(value))
+    if value.startswith("~") and not candidate.is_absolute():
+        # ~+ и ~- знает только оболочка
+        return True
+    if not candidate.is_absolute():
+        if workspace is None:
+            return _mask_reaches_secret(candidate.parts)
+        candidate = workspace / candidate
+    try:
+        resolved = candidate.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return True
+    # внутри проекта правила те же, что у file.read: .env проекта открыт. Ссылка из проекта наружу - уже не проект
+    if workspace is not None and resolved.is_relative_to(workspace.resolve()):
+        return False
+    # домашняя папка целиком (grep -r x ~, rg x /Users) - это и ключи, и пароли в ней
+    return (sensitive_path(str(resolved)) or _mask_reaches_secret(candidate.parts)
+            or resolved.is_relative_to(private) or home.is_relative_to(resolved))
+
+
+def _literal_texts(command: str) -> set[str]:
+    """Строки в одинарных кавычках: доллар в них - обычный символ (sed -n '10,$p'). На Windows кавычки зависят от оболочки."""
+    if sys.platform == "win32":
+        return set()
+    quoted = list(_QUOTED.finditer(command))
+    # тот же текст ещё и в двойных кавычках оболочка раскроет: echo '$TOKEN' "$TOKEN"
+    return {match[2] for match in quoted if match[2]} - {match[1] for match in quoted if match[1]}
+
+
+def _touches_private(outer: str, texts: list[str], workspace: Path | None = None, literal: set[str] = frozenset()) -> bool:
+    """Аргумент команды указывает на ключи, пароли, данные Докки, всю домашнюю папку или раскрывает переменную окружения.
+
+    Как и dangerous_command, это предохранитель, а не песочница: он разбирает текст команды, а не то, что
+    оболочка сделает на самом деле.
+    """
+    from koddi.config import data_dir
+
+    private, home = data_dir().resolve(), Path.home().resolve()
+    if _ENV_REFERENCE.search(outer) or any(
+        _ENV_IN_TEXT.search(text.replace("$", "") if text in literal else text) for text in texts
+    ):
+        return True
+    for word in _argument_words(outer, texts):
+        # обратная черта - и экранирование оболочки (.s\sh), и разделитель пути Windows: смотрим все варианты
+        if any(_private_target(value, workspace, private, home)
+               for value in {word, word.replace("\\", ""), word.replace("\\", "/")}):
+            return True
+    return False
+
+
+def read_only_command(command: str, workspace: Path | None = None) -> bool:
     """Команда, которая ничего не меняет: чтение, поиск, git status/log/diff, версии программ. Можно конвейером."""
     if dangerous_command(command):
         return False
     outer, texts, expanded = _unquote(command)
-    steps = [step.strip() for step in _SEQUENCE.split(_DISCARD.sub("", outer))]
-    if expanded or any(_WRITE_SYNTAX.search(step) for step in steps):
+    outer = _DISCARD.sub("", outer)
+    steps = [step.strip() for step in _SEQUENCE.split(outer)]
+    if expanded or any(_WRITE_SYNTAX.search(step) for step in steps) or _touches_private(
+        outer, texts, workspace, _literal_texts(command)
+    ):
         return False
     segments = [part.strip() for step in steps for part in step.split("|")]
-    return bool(segments) and all(segment and _read_segment(segment) for segment in segments)
+    return bool(segments) and all(segment and _read_segment(segment, texts) for segment in segments)
 
 
 # файлы вне проекта открываются только этим инструментам и только по абсолютному пути
@@ -460,7 +681,9 @@ def _decide_fetch(args: dict, profile: str) -> Decision:
         except ValueError:
             return Decision("ask", "the address could not be checked")
         if not parts.query and "@" not in parts.netloc:
-            return Decision("allow", "page address without request parameters")
+            # путь и имя хоста выносят данные так же, как параметры: сайт, который в чате ещё не разрешали,
+            # смотрит автопроверка (вне цикла агента вызов делает сам человек, и review там означает allow)
+            return Decision("review", "opens a site that has not been allowed in this chat")
         return Decision("ask", "the address carries request parameters: data could leave the computer")
     return Decision("ask", "opens a site the user has not allowed in this chat")
 
@@ -710,7 +933,7 @@ def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int |
         return _confirm(profile, f"profile={profile}")
     if tool_name == "shell.run":
         command = str(args.get("command", ""))
-        if read_only_command(command):
+        if read_only_command(command, workspace):
             return Decision("allow", "read-only command")
         if dangerous_command(command):
             return _confirm(profile, "dangerous shell command", dangerous=True)

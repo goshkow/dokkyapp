@@ -1,10 +1,11 @@
-import { ChevronDown, ChevronLeft, ChevronRight, Check, Clock, FileCode2, MousePointer2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Check, Clock, MousePointer2, X } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { playX, snapshotX } from '../../lib/flip';
 import {
   actionText, conciseStatus, duration, journalDuration, journalLiveLabel, journalSegments, journalSummary, journalTime, orderedJournalEntries,
   type ActionEvent, type JournalBlock, type JournalEntry, type Message, type MessageMeta,
 } from '../../lib/journal';
+import { markEdges } from '../../lib/scrollFade';
 import { ApiError, post } from '../../lib/api';
 import { currentChatId, useChat } from '../../state/chatCore';
 import { terminalTail, useCommandOutput } from '../../state/commandOutput';
@@ -18,7 +19,8 @@ import { AssistantBody } from './MessageBody';
 import { changeDiffModel } from '../../lib/diff';
 import { DiffView } from './DiffView';
 
-const PAGE = 100;
+// столько этапов рисуется сразу, остальные - по мере прокрутки: в долгих ходах их сотни, и у каждого своя разметка
+const CHUNK = 60;
 
 const Dots = () => <i className="journal-dots" aria-hidden="true"><b /><b /><b /><b /></i>;
 
@@ -136,69 +138,96 @@ export function ComputerLive({ state }: { state: ComputerState }) {
   );
 }
 
+/** Подпись строки лога: действие приглушённо, предмет (файл, команда, запрос) обычным цветом. */
+function rowLabel(event: ActionEvent): [string, string] {
+  const text = actionText(event);
+  const failed = text.startsWith('Не выполнено: ');
+  const [, verb = text, target = ''] = /^([^:]{2,40}): ([\s\S]+)$/.exec(failed ? text.slice(14) : text) ?? [];
+  return failed ? ['Не выполнено', target || verb] : [verb, target];
+}
+
+/** Строка лога в одну строку; вывод команды, отчёт, ошибка и правки раскрываются нажатием на неё. */
 function ActionRow({ entry, canOpen }: { entry: JournalEntry; canOpen: boolean }) {
   const event = entry.event as ActionEvent;
   const result = event.data?.result;
   const change = useChat((state) => result?.change_set_id == null ? undefined : state.changes.find((item) => String(item.id) === String(result.change_set_id)));
   const [expanded, setExpanded] = useState(false);
   const changed = useMemo(() => change ? changeDiffModel(change) : [], [change]);
-  const path = (event.data?.arguments as { path?: string } | undefined)?.path;
+  const args = event.data?.arguments as { path?: string; command?: unknown } | undefined;
   const pending = event.event === 'tool.call';
-  const openable = Boolean(path && canOpen);
-  const open = () => guarded(() => openFile(path as string))();
+  const failed = result?.ok === false && !result.scope_check;
   const command = COMMAND_TOOLS.has(String(event.data?.name ?? ''));
   const delegated = event.data?.name === 'task.delegate';
   const report = delegated && !pending && typeof result?.summary === 'string' ? result.summary.trim() : '';
+  const error = String(result?.error || result?.reason || '');
   const printed = command && !pending ? terminalTail([result?.stdout, result?.stderr].filter((part) => typeof part === 'string' && part.trim()).join('\n'), 400) : '';
+  const full = command && !pending && typeof args?.command === 'string' ? args.command.trim() : '';
+  const [verb, target] = rowLabel(event);
+  const expandable = Boolean(report || error || printed || full || changed.length);
+  const openable = Boolean(args?.path && canOpen && !expandable);
+  const line = (
+    <>
+      <span className="action-state">{pending ? <Clock aria-hidden="true" /> : failed ? <X aria-hidden="true" /> : <Check aria-hidden="true" />}</span>
+      <span className="action-copy" title={target || verb}>{verb}{target && <b>{target}</b>}</span>
+      {expandable && <ChevronRight className="action-chevron" aria-hidden="true" />}
+    </>
+  );
+  if (!expandable) {
+    const open = () => guarded(() => openFile(args?.path as string))();
+    return (
+      <div className="journal-action">
+        {openable
+          ? <button type="button" className="activity-line" onClick={open}>{line}</button>
+          : <div className={`activity-line${pending ? ' pending' : ''}`}>{line}</div>}
+        {command && pending && <CommandLive id={String(event.data?.id ?? '')} />}
+        {delegated && pending && <SubagentLive id={String(event.data?.id ?? '')} />}
+      </div>
+    );
+  }
   return (
-    <div className="journal-action">
-    <div
-      className="activity-line"
-      role={openable ? 'button' : undefined}
-      tabIndex={openable ? 0 : undefined}
-      onClick={openable ? open : undefined}
-      onKeyDown={openable ? (key) => { if (key.key === 'Enter' || key.key === ' ') { key.preventDefault(); open(); } } : undefined}
-    >
-      <span className="action-state">{pending ? <Clock size={14} aria-hidden="true" /> : result?.ok === false ? <X size={14} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}</span>
-      <span>{actionText(event)}</span>
-      {(result?.error || result?.reason) && <p className="error-detail">{result.error || result.reason}</p>}
-    </div>
-    {command && pending && <CommandLive id={String(event.data?.id ?? '')} />}
-    {delegated && pending && <SubagentLive id={String(event.data?.id ?? '')} />}
-    {report && <details className="command-result">
-      <summary><ChevronRight size={14} aria-hidden="true" /><span>Отчёт агента</span></summary>
-      <Markdown text={report} className="message-body subagent-report" highlight={false} />
-    </details>}
-    {printed && <details className="command-result">
-      <summary><ChevronRight size={14} aria-hidden="true" /><span>Вывод команды</span></summary>
-      <pre className="command-screen">{printed}</pre>
-    </details>}
-    {change && changed.length > 0 && <details className="journal-change" open={expanded} onToggle={(toggle) => setExpanded(toggle.currentTarget.open)}>
-      <summary><ChevronRight size={14} aria-hidden="true" /><FileCode2 size={15} aria-hidden="true" /><span>{changed.length === 1 ? changed[0]?.path : `Изменено файлов: ${changed.length}`}</span><b className="positive">+{changed.reduce((sum, file) => sum + file.added, 0)}</b><b className="danger">−{changed.reduce((sum, file) => sum + file.removed, 0)}</b></summary>
-      {expanded && <div className="journal-change-body"><DiffView files={changed} id={`change-${change.id}`} inline /></div>}
-    </details>}
-    </div>
+    <details className={`journal-action${changed.length ? ' journal-change' : ''}`} data-failed={failed || undefined} open={expanded} onToggle={(toggle) => setExpanded(toggle.currentTarget.open)}>
+      <summary className="activity-line">{line}</summary>
+      {expanded && (
+        <div className="action-body">
+          {error && <p className="error-detail">{error}</p>}
+          {(full || printed) && <pre className="command-screen">{full && <b>{`$ ${full}\n`}</b>}{printed}</pre>}
+          {report && <Markdown text={report} className="message-body subagent-report" highlight={false} />}
+          {changed.length > 0 && <div className="journal-change-body"><DiffView files={changed} id={`change-${change?.id}`} inline /></div>}
+        </div>
+      )}
+    </details>
   );
 }
 
-function Pager({ count, offset, onChange }: { count: number; offset: number; onChange: (offset: number) => void }) {
-  if (count <= PAGE) return null;
-  return (
-    <div className="journal-pagination">
-      <button type="button" title="Предыдущие действия" aria-label="Предыдущие действия" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - PAGE))}><ChevronLeft size={16} aria-hidden="true" /></button>
-      <button type="button" title="Следующие действия" aria-label="Следующие действия" disabled={offset + PAGE >= count} onClick={() => onChange(Math.min(count - PAGE, offset + PAGE))}><ChevronRight size={16} aria-hidden="true" /></button>
-    </div>
-  );
+/** Лог листается внутри своего блока; обрезанный край плавно тает, полосы прокрутки нет. */
+function History({ children, follow = false, onEnd }: { children: ReactNode; follow?: boolean; onEnd?: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const end = useRef(onEnd);
+  end.current = onEnd;
+  useLayoutEffect(() => {
+    const node = ref.current!;
+    // идущий этап открывается на последнем действии и держится его, пока человек не отлистал выше
+    let stick = follow;
+    const update = () => {
+      if (markEdges(node) < 600) end.current?.();
+    };
+    const scrolled = () => { stick = follow && node.scrollHeight - node.clientHeight - node.scrollTop < 24; update(); };
+    const resized = () => { if (stick) node.scrollTop = node.scrollHeight; update(); };
+    const observer = new ResizeObserver(resized);
+    observer.observe(node);
+    observer.observe(node.firstElementChild!);
+    node.addEventListener('scroll', scrolled, { passive: true });
+    resized();
+    return () => { observer.disconnect(); node.removeEventListener('scroll', scrolled); };
+  }, [follow]);
+  return <div ref={ref} className="log-scroll fade-scroll" tabIndex={0} role="group" aria-label="Ход работы"><div className="activity-content journal-history">{children}</div></div>;
 }
 
 function Segment({ block, live, status, canOpen, open, onToggle }: {
   block: JournalBlock; live: boolean; status: string; canOpen: boolean; open: boolean; onToggle: (open: boolean) => void;
 }) {
   const running = Boolean(block.running);
-  const rows = useMemo(() => block.entries.filter((entry) => entry.type !== 'status' || !/^(Думаю|Подготавливаю)/.test(entry.text ?? '')), [block.entries]);
-  const [offset, setOffset] = useState<number | null>(null);
-  const end = Math.max(0, rows.length - PAGE);
-  const from = Math.min(offset ?? end, end);
+  const rows = useMemo(() => block.entries.filter((entry) => entry.type !== 'status' || !/^(Думаю|Подготавливаю|Выполняю команду)/.test(entry.text ?? '')), [block.entries]);
   const summary = useMemo(() => journalSummary(block.entries), [block.entries]);
   const actionCount = block.entries.filter((entry) => entry.type === 'action').length;
   const lastEntry = [...block.entries].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).at(-1) as JournalEntry;
@@ -241,14 +270,13 @@ function Segment({ block, live, status, canOpen, open, onToggle }: {
       )}
     >
       <div className="activity-body">
-        <Pager count={rows.length} offset={from} onChange={setOffset} />
-        <div className="activity-content journal-history">
-          {rows.slice(from, from + PAGE).map((entry) => (
+        <History follow={running}>
+          {rows.map((entry) => (
             entry.type === 'action'
               ? <ActionRow key={entry.key} entry={entry} canOpen={canOpen} />
               : <div key={entry.key} className="journal-stage">{entry.text}</div>
           ))}
-        </div>
+        </History>
       </div>
     </Disclosure>
     {computer && <ComputerLive state={computer} />}
@@ -269,10 +297,10 @@ export const Journal = memo(function Journal({ message, turnId }: { message: Mes
   const blocks = useMemo(() => journalSegments(entries, { ...metadata, status: running ? 'running' : metadata.status === 'running' ? 'completed' : metadata.status }), [entries, metadata, running]);
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const [group, setGroup] = useState(false);
-  const [offset, setOffset] = useState<number | null>(null);
-  const end = Math.max(0, blocks.length - PAGE);
-  const from = Math.min(offset ?? end, end);
-  const visible = blocks.slice(from, from + PAGE);
+  const [shown, setShown] = useState(CHUNK);
+  // законченный ход читают с начала, идущий - с конца
+  const visible = completed ? blocks.slice(0, shown) : blocks.slice(-shown);
+  const earlier = completed ? 0 : blocks.length - visible.length;
   const finished = metadata.status === 'failed' || metadata.status === 'cancelled';
   const reason = metadata.status === 'failed' && typeof metadata.turn?.summary === 'string' ? metadata.turn.summary.trim() : '';
   const total = journalDuration(metadata.turn);
@@ -281,8 +309,8 @@ export const Journal = memo(function Journal({ message, turnId }: { message: Mes
 
   const timeline: ReactNode = (
     <div className="journal-window">
-      <Pager count={blocks.length} offset={from} onChange={setOffset} />
       <div className="journal-timeline">
+        {earlier > 0 && <button type="button" className="journal-earlier" onClick={() => setShown(blocks.length)}>Показать более ранние этапы · {earlier}</button>}
         {visible.map((block) => {
           if (block.type === 'compaction') return <div key={block.key} className="journal-stage">{block.text}</div>;
           if (block.type === 'commentary') {
@@ -322,7 +350,7 @@ export const Journal = memo(function Journal({ message, turnId }: { message: Mes
           className="activity turn-journal journal-completed"
           open={group}
           onOpenChange={setGroup}
-              summary={(
+          summary={(
             <>
               <Dots />
               <span className="journal-summary-copy">{total ? `Работал ${total}` : 'Работа завершена · время не сохранено'}</span>
@@ -332,7 +360,7 @@ export const Journal = memo(function Journal({ message, turnId }: { message: Mes
             </>
           )}
         >
-          <div className="activity-body"><div className="activity-content journal-history">{timeline}</div></div>
+          <div className="activity-body"><History onEnd={shown < blocks.length ? () => setShown((value) => value + CHUNK) : undefined}>{timeline}</History></div>
         </Disclosure>
       ) : timeline}
       {finished && (

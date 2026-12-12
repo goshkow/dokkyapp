@@ -410,3 +410,48 @@ def test_page_size_validation():
     assert web_host._page_size({"vw": 0, "vh": 800}) is None
     assert web_host._page_size({"vw": "x"}) is None
     assert web_host._page_size({}) is None
+
+
+def test_edit_menu_goes_to_the_view_with_keyboard():
+    """Cmd+V из меню попадает в плитку поля ввода, а не всегда в главную страницу."""
+    from types import SimpleNamespace
+
+    from koddi.desktop.macos_menu import focused_view
+
+    class Web:
+        def __init__(self, window=None):
+            self._window = window
+
+        def window(self):
+            return self._window
+
+    class Responder:
+        def __init__(self, owner):
+            self.owner = owner
+
+        def isDescendantOf_(self, web):  # noqa: N802
+            return web is self.owner
+
+    window = SimpleNamespace(responder=None)
+    window.firstResponder = lambda: window.responder
+    main = SimpleNamespace(web=Web(window))
+    tile = SimpleNamespace(web=Web(window))
+    host = SimpleNamespace(view=main, tiles={"composer": SimpleNamespace(view=tile), "broken": SimpleNamespace()})
+    window.responder = Responder(tile.web)
+    assert focused_view(host) is tile
+    window.responder = Responder(main.web)
+    assert focused_view(host) is main
+    window.responder = None
+    assert focused_view(host) is main
+    assert focused_view(SimpleNamespace(view=SimpleNamespace(web=Web(None)), tiles={})).web.window() is None
+
+
+def test_app_window_is_not_zoomable():
+    """Щипок и Cmd/Ctrl+колесо не масштабируют интерфейс, пунктов «Крупнее текст» в меню нет."""
+    from pathlib import Path
+
+    from koddi.desktop.web_host import NO_ZOOM_SOURCE
+
+    assert "ctrlKey" in NO_ZOOM_SOURCE and "gesturestart" in NO_ZOOM_SOURCE and "passive: false" in NO_ZOOM_SOURCE
+    menu = (Path(__file__).parents[1] / "backend/koddi/desktop/macos_menu.py").read_text(encoding="utf-8")
+    assert "text-bigger" not in menu and "Ctrl+=" not in menu

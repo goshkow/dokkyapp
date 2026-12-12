@@ -9,6 +9,7 @@ import { chat, releaseFeed } from '../../state/chatCore';
 import { editMessage } from '../../state/chat';
 import { useSourcesMode } from '../../state/cloudPrefs';
 import { guarded } from '../../state/overlay';
+import { PLACEHOLDER_TEXTS } from '../../state/composer';
 import { useUi } from '../../state/ui';
 import { hasReplay } from '../../state/stream';
 import { openSources } from '../../state/viewers';
@@ -84,6 +85,8 @@ export const MessageItem = memo(function MessageItem({ message, isNew }: { messa
     if (inline) attachCitations(node, message, { open: openSources });
   }, [inline, message]);
   const files = useMemo(() => (development && user && message.attachments?.length ? localFiles(message.attachments) : undefined), [development, user, message.attachments]);
+  // подпись, которую поле ставит за пустой текст с вложениями: плитки говорят то же самое
+  const caption = user && Boolean(files) && PLACEHOLDER_TEXTS.includes(message.content);
   const failed = metadata.status === 'failed' && !message.content && !metadata.events?.length;
   const variant = metadata.cloud_variant as Variant | undefined;
   const cloudAssistant = !development && !user;
@@ -94,7 +97,7 @@ export const MessageItem = memo(function MessageItem({ message, isNew }: { messa
       {user && (files || message.attachments?.length) ? <MessageAttachments message={message} files={files} /> : null}
       {failed ? (
         <p className="error-detail">Ответ прерван. Повторите запрос.</p>
-      ) : message.content || (cloudAssistant && message.attachments?.length) ? (
+      ) : caption ? null : message.content || (cloudAssistant && message.attachments?.length) ? (
         <article className={`message ${message.role}${running || !settled ? ' streaming' : ''}`}>
           {user ? (
             <UserBody content={message.content} />

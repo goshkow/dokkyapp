@@ -18,6 +18,8 @@ describe('живой вывод команд', () => {
   it('показывает хвост как терминал: прогресс перерисовывает строку', () => {
     expect(terminalTail('сборка\n10%\r50%\r100%\nготово')).toBe('сборка\n100%\nготово');
     expect(terminalTail(Array.from({ length: 50 }, (_, index) => String(index)).join('\n'), 3)).toBe('47\n48\n49');
+    expect(terminalTail('collected 90 items\n.......... [ 11%]\n....F..... [ 22%]\n...')).toBe('collected 90 items\n1 с ошибкой, 22 прошло · 22%');
+    expect(lastOutputLine('собираю\n.........')).toBe('собираю');
     expect(lastOutputLine('первая\n  вторая  \n\n')).toBe('вторая');
     expect(lastOutputLine('загрузка 10%\rзагрузка 90%')).toBe('загрузка 90%');
     expect(lastOutputLine('я'.repeat(100))).toHaveLength(80);

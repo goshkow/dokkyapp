@@ -1,6 +1,6 @@
 import { safeSource } from './cloud';
 
-export const SITE = 'https://dokky.goshkow.com/';
+export const SITE = 'https://dokky.dev/';
 
 /** Открывает http(s)-ссылку в системном браузере (в окне приложения через мост хоста). */
 export function openExternal(url: string): boolean {

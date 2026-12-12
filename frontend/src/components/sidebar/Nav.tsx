@@ -1,12 +1,12 @@
 import {
-  AudioLines, CalendarClock, CalendarDays, Cloud, Ellipsis, Files, FolderOpen, GitPullRequest, Globe, Image, Layers, ListChecks, MessageCircle, PanelsTopLeft, Plug, ScrollText, Search,
-  SquareTerminal, Utensils, X,
+  AudioLines, CalendarClock, CalendarDays, Cloud, Ellipsis, Files, FolderOpen, GitPullRequest, Globe, Image, Layers, ListChecks, PanelsTopLeft, Plug, ScrollText, Search,
+  Utensils, X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { guarded } from '../../state/overlay';
-import { openLibrary, openPage, switchScope } from '../../state/remote';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { openLibrary, openPage } from '../../state/remote';
 import { setSidebarQuery, useSidebarQuery } from '../../state/sidebarQuery';
 import { openSection, useSurface } from '../../state/surface';
+import { SurfaceIcon } from './SurfaceIcon';
 import { useUi } from '../../state/ui';
 import { useView } from '../../state/view';
 
@@ -32,12 +32,6 @@ const SECTION_ICONS: Record<string, typeof Globe> = {
 function sectionFallback(key: string) {
   const Icon = SECTION_ICONS[key] ?? Globe;
   return <Icon aria-hidden="true" />;
-}
-
-/** Иконка раздела сайта: SVG-маска, которую прислала страница сайта. */
-export function SurfaceIcon({ icon, fallback }: { icon: string; fallback: ReactNode }) {
-  if (!icon) return <>{fallback}</>;
-  return <span className="surface-icon" style={{ '--icon': `url("${icon}")` } as CSSProperties} aria-hidden="true" />;
 }
 
 function Tile({ spec }: { spec: TileSpec }) {
@@ -97,7 +91,7 @@ function SearchField({ open, onClose }: { open: boolean; onClose: () => void }) 
   );
 }
 
-/** Ряд плиток разделов. Плитка режима: «>_» включает разработку, «пузырь» возвращает в чат. */
+/** Ряд плиток разделов. Режим переключает пилюля в шапке (ModeSwitch). */
 export function Nav() {
   const development = useUi((state) => state.scope === 'development');
   const page = useView((state) => state.page);
@@ -115,14 +109,6 @@ export function Nav() {
   });
   const tiles: TileSpec[] = [
     { key: 'search', id: 'chat-search', label: 'Поиск чатов', icon: <Search aria-hidden="true" />, pressed: searching, run: () => (searching ? closeSearch() : setSearching(true)) },
-    {
-      key: 'mode',
-      id: 'scope-toggle',
-      label: development ? 'Вернуться в режим чата' : 'Режим разработки',
-      icon: development ? <MessageCircle aria-hidden="true" /> : <SquareTerminal aria-hidden="true" />,
-      pressed: development,
-      run: guarded(() => switchScope(development ? 'chat' : 'development')),
-    },
     ...(development
       ? [
           page$('projects', 'Проекты', <FolderOpen aria-hidden="true" />),

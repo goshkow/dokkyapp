@@ -24,7 +24,8 @@ from PySide6.QtWidgets import QWidget
 LOGGER = logging.getLogger("koddi.desktop")
 
 COOKIE = "koddi_desktop_session"
-STORE_ID = uuid.uuid5(uuid.NAMESPACE_URL, "https://dokky.goshkow.com/webkit-store")
+# сохраняем прежний идентификатор хранилища WebKit при смене домена
+STORE_ID = uuid.UUID("00af8f7c-d34d-5ebd-9f04-abb876686fee")
 # методы моста, которые страница может вызвать; всё остальное отбрасывается
 BRIDGE_METHODS = (
     "relay", "regions", "appearance", "overlay", "panels", "copyText", "copyImage",
@@ -378,6 +379,7 @@ class MacWebView(QWidget):
         view.last_mouse_down = None
         view.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
         view.setValue_forKey_(False, "drawsBackground")  # страница лежит над нативным стеклом
+        view.setAllowsMagnification_(False)
         view.setNavigationDelegate_(self._delegate)
         view.setUIDelegate_(self._delegate)
         if os.getenv("KODDI_INSPECT") and hasattr(view, "setInspectable_"):
@@ -449,6 +451,12 @@ class MacWebView(QWidget):
         for source, moment in ((start_source, 0), (end_source, 1)):  # WKUserScriptInjectionTimeAtDocumentStart / End
             script = WKUserScript.alloc().initWithSource_injectionTime_forMainFrameOnly_(source, moment, True)
             self._controller.addUserScript_(script)
+
+    def install_all_frames(self, source: str) -> None:
+        """Скрипт во всех кадрах, включая фрейм сайта; моста в нём нет."""
+        from WebKit import WKUserScript
+
+        self._controller.addUserScript_(WKUserScript.alloc().initWithSource_injectionTime_forMainFrameOnly_(source, 0, False))
 
     def _message(self, message) -> None:
         """Сообщение моста от страницы: только главный кадр своей страницы и только известные методы."""

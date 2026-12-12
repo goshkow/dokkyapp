@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import asyncio
 import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -17,23 +18,42 @@ MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 # на Windows при тяжёлой работе с диском (антивирус, массовое удаление) запись
 # в WAL может ждать дольше стандартных 5 секунд, и задача падала с database is locked
 BUSY_TIMEOUT_SECONDS = 30
+# столько ждём между повторами записи, если и этого не хватило: работа агента важнее пары минут
+LOCKED_PAUSES = (1, 3, 10)
 
 
-def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=BUSY_TIMEOUT_SECONDS)
+def connect(timeout: float | None = None) -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=BUSY_TIMEOUT_SECONDS if timeout is None else timeout)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
 
 @contextmanager
-def db() -> Iterator[sqlite3.Connection]:
-    conn = connect()
+def db(timeout: float | None = None) -> Iterator[sqlite3.Connection]:
+    conn = connect() if timeout is None else connect(timeout)
     try:
         yield conn
         conn.commit()
     finally:
         conn.close()
+
+
+def is_locked(exc: BaseException) -> bool:
+    """База занята другим процессом или диском: сбой временный, запись можно повторить целиком."""
+    return isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc) or "busy" in str(exc))
+
+
+def retry_locked(function, *args, **kwargs):
+    """Запись, без которой работа не продолжится. Незакрытая транзакция при ошибке отменена, поэтому повтор безопасен."""
+    for pause in LOCKED_PAUSES:
+        try:
+            return function(*args, **kwargs)
+        except sqlite3.OperationalError as exc:
+            if not is_locked(exc):
+                raise
+        time.sleep(pause)
+    return function(*args, **kwargs)
 
 
 def init_db() -> None:
@@ -111,7 +131,7 @@ def runtime_path(*parts: str) -> Path:
 
 async def durable_write(function, *args, **kwargs):
     """Короткая запись завершается до отмены, чтобы не оставлять поздних изменений журнала."""
-    pending = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    pending = asyncio.create_task(asyncio.to_thread(retry_locked, function, *args, **kwargs))
     try:
         return await asyncio.shield(pending)
     except asyncio.CancelledError:

@@ -124,6 +124,9 @@ function listen(): void {
     if (chatId !== null && isDevelopment() && String(currentChatId()) === String(chatId)) loadRequests();
   });
   // ход начался или закончился в любом чате: меню показывает крутилку или синюю точку
+  for (const kind of ['subagent.started', 'subagent.finished']) source.addEventListener(kind, (event) => {
+    window.dispatchEvent(new CustomEvent('dokky-subagents', { detail: chatOf(event) }));
+  });
   source.addEventListener('agent.run.state', (event) => {
     try {
       const value = JSON.parse((event as MessageEvent<string>).data) as { chat_id?: unknown; active?: unknown };

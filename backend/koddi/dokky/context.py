@@ -88,20 +88,50 @@ def should_compact(value: dict, config: dict, *, boundary: bool) -> bool:
     )
 
 
-def prune_outputs(messages: list[dict]) -> list[dict]:
-    result = copy.deepcopy(messages)
+KEEP_RECENT_TOKENS = 10_000
+MIN_PRUNE_SAVINGS = 4_096
+
+
+def prune_outputs(messages: list[dict], *, archive=None) -> list[dict]:
+    """Сокращает старые результаты в копии; archive сохраняет доступ к оригиналу."""
+    from koddi.attachments.recognize import without_images
+
+    # картинка в истории занимает десятки тысяч токенов оценки, а после сводки нужна редко
+    result = copy.deepcopy(without_images(messages))
     protected, candidates = 0, []
     for index in range(len(result) - 1, -1, -1):
         item = result[index]
-        if protected >= 40_000 and item.get("role") == "tool":
+        if protected >= KEEP_RECENT_TOKENS and item.get("role") == "tool":
             content = item.get("content")
-            if isinstance(content, str) and len(content) > 600:
+            if isinstance(content, str) and len(content) > 8192:
                 candidates.append(index)
         protected += context_size([item], [], dokky=True)
-    for index in candidates:
+    # ограничиваем число архивных записей за один переход даже при тысячах результатов
+    candidates.sort(key=lambda i: len(result[i]["content"]), reverse=True)
+    for index in candidates[:32]:
         item = result[index]
-        item["content"] = _pruned(item["content"])
-    if context_size(messages, [], dokky=True) - context_size(result, [], dokky=True) < 20_000:
+        original = item["content"]
+        try:
+            payload = json.loads(original)
+        except (ValueError, TypeError):
+            payload = None
+        # правила, пришедшие с чтением файла, остаются в контексте целиком
+        if isinstance(payload, dict) and payload.get("project_instructions"):
+            continue
+        if archive is None:
+            item["content"] = _pruned_excerpt(original)
+            continue
+        reference = archive(original, payload)
+        if reference is None:
+            continue
+        item["content"] = json.dumps({
+            "ok": payload.get("ok", True) if isinstance(payload, dict) else True,
+            "truncated": True,
+            "output_id": reference,
+            "read_tool": "tool.output_read",
+            "excerpt": _pruned_excerpt(original),
+        }, ensure_ascii=False)
+    if context_size(messages, [], dokky=True) - context_size(result, [], dokky=True) < MIN_PRUNE_SAVINGS:
         return copy.deepcopy(messages)
     return result
 
@@ -110,9 +140,42 @@ def _pruned(old: str) -> str:
     return f"[вывод удалён при сжатии: {len(old.splitlines())} строк, {len(old)} символов; при необходимости повтори чтение]"
 
 
+def _pruned_excerpt(old: str) -> str:
+    head = min(4096, len(old) // 3)
+    tail = min(1024, len(old) // 6)
+    return (f"[вывод сокращён при сжатии: {len(old.splitlines())} строк, {len(old)} символов]\n"
+            f"{old[:head]}\n[середина сокращена]\n{old[-tail:]}")
+
+
+def output_archiver(chat_id: int, tools: list[dict], staged: dict):
+    """Использует прежний формат ссылок и проверки доступа tool.output_read."""
+    if not any(
+        (tool.get("function") or {}).get("name", "").replace("__", ".") == "tool.output_read"
+        for tool in tools
+    ):
+        return None
+    with db() as conn:
+        anchor = conn.execute(
+            "SELECT (SELECT id FROM turns WHERE chat_id=? ORDER BY id DESC LIMIT 1) AS turn_id,"
+            "(SELECT id FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 1) AS message_id",
+            (chat_id, chat_id),
+        ).fetchone()
+    if anchor is None or anchor["turn_id"] is None or anchor["message_id"] is None:
+        return None
+
+    def save(content: str, _payload: object) -> str | None:
+        from koddi.tools.output_store import save_compaction_output
+
+        try:
+            return save_compaction_output(anchor["turn_id"], anchor["message_id"], content, staged)
+        except (OSError, ValueError):
+            return None
+
+    return save
+
+
 # потолок ответа сервера 16384; рассуждение сводки в режиме max занимает до трёх-четырёх тысяч из него
 SUMMARY_MAX_TOKENS = 16000
-KEEP_RECENT_TOKENS = 10_000
 
 
 def summary_window(config: dict | None, mode: str, value: dict | None = None) -> int:
@@ -213,6 +276,9 @@ def shrink_for_summary(messages: list[dict], tools: list, limit: int) -> list[di
 
 
 def recent_tail(messages: list[dict], budget: int = 10_000) -> list[dict]:
+    from koddi.attachments.recognize import without_images
+
+    messages = without_images(messages)
     start, total = len(messages), 0
     for index in range(len(messages) - 1, -1, -1):
         item = messages[index]
@@ -302,7 +368,7 @@ def abandon_transition(chat_id: int, value: dict, operation: dict, identity: str
     value["session"].pop("context_transition", None)
     policy = value["session"].setdefault("context_policy", {})
     policy["failures"] = policy.get("failures", 0) + 1
-    coding.save(chat_id, value, expected_owner=identity)
+    coding.save(chat_id, value, expected_owner=identity, release_outputs=operation.get("archives"))
 
 
 # сбои сводки, после которых ход идёт дальше без неё; лимиты, выход из аккаунта и отказы человека сюда не входят
@@ -376,7 +442,7 @@ async def transition(
                 raise DokkyError("Сначала восстановите незавершённый запрос", 409, "coding_busy")
             operation = value["session"].get("context_transition")
             if tools is not None and not operation:
-                if value["tools"] and value["tools"] != tools:
+                if action != "expired_restore" and value["tools"] and value["tools"] != tools:
                     raise DokkyError("Нельзя менять закреплённые инструменты", 409, "tools_changed")
                 value["tools"] = copy.deepcopy(tools)
             if operation and target_mode and operation["target_mode"] != target_mode:
@@ -392,6 +458,7 @@ async def transition(
                     and not any(m.get("role") == "assistant" for m in source)
                 ):
                     raise DokkyError("В диалоге ещё нечего сжимать", 422, "validation_error")
+                staged = {}
                 pruned = prune_outputs(source)
                 mode = target_mode or value["session"]["reasoning_mode"]
                 if (
@@ -410,6 +477,27 @@ async def transition(
                     < compact_threshold(config or {"provider": "dokky"}, mode, value)
                 ):
                     action = "prune_then_switch"
+                if action in {"prune_then_switch", "expired_restore"} and pruned != source:
+                    # ссылки нужны в закреплённой схеме инструментов, иначе нельзя восстановить сокращённый вывод
+                    from koddi.storage.db import durable_write
+
+                    archive = output_archiver(chat_id, value["tools"], staged)
+                    pruned = await durable_write(prune_outputs, source, archive=archive) if archive else source
+                    if pruned == source and action == "prune_then_switch":
+                        if target_mode and target_mode != value["session"]["reasoning_mode"]:
+                            raise DokkyError(
+                                "Не удалось сохранить полный вывод для смены режима; история сохранена",
+                                422,
+                                "compaction_ineffective",
+                            )
+                        action = "compact"
+                    elif (
+                        action == "prune_then_switch"
+                        and not target_mode
+                        and context_size(pruned, value["tools"], dokky=True)
+                        >= compact_threshold(config or {"provider": "dokky"}, mode, value)
+                    ):
+                        action = "compact"
                 operation = {
                     "target_mode": mode,
                     "action": action,
@@ -425,6 +513,8 @@ async def transition(
                 }
                 if action in {"prune_then_switch", "expired_restore"}:
                     operation["replacement"] = pruned
+                    if pruned != source and staged:
+                        operation["archives"] = list(staged)
                 else:
                     tail = recent_tail(source)
                     request = {"role": "user", "content": SUMMARY_REQUEST}
@@ -451,7 +541,7 @@ async def transition(
                         body["tool_choice"] = "none"
                     operation.update(body=body, tail=tail)
                 value["session"]["context_transition"] = operation
-                coding.save(chat_id, value, expected_owner=identity)
+                coding.save(chat_id, value, expected_owner=identity, staged_outputs=staged if operation.get("archives") else None)
             yield {
                 "event": "context.compacting",
                 "text": "Сжимаю контекст…",
@@ -652,6 +742,9 @@ async def transition(
                 "text": f"Контекст сжат: было {operation['before']} токенов, стало {context_size(value['messages'], value['tools'], dokky=True)}",
                 "before_tokens": operation["before"],
                 "context_tokens": context_size(value["messages"], value["tools"], dokky=True),
+                "method": {"prune_then_switch": "prune", "expired_restore": "restore"}.get(
+                    operation["action"], "summary"
+                ),
             }
 
 

@@ -26,13 +26,13 @@ export function SuggestMenu() {
   const [place, setPlace] = useState<{ left: number; bottom: number; width: number } | null>(null);
 
   useEffect(() => {
-    if (token?.kind === '/' && !loaded) void loadSkills();
     if (token?.kind === '@' && project && (tree.projectId !== project.id || tree.state === 'idle')) void loadFiles();
-  }, [token?.kind, loaded, project?.id, tree.projectId, tree.state]);
+  }, [token?.kind, project?.id, tree.projectId, tree.state]);
 
   // один запрос на открытие меню: подтверждённая в настройках команда появляется без перезапуска
   const slashOpen = token?.kind === '/';
   useEffect(() => {
+    if (slashOpen) void loadSkills(true);
     if (slashOpen && project) loadProjectCommands(project.id);
   }, [slashOpen, project?.id]);
 

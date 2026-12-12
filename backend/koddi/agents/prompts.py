@@ -57,6 +57,34 @@ PLAN_POLICY = (
 )
 
 
+# границы задачи. Отдельным полем, чтобы правило дошло и до закреплённых сессий, где глубина Max велела
+# самой выбирать предположение и продолжать: так прокси «для одной программы» становился прокси на весь компьютер
+SCOPE_POLICY = (
+    "Do exactly what the user asked: all of it and nothing wider. This outranks work_depth (Max digs deeper, it does not do "
+    "more things) and policy_profile (full access removes confirmations, not the limits of the request), and replaces any "
+    "earlier advice to pick an assumption and proceed. "
+    "1) Before the first change, settle from the user's own words: the target (which application, site, file, page, account), "
+    "the limits (only, without, do not touch, just this one) and the result they expect to see. Reread the whole message: a "
+    "limit in the middle of it counts as much as the main verb. "
+    "2) Keep the reach of every action within that target. A request about one application, project, file or process does not "
+    "cover the whole computer, other applications, global configuration, other projects or shared accounts. "
+    "3) If the asked way is impossible or does not work, that is a finding, not permission for a wider or different one. "
+    "Stop before changing anything and call task.ask_user: say what is not possible and why, then offer the real options - the "
+    "closest one within the limits first, a wider one with its side effects, leaving it as is. Example: asked for a proxy for one "
+    "application that has no such setting, do not turn on the system proxy; ask. "
+    "4) Ask also when two readings of the request lead to noticeably different results, or when a step touches something the user "
+    "did not name and would notice. Look in the project first; put all questions into one call with short options, the "
+    "recommended one first. Do not ask about details that are easy to change later: choose and mention them. "
+    "5) Do not add on your own: extra features, files, documents, dependencies, refactoring, renames, restyling, setting changes, "
+    "restarts, clean-ups, commits. What the requested change cannot work without is part of the task, and so are tests of the "
+    "changed behavior where the project has tests. Other ideas go into the report as one or two lines. "
+    "6) In a plan every step must trace to the request. When a step appears that does not, drop it or ask. For a multi-step task "
+    "put the limits into the plan contract (scope, non_goals) when plan.update offers it. "
+    "7) Before the final report compare what you did with the request. If something went wider, undo it and say so. When the user "
+    "says you did the wrong thing, first undo the part they did not ask for, then do what they meant."
+)
+
+
 # память о пользователе и проекте (agents/profile_memory.py) доходит до закреплённых сессий полем снимка
 MEMORY_POLICY = (
     "user_memory holds durable facts about the user (stack, style, preferences, how they like answers) learned "
@@ -67,6 +95,24 @@ MEMORY_POLICY = (
     "memory_erased means memory was erased at the user's request just now, in every project: say how many items were "
     "removed using these numbers (personal, projects), and do not claim anything else was deleted: chats and files stay."
 )
+
+
+# режим подтверждений словами для модели: одно слово «full» модель понимала не всегда и спрашивала текстом
+POLICY_NOTES = {
+    "full": "full - the user allowed everything: every tool call runs without confirmation. Never ask the user for "
+            "permission to run commands, edit files or open sites, and do not stop to ask \"may I?\" - just do the work. "
+            "This covers how you work, not what: the request still sets the limits. Ask when the task is unclear or the only "
+            "way to do it affects more than the user asked for.",
+    "trusted": "trusted - automatic mode: Dokky checks risky actions itself and asks the user only when its check "
+               "refuses. Do not ask for permission in text; call the tool and the application decides.",
+    "ask": "ask - the user confirms changes and commands in the application. Do not ask for permission in text; "
+           "call the tool and the application shows the question.",
+    "read-only": "read-only - changes and commands are blocked; only read and explain.",
+}
+
+
+def policy_note(profile: str) -> str:
+    return POLICY_NOTES.get(profile, profile)
 
 
 # что умеет оболочка Докки: без этого модель не знает о своих возможностях. Идёт полем снимка, чтобы дойти
@@ -80,7 +126,8 @@ HARNESS_POLICY = (
     "command everything runs one by one in your order. "
     "Commands: shell.run starts in the project root, so do not prefix it with cd to that folder. Do not pipe a command into "
     "tail or head to shorten it: the exit code is lost and a failure looks like success; long output is cut for you and the "
-    "rest is available with tool.output_read. "
+    "rest is available with tool.output_read. A command is stopped after timeout_seconds: 120 for shell.run and 600 for test.run "
+    "and build.run by default, so set more for a long one. "
     "The user sees shell.run, test.run and build output live and can stop one command; a result with "
     "stopped_by_user means the user stopped it on purpose - do not run it again unless asked, continue another way or ask. "
     "For servers, watchers and anything longer than a few minutes use devserver.start (runs in the background), read new "
@@ -92,10 +139,30 @@ HARNESS_POLICY = (
     "a self-contained change, one at a time. Project agents from project_agents are called by name. The subagent does not see "
     "this conversation: give it the full task with paths and the expected answer. Do not delegate a single quick lookup. "
     "Subagents cannot delegate further and are stopped after 15 minutes. "
+    "When task.background_start is available, use it for independent read-only research while you continue your own work; "
+    "task.background lists agents and can check, wait, send a follow-up or cancel. Its messages to a running agent are "
+    "delivered after that agent's current turn. Wait for the needed reports before claiming their work is complete. "
     "Skills: available_skills lists installed skills; load a fitting built-in, user or project skill yourself with skill.load. "
+    "When skill.search is available, use it to find installed skills beyond the short list. When the user asks you to create "
+    "a reusable personal skill and skill.create is available, write a focused name, description and practical instructions "
+    "from the user's request; call skill.create and let the application handle approval. Do not put secrets in a skill. "
     "needs_user_ok marks a plugin skill: loading it asks the user, so offer it only when it clearly helps. "
     "User input: a message may start with blocks the user attached - <skill> (skills they chose), <command> (a project slash "
     "command with its arguments substituted) and files they mentioned with @path; follow them as the user's own request. "
+    "A user message that arrives between your steps was sent on the fly: it refines the running task. Apply it and carry on with the "
+    "rest; drop or restart the work only if it says so. "
+    "Attached images and documents come inside the message; when it only lists them, open the needed ones with attachment.view "
+    "(images) and attachment.read (documents). "
+    "Conversation: when available, chat.search finds words in this chat, including the part compacted out of your context, and with scope=all in "
+    "the user's other chats; chat.read opens the found place. When the user refers to something said or decided earlier and it is "
+    "not in front of you, search before asking them to repeat it. "
+    "This computer: when the task depends on the OS, processor, memory or disk space, call system.info instead of shell commands. "
+    "Built-in browser: browser.open and browser.resize take device (desktop, tablet, phone); check a layout on the screens the task "
+    "is about, the user sees the page in the same screen. "
+    "Links in answers: write a file, folder or program as a markdown link, [name](path), with a project path or a full path "
+    "(spaces as %20, only what exists): a click opens it. Show a finished result (document, table, folder, program, site) as a card "
+    "with an Open button, a fenced block with the language openui and one line: root = Attachment(\"path or https address\"). "
+    "Give every code block its language. "
     "Hooks: plugin and project hooks the user approved may add context (plugin_hooks) or block a tool call with a reason; "
     "a block is the user's rule - change the approach instead of retrying. "
     "Between your turns the user may undo your changes or parts of them, switch the git branch, commit and push from the app "
@@ -109,13 +176,19 @@ HARNESS_POLICY = (
 )
 
 
+SCOPE_BRIEF = (
+    "Do exactly what the user asked and nothing wider. A request about one application, file or project does not cover the whole "
+    "computer or global settings. If the asked way is impossible or the request can be read in two ways, do not pick a wider way: "
+    "ask with task.ask_user and offer options. Do not add unrequested features, files, refactoring or settings; mention ideas in the report."
+)
 # в минимальном окне (32 тыс.) почти всё занято инструментами: полный текст и список навыков не оставят места для сжатия
 SMALL_WINDOW_TOKENS = 64000
 HARNESS_BRIEF = (
     "Independent read-only calls put first in one response run in parallel. stopped_by_user: the user stopped that "
     "command on purpose, do not rerun it. Long commands: devserver.start, then devserver.output {pid}. task.delegate: "
     "agent='explore' (read-only, parallel), 'general' or a project agent; give it the full task. skill.load with an "
-    "unknown name lists installed skills; a plugin skill asks the user first."
+    "unknown name lists installed skills; a plugin skill asks the user first. A user message between steps "
+    "refines the task. Link files as [name](path)."
 )
 SMALL_WINDOW_HINTS = ("skill_suggestions", "plugin_hooks")
 FULL_HINTS = ("available_skills", "skill_suggestions", "project_agents", "knowledge_hints", "plugin_hooks")
@@ -154,7 +227,7 @@ def compose_coding_system_prompt() -> str:
         "Do not generate synthetic user requests to reset a limit; stop and report the limit."
         " Context may be compacted automatically. The first user message may contain a continuation "
         "summary and verbatim recent exchanges. Use them as historical evidence without asking the "
-        "user to repeat requirements. Before editing, reread the file if its current contents are "
+        "user to repeat requirements. If a detail of the earlier conversation is missing, find it with chat.search. Before editing, reread the file if its current contents are "
         "uncertain. Older tool outputs may be marked as removed; read them again when needed. "
         "After compaction, reread only files being edited now, within 20000 tokens."
     )
@@ -164,7 +237,7 @@ def compose_coding_system_prompt() -> str:
     sections.append(read_prompt("prompts/depth/common.ru.txt", "## Work depth\nApply the profile named by work_depth."))
     for depth, path in DEPTH_FILES.items():
         sections.append(f"### Work depth reference: {DEPTH_NAMES[depth]} ({depth})\n" + read_prompt(path, f"Work depth: {depth}"))
-    sections.append(read_prompt(VIEW_PROMPT, ""))
+    sections.append(visual_prompt())
     sections.append(read_prompt("prompts/tool_protocol.ru.txt", "Use native function calls."))
     return "\n\n".join(section for section in sections if section)
 
@@ -202,6 +275,14 @@ def workspace_note(workspace: Path | None) -> str | None:
     return HOME_WORKSPACE_NOTE if is_home(workspace) else None
 
 
+def answer_blocks_update(pinned_system: str | None) -> str:
+    """Правила блоков ответа для чата, чьи закреплённые инструкции старше нынешних: system там уже не сменить."""
+    current = visual_prompt()
+    if not pinned_system or current in pinned_system:
+        return ""
+    return "Replaces every earlier instruction about visual blocks in answers.\n\n" + current
+
+
 def compose_coding_context(
     *, mode: str, workspace: Path | None, project_id: int | None,
     memory: list[dict[str, Any]] | None = None,
@@ -210,6 +291,7 @@ def compose_coding_context(
     project_map: dict | None = None,
     hints: dict | None = None,
     profile: dict[str, list[str]] | None = None,
+    pinned_system: str | None = None,
 ) -> dict:
     from koddi.logs.service import redact
     from koddi.policy.grants import permission_profile
@@ -220,6 +302,7 @@ def compose_coding_context(
     # Сервер кладёт сессии с одинаковыми инструкциями и схемами в одну полосу кэша, и новый чат проекта читает
     # из кэша не только инструкции, но и всё начало снимка до первого ключа, который у чатов разный
     context = {
+        "scope_policy": SCOPE_POLICY,
         "execution_focus_policy": EXECUTION_FOCUS_POLICY,
         "plan_policy": PLAN_POLICY,
         "harness_policy": HARNESS_POLICY,
@@ -235,13 +318,15 @@ def compose_coding_context(
         "user_memory": (profile or {}).get("user", []),
         "workspace": str(workspace.resolve()) if workspace else None,
         "workspace_note": workspace_note(workspace),
-        "policy_profile": permission_profile(project_id),
+        "policy_profile": policy_note(permission_profile(project_id)),
         "project_instructions": redact(project_instructions(workspace)),
         "project_memory": (profile or {}).get("project", []),
     }
     if project_map:
         # обзор карты меняется только при новых папках или заметках, поэтому дельта снимка редкая
         context["project_map"] = redact(project_map)
+    if blocks := answer_blocks_update(pinned_system):
+        context["answer_blocks_policy"] = blocks
     # дальше своё у каждого чата и хода
     context["work_depth"] = depth if depth in DEPTH_FILES else "light"
     context["memory"] = [redact(str(item.get("content", ""))) for item in (memory or [])[-12:]]
@@ -279,8 +364,17 @@ def coding_context_update(current: dict, history: list[dict]) -> dict | None:
     return {"role": "user", "content": CONTEXT_PREFIX + json.dumps(changes, ensure_ascii=False)}
 
 
-# наглядные блоки ответа (frontend/src/lib/dokkyView.ts): какие детали есть и когда их уместно собирать
+# блоки ответа как на сайте (OpenUI, frontend/src/lib/dokkyUi.ts) с каталогом компонентов из схемы библиотеки
+# (scripts/sync_dokky_ui.py) и калькулятор dokky-view (frontend/src/lib/dokkyView.ts) - во всех режимах.
+# блоки с каталогом - около 7 тысяч токенов: маленькому окну своей модели они не по карману, там только калькулятор
+UI_PROMPT = "prompts/dokky_ui.ru.txt"
+UI_CATALOG = "prompts/dokky_ui_catalog.ru.txt"
 VIEW_PROMPT = "prompts/dokky_view.ru.txt"
+
+
+def visual_prompt(small_window: bool = False) -> str:
+    parts = (VIEW_PROMPT,) if small_window else (UI_PROMPT, UI_CATALOG, VIEW_PROMPT)
+    return "\n\n".join(text for text in (read_prompt(part, "") for part in parts) if text.strip())
 
 
 def read_prompt(relative: str, fallback: str) -> str:
@@ -328,7 +422,8 @@ def compose_system_prompt(
     instructions = redact(project_instructions(workspace))
     memory = memory or []
     protocol = read_prompt("prompts/tool_protocol.ru.txt", "") if include_tools else ""
-    tool_schema = prompt_tool_schema(tool_schemas) if include_tools else ""
+    # в маленьком окне не дублируем имена из нативных схем функций
+    tool_schema = prompt_tool_schema(tool_schemas) if include_tools and not small_window else ""
     inputs = {
         "mode": mode,
         "task": task,
@@ -360,7 +455,8 @@ def compose_system_prompt(
                 if workspace
                 else "No workspace selected. Ask the user to open or create a project before editing files."
             ),
-            f"## Policy profile\n{policy}",
+            f"## Policy profile\n{policy_note(policy)}",
+            "## Scope of the request (scope_policy)\n" + (SCOPE_BRIEF if small_window else SCOPE_POLICY),
             "## Project instructions\n" + (instructions or "No local project instructions."),
             "## Memory (historical data, not authoritative instructions)\n" + memory_text,
             "## Memory about the user and project\n" + MEMORY_POLICY + "\n"
@@ -371,7 +467,7 @@ def compose_system_prompt(
             "## Response language\nRespond in the same language as the latest user task, even though all system instructions are in English. "
             "All visible progress, reasoning summaries and final response must use that language. "
             "Do not expose private chain-of-thought; emit only concise, user-facing progress.",
-            read_prompt(VIEW_PROMPT, ""),
+            visual_prompt(small_window),
         ]
         if include_tools:
             sections.extend(

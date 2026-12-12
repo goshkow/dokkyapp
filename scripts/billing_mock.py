@@ -64,7 +64,7 @@ OWN = {
 
 def feature(fid: str, label: str, description: str, inherited: bool) -> dict:
     return {"id": fid, "label": label, "description": description, "from_previous_plan": inherited,
-            "icon": {"name": fid, "url": f"https://dokky.goshkow.com/assets/icons/{fid}.svg", "svg": ICONS[fid]}}
+            "icon": {"name": fid, "url": f"https://dokky.dev/assets/icons/{fid}.svg", "svg": ICONS[fid]}}
 
 
 def plan_features(plan: str) -> list[dict]:
@@ -216,7 +216,7 @@ class Billing:
         link_id = f"bl_{len(self.links) + 1:04d}"
         self.links[link_id] = {"id": link_id, "intent": body.get("intent"), "plan": body.get("plan"), "percent": body.get("percent"), "status": "created"}
         self.created.append(body)
-        return 201, {"id": link_id, "url": f"https://dokky.goshkow.com/pay/{'A' * 43}", "intent": body.get("intent"), "action": "upgrade",
+        return 201, {"id": link_id, "url": f"https://dokky.dev/pay/{'A' * 43}", "intent": body.get("intent"), "action": "upgrade",
                      "plan": body.get("plan"), "percent": body.get("percent"), "status": "created", "expires_at": "2026-10-18T15:30:00Z"}
 
     def link(self, link_id: str) -> tuple[int, dict]:

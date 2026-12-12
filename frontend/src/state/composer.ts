@@ -2,6 +2,7 @@ import { api } from '../lib/api';
 import { createStore, useStore } from '../lib/store';
 import { notify } from './overlay';
 import type { Attachment, UploadJob } from './chatTypes';
+import { tooLongText } from '../lib/messageLimit';
 import { appendPastedText } from '../lib/pastedText';
 
 export type AgentMode = 'development' | 'chat' | 'plan' | 'debug' | 'review';
@@ -131,10 +132,20 @@ export function restorePastedText(source: { attachmentId: Attachment['id'] } | {
   composer.set({ text: appendPastedText(composer.get().text, item.pastedText), focus: composer.get().focus + 1 });
 }
 
+/** Подписи вместо пустого текста: в ленте и при возврате запроса в поле их не показываем. */
+export const PLACEHOLDER_TEXTS = ['Вложения', 'Текст моего запроса во вложении.'];
+
 /** сервер требует непустое content; подпись не подменяет содержимое вложенного запроса */
 export function draftContent(): string {
   const { text, attachments } = composer.get();
-  return text.trim() || (attachments.some((item) => item.pastedText != null) ? 'Текст моего запроса во вложении.' : attachments.length ? 'Вложения' : '');
+  return text.trim() || (attachments.some((item) => item.pastedText != null) ? PLACEHOLDER_TEXTS[1]! : attachments.length ? PLACEHOLDER_TEXTS[0]! : '');
+}
+
+/** Слишком длинный текст остаётся в поле, а человек видит, что с ним сделать. */
+export function draftFits(limit: number): boolean {
+  const problem = tooLongText(composer.get().text.trim().length, limit);
+  if (problem) notify(problem, true);
+  return !problem;
 }
 
 export function clearAttachments(): void {

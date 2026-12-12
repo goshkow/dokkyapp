@@ -58,7 +58,7 @@ class Api:
             "theme": "dark", "ui_motion": "full", "chat_width": "standard", "text_size": 14, "ui_surface": "side-dark", "code_font": "Consolas",
             "enter_sends": True, "permission_profile": "ask", "private_network": False, "selected_model": "dokky-code",
             "left_panel_collapsed": False, "right_panel_collapsed": False, "coding_reasoning_mode": "light", "coding_keepalive": False,
-            "ui_font": "inter", "dev_instructions": "", "launch_at_login": False, "inspector_order": [],
+            "ui_font": "inter", "dev_instructions": "", "launch_at_login": False, "inspector_order": [], "inspector_cards": {},
         }
         self.models = [{
             "tag": "dokky-code", "name": "Докки", "source": "remote", "context_tokens": 200000,
@@ -167,7 +167,7 @@ class Api:
             return {"ask": False, "chats": 0}
         if path == "/api/remote-control" and method == "GET":
             return {"enabled": False, "asked": True, "state": "off", "message": "", "name": "Компьютер", "prevent_sleep": "working", "prevent_sleep_active": False,
-                    "power": "ac", "pending": 0, "new_session_project_id": None, "shared": {}, "site": "https://dokky.goshkow.com"}
+                    "power": "ac", "pending": 0, "new_session_project_id": None, "shared": {}, "site": "https://dokky.dev"}
         if path == "/api/dokky/cloud/chats":
             return {"items": self.cloud_chats, "next_cursor": None}
         if path == "/api/dokky/cloud/subscription":

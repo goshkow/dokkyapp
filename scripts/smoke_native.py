@@ -184,7 +184,7 @@ def main():
         try:
             assert host.width() == result["grown_width"], f"Окно уменьшилось при закрытии панели: {host.width()}"
             # заголовок окна следует за режимом: «Докки» в чате, «Докки Code» в разработке
-            click_selector("#scope-toggle")
+            click_selector("#mode-chat")
             QTimer.singleShot(1200, check_title_chat)
         except Exception as exc:
             result["error"] = f"{type(exc).__name__}: {exc}"
@@ -193,7 +193,7 @@ def main():
     def check_title_chat():
         try:
             assert host.windowTitle() == "Докки", f"Заголовок окна в чате: {host.windowTitle()}"
-            click_selector("#scope-toggle")
+            click_selector("#mode-code")
             QTimer.singleShot(1200, check_title_development)
         except Exception as exc:
             result["error"] = f"{type(exc).__name__}: {exc}"

@@ -150,7 +150,7 @@ def test_camera_and_microphone_only_for_own_page_and_dokky_site(monkeypatch):
     from PySide6.QtWebEngineCore import QWebEnginePermission
 
     kinds = QWebEnginePermission.PermissionType
-    monkeypatch.setattr(web_host, "site_origin", lambda: QUrl("https://dokky.goshkow.com"))
+    monkeypatch.setattr(web_host, "site_origin", lambda: QUrl("https://dokky.dev"))
     page = SimpleNamespace(host=SimpleNamespace(api_base="http://127.0.0.1:8765"))
 
     def answer(origin, kind):
@@ -160,11 +160,11 @@ def test_camera_and_microphone_only_for_own_page_and_dokky_site(monkeypatch):
 
     # буфер обмена нужен сайту в режиме чата, чтобы копировать сообщения
     for kind in (kinds.MediaAudioCapture, kinds.MediaVideoCapture, kinds.MediaAudioVideoCapture, kinds.ClipboardReadWrite):
-        assert answer("https://dokky.goshkow.com", kind) == "grant"
+        assert answer("https://dokky.dev", kind) == "grant"
         assert answer("http://127.0.0.1:8765", kind) == "grant"
         assert answer("https://evil.example", kind) == "deny"
-    assert answer("https://dokky.goshkow.com", kinds.Geolocation) == "deny"
-    assert answer("https://dokky.goshkow.com", kinds.DesktopVideoCapture) == "deny"
+    assert answer("https://dokky.dev", kinds.Geolocation) == "deny"
+    assert answer("https://dokky.dev", kinds.DesktopVideoCapture) == "deny"
 
 
 class Closing(QMainWindow):

@@ -283,51 +283,75 @@ main:not(.chat-page) #segmented-mode {
   vertical-align: baseline;
   overflow-wrap: anywhere;
 }
+/* блок кода на плашке без рамки, как на сайте */
 .code-block {
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 0;
+  border-radius: 18px;
   overflow: hidden;
-  margin: 16px 0;
-  background: var(--side);
+  margin: 14px 0;
+  background: color-mix(in srgb, var(--text) 7%, var(--bg));
 }
 .code-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 12px;
-  min-height: 35px;
-  border-bottom: 1px solid var(--line);
+  gap: 12px;
+  padding: 7px 8px 7px 16px;
+  min-height: 40px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
   color: var(--muted);
-  font-size: var(--fs-11);
+  font-size: var(--fs-12);
+  font-weight: 600;
 }
+.code-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.code-copy:hover { background: var(--hover); color: var(--text); }
+.code-copy svg { width: 14px; height: 14px; }
+.code-copy .done, .code-copy[data-done] svg:not(.done) { display: none; }
+.code-copy[data-done] { color: var(--text); }
+.code-copy[data-done] .done { display: block; }
 .code-block pre {
   margin: 0;
-  padding: 16px;
+  padding: 14px 18px 18px;
   overflow: auto;
+  background: transparent;
 }
 .code-block code {
   white-space: pre;
   padding: 0;
   background: transparent;
+  font-size: var(--fs-13);
+  line-height: 1.55;
+  tab-size: 4;
 }
-.hljs-keyword,
-.hljs-selector-tag {
-  color: #d8a4df;
-}
-.hljs-string {
-  color: #a8cc94;
-}
-.hljs-title,
-.hljs-function {
-  color: #93c6e8;
-}
-.hljs-number,
-.hljs-literal {
-  color: #e2b786;
-}
-.hljs-comment {
-  color: #777;
-}
+/* цвета подсветки - те же, что на сайте */
+.hljs-comment, .hljs-quote { color: #81908a; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-name { color: #c792ea; }
+.hljs-string, .hljs-regexp, .hljs-addition { color: #a7c080; }
+.hljs-number, .hljs-attr, .hljs-symbol, .hljs-bullet, .hljs-meta { color: #f3b07c; }
+.hljs-title, .hljs-built_in, .hljs-type, .hljs-section, .hljs-selector-class { color: #82aaff; }
+.hljs-variable, .hljs-template-variable, .hljs-tag, .hljs-deletion, .hljs-selector-id { color: #f07886; }
+[data-theme="light"] :is(.hljs-comment, .hljs-quote) { color: #5d666e; }
+[data-theme="light"] :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-name) { color: #7c3fa0; }
+[data-theme="light"] :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: #3a6b26; }
+[data-theme="light"] :is(.hljs-number, .hljs-attr, .hljs-symbol, .hljs-bullet, .hljs-meta) { color: #9a4b10; }
+[data-theme="light"] :is(.hljs-title, .hljs-built_in, .hljs-type, .hljs-section, .hljs-selector-class) { color: #165ca1; }
+[data-theme="light"] :is(.hljs-variable, .hljs-template-variable, .hljs-tag, .hljs-deletion, .hljs-selector-id) { color: #a52b43; }
 .activity {
   margin: 6px 0 20px;
   color: var(--muted);
@@ -431,11 +455,8 @@ main:not(.chat-page) #segmented-mode {
   background: var(--text);
   color: var(--bg);
 }
-#send.is-running svg {
-  fill: currentColor;
-  width: 15px;
-  height: 15px;
-}
+/* стороны кнопки и значка чётные, иначе квадрат съезжает на полпикселя */
+:is(#send, .composer-icon) svg.glyph-stop { display: block; width: 16px; height: 16px; }
 #prompt {
   width: 100%;
   min-width: 0;
@@ -707,23 +728,6 @@ main:not(.chat-page) #segmented-mode {
 }
 [data-theme="light"] .diff-line.removed {
   background: #ffe0e0;
-}
-[data-theme="light"] .hljs-keyword {
-  color: #7a2d8c;
-}
-[data-theme="light"] .hljs-string {
-  color: #216536;
-}
-[data-theme="light"] .hljs-number,
-[data-theme="light"] .hljs-literal {
-  color: #94571a;
-}
-[data-theme="light"] .hljs-title,
-[data-theme="light"] .hljs-function {
-  color: #1b5e9a;
-}
-[data-theme="light"] .hljs-comment {
-  color: #5d666e;
 }
 .diff-line.hunk {
   background: var(--field);

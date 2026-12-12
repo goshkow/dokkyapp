@@ -343,3 +343,28 @@ def test_long_chat_list_folds_under_more(app):
 
 def test_chats_word():
     assert [tray_panel.chats_word(n) for n in (1, 2, 5, 11, 21, 22)] == ["чат", "чата", "чатов", "чатов", "чат", "чата"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="меню macOS")
+def test_mac_menu_titles_fit_width():
+    from koddi.desktop import macos_tray
+
+    short = macos_tray._fit("Короткий чат")
+    long = macos_tray._fit("Очень длинное название чата, которое раньше растягивало меню на половину экрана " * 3)
+    assert short == "Короткий чат"
+    assert long.endswith("…") and 10 < len(long) < 60
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="событие macOS")
+def test_mac_reopen_event_shows_window():
+    from Foundation import NSAppleEventDescriptor, NSAppleEventManager
+
+    from koddi.desktop import macos_frame
+
+    opened = []
+    macos_frame.on_reopen(lambda: opened.append(1))
+    codes = int.from_bytes(b"aevt", "big"), int.from_bytes(b"rapp", "big")
+    event = NSAppleEventDescriptor.appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID_(*codes, None, -1, 0)
+    macos_frame._reopen.handleReopen_withReplyEvent_(event, event)
+    assert opened == [1]
+    NSAppleEventManager.sharedAppleEventManager().removeEventHandlerForEventClass_andEventID_(*codes)

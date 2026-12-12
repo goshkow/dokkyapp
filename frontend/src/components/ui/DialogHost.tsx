@@ -60,7 +60,11 @@ export function DialogHost() {
                   value={values[field.name] ?? ''}
                   label={field.label}
                   options={(field.options ?? []).map((option) => ({ value: String(option.value), label: option.label }))}
-                  onChange={(value) => setValues((state) => ({ ...state, [field.name]: value }))}
+                  onChange={(value) => {
+                    const next = { ...values, [field.name]: value };
+                    if (field.instantValues?.includes(value)) finish(next);
+                    else setValues(next);
+                  }}
                 />
               ) : field.type === 'textarea' ? (
                 <textarea className="field" name={field.name} value={values[field.name] ?? ''} placeholder={field.placeholder}

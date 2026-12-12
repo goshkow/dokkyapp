@@ -4,7 +4,7 @@
  */
 import { del } from '../lib/api';
 import { exposeActions, remote } from '../lib/mirror';
-import type { Chat, Project } from '../lib/types';
+import type { Chat, Project, AppSettings } from '../lib/types';
 import { deleteChat as realDeleteChat, renameChat as realRenameChat, switchScope as realSwitchScope, togglePin as realTogglePin } from './actions';
 import { loadCloud as realLoadCloud, loadLocal as realLoadLocal, saveSettings, setProjectOpen as realSetProjectOpen } from './data';
 import { openLibrary as realOpenLibrary } from './library';
@@ -36,6 +36,8 @@ const realHunk = (id: Change['id'], path: string, hunk: string): Promise<void> =
 const realRestore = (turnId: number): Promise<void> => realRestoreTurn(turnId, syncAfterRollback);
 /** Порядок блоков правой панели сохраняет главный вид: его данные зеркалят плитки. */
 const realSaveInspectorOrder = async (order: string[]): Promise<void> => { await saveSettings({ inspector_order: order }); };
+
+const realSaveInspectorCards = async (cards: AppSettings['inspector_cards']): Promise<void> => { await saveSettings({ inspector_cards: cards }); };
 
 /** Кнопка «Обновить» у PR: главный вид спрашивает сервер в обход кэша. */
 const realRefreshGithub = (): Promise<void> => loadGithub(true);
@@ -72,6 +74,7 @@ const table = {
   refreshGithub: realRefreshGithub,
   restoreTurn: realRestore,
   saveInspectorOrder: realSaveInspectorOrder,
+  saveInspectorCards: realSaveInspectorCards,
   ...surfaceActions,
 };
 exposeActions(table as unknown as Record<string, (...args: never[]) => unknown>);
@@ -104,6 +107,7 @@ export const refreshGit = remote('refreshGit', realRefreshGit);
 export const refreshGithub = remote('refreshGithub', realRefreshGithub);
 export const restoreTurn = remote('restoreTurn', realRestore);
 export const saveInspectorOrder = remote('saveInspectorOrder', realSaveInspectorOrder);
+export const saveInspectorCards = remote('saveInspectorCards', realSaveInspectorCards);
 
 export const downloadUpdate = remote('downloadUpdate', realDownloadUpdate);
 export const restartForUpdate = remote('restartForUpdate', realRestartForUpdate);

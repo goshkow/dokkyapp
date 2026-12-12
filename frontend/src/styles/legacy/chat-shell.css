@@ -199,17 +199,7 @@ textarea,
 .overview-card {
   max-height: 260px;
 }
-.inspector-cards[data-focus]:not([data-focus=""]) .overview-card {
-  max-height: 0;
-  opacity: 0;
-  margin-bottom: -8px;
-  border-color: transparent;
-  border-width: 0;
-  pointer-events: none;
-}
-.inspector-cards[data-focus]:not([data-focus=""]) .overview-card .card-head {
-  visibility: hidden;
-}
+.inspector-cards[data-focus]:not([data-focus=""]) .overview-card { flex: none; }
 #card-environment .environment-list {
   margin: 0;
   grid-template-columns: 96px minmax(0, 1fr);

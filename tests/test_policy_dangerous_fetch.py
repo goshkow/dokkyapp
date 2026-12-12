@@ -125,7 +125,7 @@ PLAIN, WITH_QUERY = "https://docs.example.com/guide", "https://docs.example.com/
 @pytest.mark.parametrize("profile,url,action", [
     ("ask", PLAIN, "ask"),
     ("ask", WITH_QUERY, "ask"),
-    ("trusted", PLAIN, "allow"),
+    ("trusted", PLAIN, "review"),
     ("trusted", WITH_QUERY, "ask"),
     ("trusted", "https://secret@docs.example.com/", "ask"),
     ("read-only", PLAIN, "ask"),

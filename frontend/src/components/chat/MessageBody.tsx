@@ -1,4 +1,5 @@
-﻿import { useLayoutEffect, useRef } from 'react';
+﻿import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { DOKKY_UI_FENCE, dokkyUiAttach, onDokkyUiReady } from '../../lib/dokkyUi';
 import type { Message } from '../../lib/journal';
 import { renderMarkdown } from '../../lib/markdown';
 import {
@@ -10,6 +11,7 @@ interface BodyNode extends HTMLDivElement {
   _mode?: 'stream' | 'static';
   _content?: string;
   _decorated?: string;
+  _ui?: number;
 }
 
 interface Props {
@@ -37,6 +39,10 @@ export function AssistantBody({ id, content, running, message, highlight = true,
   const source = useRef(message);
   const finish = useRef(decorate);
   report.current = onSettled;
+  // блок OpenUI в готовом ответе, открытом до загрузки хоста блоков: после загрузки собираем текст заново
+  const [ui, setUi] = useState(0);
+  const waitsUi = DOKKY_UI_FENCE.test(content);
+  useEffect(() => (waitsUi ? onDokkyUiReady(() => setUi((value) => value + 1)) : undefined), [waitsUi]);
   source.current = message;
   finish.current = decorate;
   runningRef.current = running;
@@ -78,18 +84,21 @@ export function AssistantBody({ id, content, running, message, highlight = true,
         await waitStreamAnimations(node);
         if (token.current !== mine || !node.isConnected) return;
         const draft = document.createElement('div');
-        renderMarkdown(draft, content, highlight, { message: source.current });
+        renderMarkdown(draft, content, highlight, { message: source.current, owner: node });
         reconcileStreamNodes(node, draft);
+        dokkyUiAttach(node);
         node._mode = 'static';
         node._content = content;
         node._decorated = decorateKey;
+        node._ui = ui;
         finish.current?.(node);
         report.current?.(true);
       });
       return () => cancelSettle(node);
     }
-    if (node._content !== content || node._mode !== 'static' || node._decorated !== decorateKey) {
+    if (node._content !== content || node._mode !== 'static' || node._decorated !== decorateKey || node._ui !== ui) {
       renderMarkdown(node, content, highlight, { message: source.current });
+      node._ui = ui;
       node._mode = 'static';
       node._content = content;
       node._decorated = decorateKey;
@@ -98,13 +107,40 @@ export function AssistantBody({ id, content, running, message, highlight = true,
     }
     report.current?.(true);
     return undefined;
-  }, [id, content, running, highlight, variant, decorateKey]);
+  }, [id, content, running, highlight, variant, decorateKey, ui]);
 
   return <div className="message-body-slot" ref={slot} />;
 }
 
-/** Сообщение пользователя: обычный текст без разметки. */
+/** Сообщение пользователя: обычный текст без разметки. Длинное показывает семь строк и раскрывается нажатием. */
 export function UserBody({ content }: { content: string }) {
-  return <div className="message-body selectable">{content}</div>;
+  const copy = useRef<HTMLDivElement>(null);
+  const [long, setLong] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    const node = copy.current!;
+    const measure = () => {
+      const line = parseFloat(getComputedStyle(node).lineHeight);
+      // одну лишнюю строку прятать незачем: кнопка заняла бы столько же места
+      setLong(node.scrollHeight > line * 8 + 1);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  }, [content]);
+  const folded = long && !expanded;
+  return (
+    <div
+      className={`message-body selectable user-copy${folded ? ' folded' : ''}`}
+      onClick={folded ? () => { if (!window.getSelection()?.toString()) setExpanded(true); } : undefined}
+    >
+      <div ref={copy} className="user-text">{content}</div>
+      {long && (
+        <button type="button" className="user-more" aria-expanded={expanded} onClick={(event) => { event.stopPropagation(); setExpanded(!expanded); }}>
+          {expanded ? 'Свернуть' : 'Показать полностью'}
+        </button>
+      )}
+    </div>
+  );
 }
-

@@ -73,3 +73,10 @@ describe('feed', () => {
     expect(items[0]?.kind === 'message' && items[0].message.attachments).toHaveLength(1);
   });
 });
+
+it('сворачивает длинную цепочку вариантов и сохраняет циклические записи', () => {
+  const chain = Array.from({ length: 10000 }, (_, i) => answer(String(i), 'ответ', i ? { branch_of: String(i - 1) } : {}));
+  expect(projectVariants(chain, 'c', new Map()).map((item) => item.id)).toEqual(['9999']);
+  const cycle = [answer('a', '1', { branch_of: 'b' }), answer('b', '2', { branch_of: 'a' })];
+  expect(projectVariants(cycle, 'c', new Map())).toEqual(cycle);
+});

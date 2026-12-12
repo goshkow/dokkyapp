@@ -15,7 +15,7 @@ export async function copyText(text: string, event: { isTrusted: boolean; preven
     if (window.koddiDesktop) {
       if (typeof window.koddiClipboardWrite !== 'function' || !(await window.koddiClipboardWrite(text, event.nativeEvent ?? (event as unknown as Event)))) throw new Error('clipboard');
     } else await navigator.clipboard.writeText(text);
-    notify(success);
+    if (success) notify(success);
     return true;
   } catch {
     notify('Не удалось скопировать в буфер обмена', true);

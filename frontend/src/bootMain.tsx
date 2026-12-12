@@ -13,7 +13,8 @@ import { initEdgeFade } from './lib/edgeFade';
 import { appColor, initGlass } from './lib/glass';
 import { announceAppearance, announceOverlay, announceProduct } from './lib/bridge';
 import { applySettings, data } from './state/data';
-import { exposeStore } from './lib/mirror';
+import { jumpToChatMessage } from './state/chatSearch';
+import { exposeStore, exposeActions, call } from './lib/mirror';
 import { limitsStore } from './state/limits';
 import { plansStore } from './state/plans';
 import './state/remote';
@@ -30,6 +31,12 @@ import { initKeyNav } from './state/keyNav';
 for (const [name, store] of [['data', data], ['view', view], ['ui', ui], ['limits', limitsStore], ['plans', plansStore], ['nav', nav], ['updates', updates]] as const) exposeStore(name, store as never);
 // правой панели из состояния чата нужны план, изменения, выбранное изменение, сессия и расход
 exposeStore('git', git);
+exposeActions({ jumpToChatMessage });
+window.addEventListener('dokky-subagents', (event) => {
+  if (document.documentElement.classList.contains('native-tiles')) {
+    void call('inspector', 'refreshSubagents', [(event as CustomEvent).detail]).catch(() => undefined);
+  }
+});
 exposeStore('chat', chat, ['plan', 'changes', 'changeSelection', 'coding', 'usage', 'running', 'stopping']);
 startFieldMirror();
 startSiteField();

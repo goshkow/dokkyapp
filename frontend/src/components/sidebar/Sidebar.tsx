@@ -1,11 +1,11 @@
 import { useState, type UIEvent } from 'react';
 import { useLimits } from '../../state/limits';
-import { guarded } from '../../state/overlay';
-import { openBilling, switchScope } from '../../state/remote';
+import { openBilling } from '../../state/remote';
 import { useSurface } from '../../state/surface';
 import { useUi } from '../../state/ui';
 import { AccountRow } from './AccountRow';
 import { ChatLists } from './ChatLists';
+import { ModeSwitch } from './ModeSwitch';
 import { Nav } from './Nav';
 import { OtherComputerChats, SurfaceChatLists } from './SurfaceChats';
 
@@ -16,7 +16,7 @@ function ResetButton() {
   return <button type="button" className="side-reset" onClick={() => openBilling()}>Сбросить использование</button>;
 }
 
-/** Левое меню по образцу нового меню сайта: название с переключателем «Code», плитки разделов, список чатов и нижний блок с аккаунтом. */
+/** Левое меню по образцу нового меню сайта: название с переключателем режима, плитки разделов, список чатов и нижний блок с аккаунтом. */
 export function Sidebar() {
   const development = useUi((state) => state.scope === 'development');
   const site = useSurface((state) => state.status !== 'off');
@@ -31,17 +31,7 @@ export function Sidebar() {
         <span className="brand">
           <img className="brand-mark" src="/ui/assets/brand-mark.png" alt="" draggable={false} />
           <span className="brand-word">Докки</span>
-          {/* подпись показывает текущий режим и переключает его, как плитка в ряду разделов */}
-          <button
-            type="button"
-            className="mode-badge"
-            data-active={development || undefined}
-            aria-label={development ? 'Вернуться в режим чата' : 'Режим разработки'}
-            title={development ? 'Вернуться в режим чата' : 'Режим разработки'}
-            onClick={guarded(() => switchScope(development ? 'chat' : 'development'))}
-          >
-            {development ? 'Code' : 'Чат'}
-          </button>
+          <ModeSwitch />
         </span>
       </div>
       <div className="sidebar-scroll" onScroll={onScroll}>

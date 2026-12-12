@@ -30,7 +30,7 @@ function Projects() {
           commands={(
             <>
               <button type="button" className="secondary" onClick={guarded(openFolder)}><FolderOpen aria-hidden="true" /><span>Открыть папку</span></button>
-              <button type="button" className="primary" onClick={guarded(createProject)}><Plus aria-hidden="true" /><span>Новый проект</span></button>
+              <button type="button" className="primary" onClick={guarded(createProject)}><Plus aria-hidden="true" /><span>Создать проект</span></button>
             </>
           )}
         >

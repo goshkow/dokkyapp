@@ -78,13 +78,13 @@ export const quality = createStore<QualityState>(initial());
 export const useQuality = <S,>(selector: (state: QualityState) => S): S => useStore(quality, selector);
 
 export const GATE_LABELS: Record<GateName, string> = {
-  signals: 'Сигналы', crap: 'CRAP', dry: 'Дубли', architecture: 'Слои', mutation: 'Мутации',
+  signals: 'Подозрительные места', crap: 'Сложный код без тестов', dry: 'Повторы кода', architecture: 'Связи между модулями', mutation: 'Надёжность тестов',
 };
 export const STATUS_LABELS: Record<GateStatus, string> = {
-  passed: 'прошёл', failed: 'провал', skipped: 'пропущен', unavailable: 'не измерен', cancelled: 'отменён', error: 'сбой',
+  passed: 'в порядке', failed: 'есть замечания', skipped: 'не понадобилось', unavailable: 'не измерено', cancelled: 'остановлено', error: 'не получилось',
 };
 export const STAGE_LABELS: Record<NonNullable<Workflow['stage']>, string> = {
-  make_it_work: 'Make It Work', make_it_right: 'Make It Right', practice: 'Practice',
+  make_it_work: 'Сначала работает', make_it_right: 'Приводит в порядок', practice: 'Закрепляет',
 };
 const ORDER: GateName[] = ['signals', 'crap', 'dry', 'architecture', 'mutation'];
 
@@ -105,17 +105,28 @@ export function gateDetail(run: Pick<GateRun, 'gate' | 'summary' | 'status'>): s
   const s = run.summary ?? {};
   const n = (key: string) => (typeof s[key] === 'number' ? (s[key] as number) : null);
   if (run.gate === 'crap') {
-    if (n('violations')) return `выше порога ${n('threshold') ?? 10}: ${n('violations')}`;
-    if (n('unknown_coverage')) return `без покрытия: ${n('unknown_coverage')}`;
-    return n('max_crap') !== null ? `макс. ${n('max_crap')}` : '';
+    if (n('violations')) return `слишком сложных мест: ${n('violations')}`;
+    if (n('unknown_coverage')) return `без тестов: ${n('unknown_coverage')}`;
+    return '';
   }
-  if (run.gate === 'dry') return n('candidates') ? `кандидатов ${n('candidates')}, открытых ${n('open_candidates') ?? 0}` : '';
+  if (run.gate === 'dry') return n('candidates') ? `похожих мест: ${n('candidates')}, не разобрано: ${n('open_candidates') ?? 0}` : '';
   if (run.gate === 'mutation') {
     const evaluated = n('evaluated');
-    return evaluated ? `убито ${n('killed') ?? 0} из ${evaluated}` + (n('survived') ? `, выжило ${n('survived')}` : '') : '';
+    return evaluated ? `тесты заметили ${n('killed') ?? 0} из ${evaluated} поломок` : '';
   }
-  if (run.gate === 'architecture') return n('violations') ? `нарушений ${n('violations')}, новых ${n('new') ?? 0}` : '';
-  return n('total') ? `сигналов ${n('total')}, важных ${n('high') ?? 0}` : '';
+  if (run.gate === 'architecture') return n('violations') ? `лишних связей: ${n('violations')}, новых: ${n('new') ?? 0}` : '';
+  return n('total') ? `всего: ${n('total')}, важных: ${n('high') ?? 0}` : '';
+}
+
+/** Итог одной фразой: человеку нужен ответ «всё ли хорошо», а не пять названий проверок. */
+export function qualitySummary(runs: GateRun[]): { tone: 'good' | 'bad' | 'none'; text: string; detail: string } {
+  const latest = latestByGate(runs);
+  const trouble = latest.filter((run) => run.status === 'failed' || run.status === 'error');
+  if (trouble.length) {
+    return { tone: 'bad', text: 'Есть что исправить', detail: trouble.map((run) => GATE_LABELS[run.gate].toLocaleLowerCase('ru-RU')).join(', ') };
+  }
+  if (latest.some((run) => run.status === 'passed')) return { tone: 'good', text: 'Замечаний нет', detail: 'по последней проверке' };
+  return { tone: 'none', text: 'Код ещё не проверяли', detail: 'Докки проверит его сам после правок или по кнопке' };
 }
 
 let request = 0;

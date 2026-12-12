@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bootApp, data, revoke } from './data';
+import { bootApp, data, loadLocal, revoke } from './data';
 import { toasts } from './overlay';
 
 type Route = (url: string, init?: RequestInit) => Response | Promise<Response>;
@@ -95,5 +95,28 @@ describe('запуск приложения', () => {
     await bootApp();
     revoke('');
     expect(data.get().authNotice).toBe('');
+  });
+
+  it('новая папка появляется раскрытой, прежние остаются как были', async () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) });
+    kept.set('koddi-open-projects', '[]');
+    let projects = [{ id: 1, name: 'старая' }];
+    serve((url, init) => (url.includes('/api/projects') ? json(projects) : local(url, init)));
+    await loadLocal(false);
+    expect(data.get().openProjects).not.toContain('1');
+    projects = [...projects, { id: 2, name: 'новая' }];
+    await loadLocal(false);
+    expect(data.get().openProjects).toContain('2');
+    expect(data.get().openProjects).not.toContain('1');
+  });
+
+  it('пока папки ни разу не сворачивали, все раскрыты', async () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) });
+    data.set({ openProjects: [] });
+    serve((url, init) => (url.includes('/api/projects') ? json([{ id: 5, name: 'первая' }]) : local(url, init)));
+    await loadLocal(false);
+    expect(data.get().openProjects).toContain('5');
   });
 });

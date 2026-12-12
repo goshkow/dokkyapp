@@ -171,7 +171,8 @@ def test_turn_sends_recognized_attachments_to_the_model_but_shows_the_plain_mess
     assert any("Распознаю вложения" in event for event in events)
     vision, *answers = model.requests
     assert vision[1]["content"][1]["type"] == "image_url"
-    user = [message for message in answers[0] if message.get("role") == "user"][-1]["content"]
+    # название чата подбирается параллельно и может уйти к модели раньше ответа
+    user = [message for message in answers[-1] if message.get("role") == "user"][-1]["content"]
     assert user.startswith("почини отмену" + recognize.HEADER)
     assert "кнопка «Отмена» пропала" in user and "base64" not in user
     with storage.db() as conn:
@@ -189,3 +190,64 @@ def test_check_image_reports_result_without_content(tmp_path, capsys):
     assert recognize.check_image(str(broken)) == 1
     assert json.loads(capsys.readouterr().out)["ok"] is False
     assert recognize.check_image(str(tmp_path / "missing.png")) == 1
+
+
+def images_of(content):
+    return [part for part in content if part["type"] == "image_url"]
+
+
+def test_photos_and_short_documents_go_straight_into_the_message():
+    own = chat()
+    note = upload(own, "план.md", "# План\nсделать отмену".encode())
+    shot = upload(own, "shot.png", png())
+    vision = Vision()
+    content = run(recognize.user_content(vision, "dokky-code", own, "Что тут?", [note["id"], shot["id"]]))
+    # отдельного запроса распознавания нет: картинку видит та же модель в том же сообщении
+    assert vision.calls == [] and len(images_of(content)) == 1
+    assert content[0]["text"].startswith("Что тут?") and "сделать отмену" in content[0]["text"]
+    assert f"attachment_id={shot['id']}" in content[1]["text"]
+    assert len(images_of(content)[0]["image_url"]["url"]) <= recognize.INLINE_IMAGE_CHARS + 40
+
+
+def test_many_files_are_listed_and_opened_with_tools():
+    own = chat()
+    shots = [upload(own, f"shot{i}.png", png(40, 30))["id"] for i in range(recognize.INLINE_IMAGES + 1)]
+    notes = [upload(own, f"n{i}.md", b"secret body")["id"] for i in range(recognize.INLINE_DOCUMENTS + 1)]
+    content = run(recognize.user_content(Vision(), "m", own, "Разбери", [*shots, *notes]))
+    assert isinstance(content, str) and "secret body" not in content
+    assert content.count("attachment.read") == len(notes) and "attachment.view" in content
+    assert all(f"attachment_id={item}," in content for item in [*shots, *notes])
+
+    assert recognize.view_attachments(shots, own)["ok"] is False
+    seen = recognize.view_attachments(shots[:2], own)
+    assert seen["ok"] and [item["attachment_id"] for item in seen["attachments"]] == shots[:2]
+    message = run(recognize.viewed_images(own, shots[:2]))
+    assert message["role"] == "user" and len(images_of(message["content"])) == 2
+
+
+def test_view_rejects_foreign_attachments_and_documents():
+    own, other = chat(), chat()
+    foreign = upload(other, "x.png", png(20, 20))
+    note = upload(own, "n.md", b"text")
+    result = recognize.view_attachments([foreign["id"], note["id"]], own)
+    assert result["ok"] is False and result["attachments"] == []
+    assert run(recognize.viewed_images(own, [foreign["id"]])) is None
+
+
+def test_other_servers_keep_recognition_and_text_only_history():
+    own = chat()
+    shot = upload(own, "shot.png", png(200, 100))
+    vision = Vision()
+    content = run(recognize.user_content(vision, "m", own, "Что тут?", [shot["id"]], inline=False))
+    assert isinstance(content, str) and "кнопка «Отмена»" in content and len(vision.calls) == 1
+
+
+def test_compaction_drops_images_but_keeps_their_ids():
+    own = chat()
+    shot = upload(own, "shot.png", png(200, 100))
+    content = run(recognize.user_content(Vision(), "m", own, "Что тут?", [shot["id"]]))
+    history = [{"role": "system", "content": "s"}, {"role": "user", "content": content}]
+    clean = recognize.without_images(history)
+    assert isinstance(clean[1]["content"], str) and "base64" not in clean[1]["content"]
+    assert f"attachment_id={shot['id']}" in clean[1]["content"]
+    assert history[1]["content"] is content

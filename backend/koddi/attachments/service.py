@@ -267,8 +267,8 @@ def read_attachment(attachment_id: int, chat_id: int) -> dict:
         return {
             "ok": True, "attachment_id": attachment_id, "chat_id": chat_id,
             "name": item["original_name"], "media_type": item["media_type"], "text": text or "",
-            "note": "Image content was recognized when the message was sent and is included in the user message."
-            if text is not None else "This image was not recognized; ask the user to describe it or resend it.",
+            "note": "Recognized text of the image. To look at the image itself use attachment.view."
+            if text is not None else "This is an image: use attachment.view to look at it (the text was not recognized separately).",
         }
     if Path(item["original_name"]).suffix.lower() not in READABLE_SUFFIXES:
         raise ValueError("Attachment type does not support bounded text extraction")

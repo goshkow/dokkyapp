@@ -1,10 +1,10 @@
-import { ChevronRight, Copy, Ellipsis, Folder, Pin, Plus, Smartphone } from 'lucide-react';
+import { ChevronRight, Copy, Ellipsis, Pin, Plus, Smartphone } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type RefObject } from 'react';
 import { copyText } from '../../lib/clipboard';
 import { relativeTime, serverTime } from '../../lib/format';
 import { applyOrder, moveChat } from '../../lib/order';
 import type { Chat, Project } from '../../lib/types';
-import { useChatMark } from '../../state/chatActivity';
+import { useChatMark, useProjectMark } from '../../state/chatActivity';
 import { useData } from '../../state/data';
 import { guarded } from '../../state/overlay';
 import { refreshRemote, setChatShared, sharedOnPhone, useRemote } from '../../state/remoteControl';
@@ -12,7 +12,8 @@ import { deleteChat, loadCloud, newChat, openChat, relocateProject, removeProjec
 import { useSidebarQuery } from '../../state/sidebarQuery';
 import { useUi } from '../../state/ui';
 import { useView } from '../../state/view';
-import { FillChat, FillEdit, FillPin, FillTrash } from '../ui/DokkyIcons';
+import { FillChat, FillEdit, FillPin, FillTrash, FolderGlyph } from '../ui/DokkyIcons';
+import { ChatTitle } from '../ui/ChatTitle';
 import { Popover } from '../ui/Popover';
 import { Sentinel } from '../ui/Sentinel';
 import { ChatState } from './ChatState';
@@ -48,12 +49,13 @@ interface RowProps {
   now: number;
   group: string;
   siblings: Chat[];
+  folded: boolean;
   onMenu: (state: MenuState) => void;
   onOrder: () => void;
 }
 
 /** Строка чата: слоты заголовка, времени и «…» фиксированы, при наведении меняется только прозрачность. */
-const ChatRow = memo(function ChatRow({ chat, selected, now, group, siblings, onMenu, onOrder }: RowProps) {
+const ChatRow = memo(function ChatRow({ chat, selected, now, group, siblings, folded, onMenu, onOrder }: RowProps) {
   const more = useRef<HTMLButtonElement>(null);
   const [drop, setDrop] = useState<'before' | 'after' | null>(null);
   const when = relativeTime(chat.updated_at ?? chat.created_at, now);
@@ -66,43 +68,45 @@ const ChatRow = memo(function ChatRow({ chat, selected, now, group, siblings, on
     setDrop(event.clientY > box.top + box.height / 2 ? 'after' : 'before');
   };
   return (
-    <div
-      className="chat-row"
-      data-chat-id={String(chat.id)}
-      data-selected={selected || undefined}
-      data-drop={drop ?? undefined}
-      draggable
-      onDragStart={(event) => {
-        dragged = String(chat.id);
-        event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData('text/plain', dragged);
-      }}
-      onDragEnd={() => { dragged = null; setDrop(null); }}
-      onDragOver={onDragOver}
-      onDragLeave={() => setDrop(null)}
-      onDrop={(event) => {
-        event.preventDefault();
-        if (dragged && drop) {
-          moveChat(siblings, group, dragged, String(chat.id), drop === 'after');
-          onOrder();
-        }
-        dragged = null;
-        setDrop(null);
-      }}
-      onContextMenu={(event) => {
-        event.preventDefault();
-        onMenu({ chat, anchor: { x: event.clientX, y: event.clientY } });
-      }}
-    >
-      <button type="button" className="chat-item" title={chat.title} onClick={() => openChat(chat)}>
-        <span>{chat.title}</span>
-      </button>
-      {chat.pinned && <Pin className="chat-pin" size={12} aria-label="Закреплён" />}
-      <ChatState mark={mark} slot="time" />
-      {when && !mark && <time className="chat-time" dateTime={chat.updated_at}>{when}</time>}
-      <button ref={more} type="button" className="icon-btn chat-more" aria-label="Действия с чатом" onClick={() => onMenu({ chat, anchor: more })}>
-        <Ellipsis aria-hidden="true" />
-      </button>
+    <div className="chat-slot" data-folded={folded || undefined} inert={folded}>
+      <div
+        className="chat-row"
+        data-chat-id={String(chat.id)}
+        data-selected={selected || undefined}
+        data-drop={drop ?? undefined}
+        draggable
+        onDragStart={(event) => {
+          dragged = String(chat.id);
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', dragged);
+        }}
+        onDragEnd={() => { dragged = null; setDrop(null); }}
+        onDragOver={onDragOver}
+        onDragLeave={() => setDrop(null)}
+        onDrop={(event) => {
+          event.preventDefault();
+          if (dragged && drop) {
+            moveChat(siblings, group, dragged, String(chat.id), drop === 'after');
+            onOrder();
+          }
+          dragged = null;
+          setDrop(null);
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onMenu({ chat, anchor: { x: event.clientX, y: event.clientY } });
+        }}
+      >
+        <button type="button" className="chat-item" title={chat.title} onClick={() => openChat(chat)}>
+          <ChatTitle id={String(chat.id)} title={chat.title} />
+        </button>
+        {chat.pinned && <Pin className="chat-pin" size={12} aria-label="Закреплён" />}
+        <ChatState mark={mark} slot="time" />
+        {when && !mark && <time className="chat-time" dateTime={chat.updated_at}>{when}</time>}
+        <button ref={more} type="button" className="icon-btn chat-more" aria-label="Действия с чатом" onClick={() => onMenu({ chat, anchor: more })}>
+          <Ellipsis aria-hidden="true" />
+        </button>
+      </div>
     </div>
   );
 });
@@ -112,11 +116,13 @@ interface ListProps {
   group: string;
   now: number;
   selectedId: Chat['id'] | undefined;
+  /** Папка свёрнута: складываются все строки, кроме открытого чата. */
+  folded?: boolean;
   onMenu: (state: MenuState) => void;
   empty: string;
 }
 
-function ChatList({ chats, group, now, selectedId, onMenu, empty }: ListProps) {
+function ChatList({ chats, group, now, selectedId, folded = false, onMenu, empty }: ListProps) {
   const [version, setVersion] = useState(0);
   const sorted = useMemo(() => {
     const ordered = applyOrder([...chats].sort(byRecent), group);
@@ -133,6 +139,7 @@ function ChatList({ chats, group, now, selectedId, onMenu, empty }: ListProps) {
           now={now}
           group={group}
           siblings={sorted}
+          folded={folded && chat.id !== selectedId}
           onMenu={onMenu}
           onOrder={() => setVersion((state) => state + 1)}
         />
@@ -141,9 +148,23 @@ function ChatList({ chats, group, now, selectedId, onMenu, empty }: ListProps) {
   );
 }
 
-function ProjectGroup({ project, chats, open, onToggle, onMenu, children }: { project: Project; chats: Chat[]; open: boolean; onToggle: (open: boolean) => void; onMenu: (state: ProjectMenuState) => void; children: React.ReactNode }) {
-  void chats;
+interface GroupProps {
+  project: Project;
+  chats: Chat[];
+  selectedId: Chat['id'] | undefined;
+  now: number;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+  onMenu: (state: ProjectMenuState) => void;
+  onChatMenu: (state: MenuState) => void;
+}
+
+/** Папка проекта. Свёрнутая показывает открытый в ней чат и общую отметку остальных; раскрытая своей отметки не имеет. */
+function ProjectGroup({ project, chats, selectedId, now, open, onToggle, onMenu, onChatMenu }: GroupProps) {
+  const hidden = useMemo(() => (open ? [] : chats.filter((chat) => chat.id !== selectedId)), [open, chats, selectedId]);
+  const mark = useProjectMark(hidden);
   const more = useRef<HTMLButtonElement>(null);
+  const missing = project.exists === false;
   return (
     <div className="project-group" data-open={open || undefined}>
       <div className="project-head" onContextMenu={(event) => { event.preventDefault(); onMenu({ project, anchor: { x: event.clientX, y: event.clientY } }); }}>
@@ -151,36 +172,46 @@ function ProjectGroup({ project, chats, open, onToggle, onMenu, children }: { pr
           type="button"
           className="project-toggle"
           aria-expanded={open}
-          title="Новый чат в проекте"
+          title={`${project.name}: новый чат`}
           onClick={(event) => {
             // стрелка раскрывает и сворачивает список, остальная строка открывает пустой чат в проекте
             if ((event.target as Element).closest('.project-chevron')) { onToggle(!open); return; }
             if (!open) onToggle(true);
-            if (project.exists !== false) newChat(project);
+            if (!missing) newChat(project);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+            event.preventDefault();
+            onToggle(event.key === 'ArrowRight');
           }}
         >
-          <ChevronRight className="project-chevron" aria-hidden="true" />
-          <Folder aria-hidden="true" />
-          <span title={project.name}>{project.name}</span>
-          {project.exists === false && <small className="project-missing">Папка не найдена</small>}
+          <FolderGlyph open={open} />
+          <span className="project-name">{project.name}</span>
+          <span className="project-chevron" title={open ? 'Свернуть' : 'Развернуть'}><ChevronRight aria-hidden="true" /></span>
+          {missing && <small className="project-missing">Папка не найдена</small>}
+          <ChatState mark={mark} />
         </button>
-        <button type="button" className="icon-btn" aria-label={`Новый чат в проекте ${project.name}`} onClick={() => newChat(project)}>
+        <button type="button" className="icon-btn" title="Новый чат в проекте" aria-label={`Новый чат в проекте ${project.name}`} onClick={() => newChat(project)}>
           <Plus aria-hidden="true" />
         </button>
         <button ref={more} type="button" className="icon-btn" aria-label={`Действия с проектом ${project.name}`} aria-haspopup="menu" onClick={() => onMenu({ project, anchor: more })}>
           <Ellipsis aria-hidden="true" />
         </button>
       </div>
-      <div className="project-body" inert={!open}>
-        <div className="project-body-inner">
-          {project.exists === false && (
-            <div className="project-missing-actions">
-              <button type="button" onClick={guarded(() => relocateProject(project))}>Указать заново</button>
-              <button type="button" onClick={guarded(() => removeProject(project))}>Убрать из списка</button>
+      <div className="project-body">
+        {(missing || !chats.length) && (
+          <div className="chat-slot" data-folded={!open || undefined} inert={!open}>
+            <div className="project-note">
+              {missing ? (
+                <div className="project-missing-actions">
+                  <button type="button" onClick={guarded(() => relocateProject(project))}>Указать заново</button>
+                  <button type="button" onClick={guarded(() => removeProject(project))}>Убрать из списка</button>
+                </div>
+              ) : <button type="button" className="project-start" onClick={() => newChat(project)}>Начать чат</button>}
             </div>
-          )}
-          {children}
-        </div>
+          </div>
+        )}
+        {chats.length > 0 && <ChatList chats={chats} group={`project:${project.id}`} now={now} selectedId={selectedId} folded={!open} onMenu={onChatMenu} empty="" />}
       </div>
     </div>
   );
@@ -196,7 +227,7 @@ export function ChatLists() {
   const openProjects = useData((state) => state.openProjects);
   const query = useSidebarQuery().trim().toLowerCase();
   const selectedId = useView((state) => state.chat?.id);
-  const currentProject = useView((state) => state.project);
+
   const now = useNow();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [projectMenu, setProjectMenu] = useState<ProjectMenuState | null>(null);
@@ -236,12 +267,14 @@ export function ChatLists() {
                 key={project.id}
                 project={project}
                 chats={chats}
-                open={currentProject?.id === project.id || openProjects.includes(String(project.id))}
+                selectedId={selectedId}
+                now={now}
+                // при поиске найденное видно сразу, даже в свёрнутой папке
+                open={Boolean(query) || openProjects.includes(String(project.id))}
                 onToggle={(open) => setProjectOpen(project.id, open)}
                 onMenu={setProjectMenu}
-              >
-                <ChatList chats={chats} group={`project:${project.id}`} now={now} selectedId={selectedId} onMenu={setMenu} empty="Нет чатов" />
-              </ProjectGroup>
+                onChatMenu={setMenu}
+              />
             ))}
           </div>
         </section>

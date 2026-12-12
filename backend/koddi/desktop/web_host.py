@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 from ctypes import wintypes  # импортируется и на macOS: структуры нужны только Windows-коду и его тестам
 from functools import cached_property
 from pathlib import Path
@@ -78,6 +79,16 @@ LAZY_TILES = frozenset({"mode"})
 # виды, в которые страница может перевести клавиатуру (навигация с клавиатуры)
 FOCUS_ROLES = frozenset({"main", "sidebar", "inspector", "composer"})
 
+
+
+# приложение не масштабируется как страница браузера. Щипок тачпада приходит как wheel с ctrlKey,
+# Cmd/Ctrl+колесо - тоже wheel с модификатором; свои обработчики (граф проекта) событие получают как раньше
+NO_ZOOM_SOURCE = """(() => {
+  const stop = (event) => { if (event.cancelable) event.preventDefault(); };
+  addEventListener('wheel', (event) => { if (event.ctrlKey || event.metaKey) stop(event); }, { passive: false, capture: true });
+  for (const type of ['gesturestart', 'gesturechange', 'gestureend']) addEventListener(type, stop, { passive: false, capture: true });
+  addEventListener('touchmove', (event) => { if (event.touches.length > 1) stop(event); }, { passive: false, capture: true });
+})();"""
 
 class UrlHandler(QObject):
     """На macOS ссылка koddi:// открывает уже запущенную программу, а не второй процесс: Qt зовёт этот обработчик."""
@@ -680,6 +691,7 @@ class ResizeHandle(QWidget):
 class WebHost(QMainWindow):
     project_opened = Signal(dict)
     project_failed = Signal(str)
+    project_selected = Signal(str, str, str)
 
     def __init__(self, api_port: int, session_key: str | None = None, backend: DesktopBackend | None = None) -> None:
         super().__init__()
@@ -689,6 +701,7 @@ class WebHost(QMainWindow):
         self.session_key = session_key
         self.project_opened.connect(self._project_opened)
         self.project_failed.connect(self._project_failed)
+        self.project_selected.connect(self._project_selected)
         self.setWindowTitle("Докки")
         from koddi.desktop import macos_glass
 
@@ -892,6 +905,7 @@ class WebHost(QMainWindow):
 
             bridge = WindowBridge(self, view, role)
             view.install(bridge, "window.koddiDesktop = true;", self._chrome_source(SHIM, role))
+            view.install_all_frames(NO_ZOOM_SOURCE)
             return bridge, None
         page = view.page()
         # без анимации колесо мыши прыгает по 100 px, как в старых браузерах
@@ -906,6 +920,13 @@ class WebHost(QMainWindow):
         desktop_bridge.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
         desktop_bridge.setSourceCode("window.koddiDesktop = true;")
         page.scripts().insert(desktop_bridge)
+        no_zoom = QWebEngineScript()
+        no_zoom.setName("koddi-no-zoom")
+        no_zoom.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        no_zoom.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        no_zoom.setRunsOnSubFrames(True)
+        no_zoom.setSourceCode(NO_ZOOM_SOURCE)
+        page.scripts().insert(no_zoom)
         chrome = QWebEngineScript()
         chrome.setName("koddi-window-controls")
         chrome.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
@@ -925,8 +946,17 @@ class WebHost(QMainWindow):
         if (current.scheme(), current.host(), current.port()) != (base.scheme(), base.host(), base.port()):
             return
         if url.host() == "open-folder":
-            relocate = QUrlQuery(url).queryItemValue("relocate")
-            self.open_project_folder(relocate=int(relocate) if relocate.isdecimal() else None)
+            query = QUrlQuery(url)
+            relocate = query.queryItemValue("relocate")
+            select = query.queryItemValue("select")
+            if select:
+                try:
+                    select = str(uuid.UUID(select))
+                except ValueError:
+                    return
+                self.open_project_folder(select=select)
+            else:
+                self.open_project_folder(relocate=int(relocate) if relocate.isdecimal() else None)
         elif url.host() == "product":
             mode = QUrlQuery(url).queryItemValue("mode")
             if mode in {"chat", "search", "development"}:
@@ -1753,10 +1783,12 @@ class WebHost(QMainWindow):
         for item in views:
             item.page().runJavaScript(code)
 
-    def open_project_folder(self, *, relocate: int | None = None) -> None:
+    def open_project_folder(self, *, relocate: int | None = None, select: str | None = None) -> None:
         title = "Где теперь папка проекта?" if relocate is not None else "Выберите папку проекта"
         folder = QFileDialog.getExistingDirectory(self, title)
         if not folder:
+            if select:
+                self.project_selected.emit(select, "", "")
             return
 
         def register():
@@ -1773,9 +1805,15 @@ class WebHost(QMainWindow):
             try:
                 with urllib.request.urlopen(request, timeout=8) as response:
                     project = json.loads(response.read().decode("utf-8"))
-                self.project_opened.emit(project)
+                if select:
+                    self.project_selected.emit(select, json.dumps(project, ensure_ascii=False), "")
+                else:
+                    self.project_opened.emit(project)
             except Exception as exc:
-                self.project_failed.emit(str(exc))
+                if select:
+                    self.project_selected.emit(select, "", str(exc))
+                else:
+                    self.project_failed.emit(str(exc))
 
         threading.Thread(target=register, name="koddi-project-open", daemon=True).start()
 
@@ -1788,6 +1826,12 @@ class WebHost(QMainWindow):
     @Slot(str)
     def _project_failed(self, error: str) -> None:
         self.view.page().runJavaScript(f"window.koddiProjectOpenFailed({json.dumps(error)})")
+
+    @Slot(str, str, str)
+    def _project_selected(self, request: str, project: str, error: str) -> None:
+        self.view.page().runJavaScript(
+            f"window.koddiProjectSelected({json.dumps(request)}, {project or 'null'}, {json.dumps(error or None)})"
+        )
 
 
 def _available_port() -> int:
@@ -1964,6 +2008,11 @@ def _main() -> None:
 
         broker.newConnection.connect(incoming)
         url_handler.activation_requested.connect(activate)
+        if IS_MAC:
+            from koddi.desktop import macos_frame
+
+            # после запуска цикла событий: иначе NSApplication поставит свой обработчик поверх
+            QTimer.singleShot(0, lambda: macos_frame.on_reopen(lambda: QTimer.singleShot(0, activate)))
         marker = data_dir() / "dokky-login.signal"
         last_login = marker.stat().st_mtime_ns if marker.exists() else 0
         quit_marker = data_dir() / "dokky-quit.signal"

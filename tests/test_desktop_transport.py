@@ -79,7 +79,7 @@ def test_foreign_origin_is_refused_even_with_the_key():
     for site in ("same-site", "cross-site"):
         assert client.get("/api/health", headers={**cookie, "Sec-Fetch-Site": site}).status_code == 404
     assert client.get("/api/dokky/auth/callback", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
-    for origin in ("https://dokky.goshkow.com", "null", "http://127.0.0.1:9999", "http://localhost:8765"):
+    for origin in ("https://dokky.dev", "null", "http://127.0.0.1:9999", "http://localhost:8765"):
         headers = {"X-Koddi-Desktop-Session": key, "Origin": origin}
         assert client.post("/api/chats", headers=headers).status_code == 404
         assert client.get("/api/health", headers=headers).status_code == 404

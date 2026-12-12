@@ -484,9 +484,10 @@ async def test_dokky_compacts_before_request_and_continues_same_chat(chat, monke
                 }
             else:
                 main_requests.append(request)
+                # чат прошлой версии один раз получает и нынешние правила блоков ответа
                 assert (
                     context_size(request["messages"], request["tools"], dokky=True)
-                    <= 32768 * 0.3 + 2
+                    <= 32768 * 0.4
                 )
                 yield {"content": "Готово", "finish_reason": "stop"}
 

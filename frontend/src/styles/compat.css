@@ -34,7 +34,8 @@ h3 { font-size: var(--fs-16); }
   transition: background-color 150ms ease, color 150ms ease;
 }
 .icon-button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-svg { width: 18px; height: 18px; flex: none; }
+/* графики и иконки блоков ответа (OpenUI, DokiUI) задают размер сами */
+svg:where(:not(.ou-island svg, .iui-host svg, .ou-doki svg)) { width: 18px; height: 18px; flex: none; }
 .chat-stage { display: contents; }
 
 @keyframes status-out { to { opacity: 0; transform: translateY(-8px); } }
@@ -46,3 +47,19 @@ svg { width: 18px; height: 18px; flex: none; }
 
 /* картинки и файлы отправленного сообщения */
 .message-attachment:disabled { opacity: 1; cursor: default; }
+
+/* блоки ответа: файлы темы приходят с сайта копией, поэтому наши поправки лежат здесь.
+   У предупреждения нет подложки, а короткий текст шага библиотека ставит по центру */
+.message-body .ou-island .openui-text-callout {
+  --tone: var(--muted);
+  padding: 13px 16px;
+  border: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--tone) 13%, var(--bg));
+}
+.message-body .ou-island .openui-text-callout-info { --tone: var(--accent); }
+.message-body .ou-island .openui-text-callout-warning { --tone: #e0a43a; }
+.message-body .ou-island .openui-text-callout-success { --tone: #2fb37a; }
+.message-body .ou-island .openui-text-callout-danger { --tone: #ec6a6a; }
+.message-body .ou-island .openui-text-callout-content-title { color: var(--text); font-weight: 650; }
+.message-body .ou-island .openui-step-details { align-items: stretch; }

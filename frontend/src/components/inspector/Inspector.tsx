@@ -1,5 +1,5 @@
 import {
-  ChevronDown, ChevronRight, ExternalLink, Eye, FileCode2, Folder, FolderGit2, Files, Gauge, GitCompare, Globe, History, ListChecks, Code2, Network, ShieldCheck, Save, Undo2, X, type LucideIcon,
+  ChevronDown, ChevronRight, ExternalLink, Eye, FileCode2, Folder, FolderGit2, Files, Gauge, GitCompare, Globe, History, ListChecks, Code2, Network, ShieldCheck, Save, SlidersHorizontal, Undo2, X, type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { changeDiffModel, diffStats, pruneDiffCache, type DiffFile } from '../../lib/diff';
@@ -21,6 +21,9 @@ import { GitHubPr } from './GitHubPr';
 import { MissingFolder, useFolderMissing } from './MissingFolder';
 import { Markdown } from '../chat/Markdown';
 import { PlanList } from '../chat/Plan';
+import { PanelSetup, cardShow, cardVisible } from './PanelSetup';
+import { PlanTimeline } from './PlanTimeline';
+import { BackgroundAgents } from './BackgroundAgents';
 import { currentReasoningMode } from '../../state/codingSession';
 import { useBrowser } from '../../state/browser';
 import { BrowserView } from './BrowserCard';
@@ -28,22 +31,28 @@ import { ContextBreakdown, contextUsage, useContextBreakdown } from './ContextCa
 import { ProjectMapView } from './ProjectMap';
 import { useProjectMap } from '../../state/projectMap';
 import { RemoteAccess } from './RemoteAccess';
+import { sharedOnPhone, useRemote } from '../../state/remoteControl';
 import { QualityView } from './QualityCard';
 import { latestByGate, useQuality } from '../../state/quality';
 import { useCardOrder, type CardName } from './cardOrder';
 
-function Card({ id, name, icon: Icon, title, meta, focus, open, dragging = false, children }: {
+function Card({ id, name, icon: Icon, title, meta, focus, open: wanted, dragging = false, children }: {
   id: string; name: string; icon: LucideIcon; title: string; meta?: ReactNode; focus: boolean; open: boolean; dragging?: boolean; children: ReactNode;
 }) {
-  const current = useWorkspace((s) => s.focus);
+  // раскрытый блок занимает высоту панели: «Среда» и «Контекст» на это время сворачиваются до заголовков, но не пропадают
+  const yielded = useWorkspace((s) => !focus && Boolean(s.focus));
+  const open = wanted && !yielded;
   const onHead = () => {
-    if (focus) {
+    if (yielded) {
+      collapseFocus();
+      if (!wanted) toggleOverview(name as 'environment' | 'context');
+    } else if (focus) {
       if (open) collapseFocus();
       else void guarded(() => selectInspector(name as Focus))();
     } else toggleOverview(name as 'environment' | 'context');
   };
   return (
-    <section className={`inspector-card ${focus ? 'focus-card' : 'overview-card'}${open ? ' open' : ''}${dragging ? ' dragging' : ''}`} id={id} data-card={name} data-glass={`card-${name}`} inert={!focus && Boolean(current)}>
+    <section className={`inspector-card ${focus ? 'focus-card' : 'overview-card'}${open ? ' open' : ''}${dragging ? ' dragging' : ''}`} id={id} data-card={name} data-glass={`card-${name}`}>
       <button className="card-head" type="button" aria-expanded={open} aria-controls={`${id}-body`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Перетащите, чтобы переставить блок" onClick={onHead}>
         <Icon aria-hidden="true" />
         <span>{title}</span>
@@ -221,6 +230,17 @@ function FilesCard() {
   );
 }
 
+const CARDS: Record<CardName, { title: string; icon: LucideIcon }> = {
+  environment: { title: 'Среда', icon: FolderGit2 },
+  context: { title: 'Контекст', icon: Gauge },
+  diff: { title: 'Изменения', icon: GitCompare },
+  files: { title: 'Файлы', icon: Files },
+  map: { title: 'Карта проекта', icon: Network },
+  quality: { title: 'Качество', icon: ShieldCheck },
+  browser: { title: 'Браузер', icon: Globe },
+  plan: { title: 'План', icon: ListChecks },
+};
+
 export function Inspector() {
   const focus = useWorkspace((s) => s.focus);
   const overview = useWorkspace((s) => s.overview);
@@ -228,6 +248,8 @@ export function Inspector() {
   const rightOpen = useUi((s) => s.rightOpen);
   const project = useView((s) => s.project);
   const plan = useChat((s) => s.plan);
+  const latestUser = useChat((s) => s.messages.findLast((message) => message.role === 'user')?.id ?? (s.running ? 'running' : null));
+  const chatId = useView((s) => typeof s.chat?.id === 'number' ? s.chat.id : null);
   const changes = useChat((s) => s.changes);
   const context = useContextBreakdown(rightOpen, overview.context);
   const contextPercent = contextUsage(context.value)?.percent;
@@ -239,8 +261,25 @@ export function Inspector() {
   const done = steps.filter((step) => step.status === 'completed').length;
   const stats = useMemo(() => diffStats(changes.flatMap((change) => changeDiffModel(change))), [changes]);
   const count = useMemo(() => changes.flatMap((change) => changeDiffModel(change)).length || changes.length, [changes]);
-  // при открытом блоке обзорные карточки свёрнуты в ноль и в перестановке не участвуют
-  const reorder = useCardOrder((name) => (name === 'environment' || name === 'context') && Boolean(focus));
+  const shown = useData((s) => s.settings.inspector_cards);
+  const editing = useWorkspace((s) => Boolean(s.editor || s.folder));
+  const onPhone = useRemote((s) => s.status);
+  // карта полезна, когда по ней ходит агент: событие остаётся в ленте чата
+  const mapped = useChat((s) => s.messages.some((message) => message.metadata?.events?.some((item) => String(item.data?.name ?? '').startsWith('project.map'))));
+  const [setup, setSetup] = useState(false);
+  const used: Record<CardName, boolean> = {
+    environment: chatId != null && sharedOnPhone(onPhone, chatId),
+    context: (contextPercent ?? 0) >= 50,
+    diff: changes.length > 0,
+    files: editing,
+    map: mapped,
+    quality: failedGates > 0,
+    browser: browserCount > 0,
+    plan: steps.length > 0 || Boolean(plan?.document),
+  };
+  const visible = (name: CardName) => cardVisible(cardShow(shown, name), used[name], focus === name);
+  const reorder = useCardOrder((name) => !visible(name));
+  const listed = reorder.order.filter(visible);
 
   // у другого проекта свой набор файлов
   useEffect(() => {
@@ -251,13 +290,13 @@ export function Inspector() {
 
   const cards: Record<CardName, ReactNode> = {
     environment: (
-      <Card key="environment" dragging={reorder.dragging === 'environment'} id="card-environment" name="environment" icon={FolderGit2} title="Среда" focus={false} open={overview.environment}>
+      <Card key="environment" dragging={reorder.dragging === 'environment'} id="card-environment" name="environment" {...CARDS.environment} focus={false} open={overview.environment}>
         <Environment />
         <RemoteAccess />
       </Card>
     ),
     context: (
-      <Card key="context" dragging={reorder.dragging === 'context'} id="card-context" name="context" icon={Gauge} title="Контекст" meta={contextPercent == null ? '—' : `${contextPercent}%`} focus={false} open={overview.context}>
+      <Card key="context" dragging={reorder.dragging === 'context'} id="card-context" name="context" {...CARDS.context} meta={contextPercent == null ? '—' : `${contextPercent}%`} focus={false} open={overview.context}>
         <ContextBreakdown state={context} />
       </Card>
     ),
@@ -267,8 +306,7 @@ export function Inspector() {
         dragging={reorder.dragging === 'diff'}
         id="inspector-diff"
         name="diff"
-        icon={GitCompare}
-        title="Изменения"
+        {...CARDS.diff}
         meta={changes.length ? (<>{count} · <span className="positive">+{stats.add}</span> <span className="danger">−{stats.remove}</span></>) : ''}
         focus
         open={focus === 'diff'}
@@ -277,30 +315,33 @@ export function Inspector() {
       </Card>
     ),
     files: (
-      <Card key="files" dragging={reorder.dragging === 'files'} id="inspector-files" name="files" icon={Files} title="Файлы" focus open={focus === 'files'}>
+      <Card key="files" dragging={reorder.dragging === 'files'} id="inspector-files" name="files" {...CARDS.files} focus open={focus === 'files'}>
         <FilesCard />
       </Card>
     ),
     map: (
-      <Card key="map" dragging={reorder.dragging === 'map'} id="inspector-map" name="map" icon={Network} title="Карта проекта" meta={mapFiles ? String(mapFiles) : ''} focus open={focus === 'map'}>
+      <Card key="map" dragging={reorder.dragging === 'map'} id="inspector-map" name="map" {...CARDS.map} meta={mapFiles ? String(mapFiles) : ''} focus open={focus === 'map'}>
         <ProjectMapView active={focus === 'map' && rightOpen} />
       </Card>
     ),
     quality: (
-      <Card key="quality" dragging={reorder.dragging === 'quality'} id="inspector-quality" name="quality" icon={ShieldCheck} title="Качество" meta={failedGates ? <span className="danger">{failedGates}</span> : ''} focus open={focus === 'quality'}>
+      <Card key="quality" dragging={reorder.dragging === 'quality'} id="inspector-quality" name="quality" {...CARDS.quality} meta={failedGates ? <span className="danger">{failedGates}</span> : ''} focus open={focus === 'quality'}>
         <QualityView active={focus === 'quality' && rightOpen} />
       </Card>
     ),
     browser: (
-      <Card key="browser" dragging={reorder.dragging === 'browser'} id="inspector-browser" name="browser" icon={Globe} title="Браузер" meta={browserCount ? String(browserCount) : ''} focus open={focus === 'browser'}>
+      <Card key="browser" dragging={reorder.dragging === 'browser'} id="inspector-browser" name="browser" {...CARDS.browser} meta={browserCount ? String(browserCount) : ''} focus open={focus === 'browser'}>
         <BrowserView active={focus === 'browser' && rightOpen} />
       </Card>
     ),
     plan: (
-      <Card key="plan" dragging={reorder.dragging === 'plan'} id="card-plan" name="plan" icon={ListChecks} title="План" meta={steps.length ? `${done}/${steps.length}` : ''} focus open={focus === 'plan'}>
+      <Card key="plan" dragging={reorder.dragging === 'plan'} id="card-plan" name="plan" {...CARDS.plan} meta={steps.length ? `${done}/${steps.length}` : ''} focus open={focus === 'plan'}>
         <section id="task-plan" className="task-plan">
           {plan?.document ? <div className="plan-document-body message-body"><Markdown text={plan.document} className="" highlight={false} /></div> : null}
           {steps.length ? <PlanList steps={steps} status={plan?.tracking_status} /> : null}
+          {!plan?.document && !steps.length && <p className="plan-empty">Плана пока нет</p>}
+          {focus === 'plan' && rightOpen && chatId != null && <BackgroundAgents key={chatId} chatId={chatId} />}
+          <PlanTimeline key={chatId} chatId={focus === 'plan' && rightOpen ? chatId : null} latestUser={latestUser} />
         </section>
       </Card>
     ),
@@ -319,7 +360,11 @@ export function Inspector() {
         data-focus={focus}
         {...reorder.handlers}
       >
-        {reorder.order.map((name) => cards[name])}
+        {setup ? <PanelSetup order={reorder.order} titles={CARDS} onDone={() => setSetup(false)} /> : listed.map((name) => cards[name])}
+        {!setup && !listed.length && <p className="panel-empty">Блоки появятся здесь, когда понадобятся</p>}
+        {!setup && !focus && (
+          <button type="button" className="panel-setup-open" onClick={() => setSetup(true)}><SlidersHorizontal aria-hidden="true" /><span>Настроить панель</span></button>
+        )}
       </div>
     </>
   );

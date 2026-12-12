@@ -226,3 +226,51 @@ def test_inspector_order_is_saved_and_validated() -> None:
         assert client.put("/api/settings", json={"inspector_order": bad}).status_code == 422
     assert client.get("/api/settings").json()["inspector_order"] == order
     assert client.put("/api/settings", json={"inspector_order": []}).json()["inspector_order"] == []
+
+
+def test_inspector_cards_visibility_is_saved_and_validated() -> None:
+    client = TestClient(create_app())
+    shown = {"quality": "auto", "map": "off"}
+    assert client.put("/api/settings", json={"inspector_cards": shown}).json()["inspector_cards"] == shown
+    for bad in (["map"], {"map": "maybe"}, {"unknown": "on"}):
+        assert client.put("/api/settings", json={"inspector_cards": bad}).status_code == 422
+    assert client.get("/api/settings").json()["inspector_cards"] == shown
+    assert client.put("/api/settings", json={"inspector_cards": {}}).json()["inspector_cards"] == {}
+
+
+def test_too_long_message_is_refused_before_the_model() -> None:
+    client = TestClient(create_app())
+    chat = client.post("/api/chats", json={"title": "Длинное", "mode": "chat", "model": "test"}).json()
+    text = "я" * (api_module.MESSAGE_CHARS + 1)
+    sent = client.post(f"/api/chats/{chat['id']}/messages", json={"content": text})
+    assert sent.status_code == 413 and "прикрепите его файлом" in sent.json()["detail"]["message"]
+    assert client.get(f"/api/chats/{chat['id']}/messages").json() == []
+    queued = client.post(f"/api/chats/{chat['id']}/queue", json={"content": text, "request_id": "r1"})
+    assert queued.status_code in {403, 413}
+
+
+def test_message_limit_matches_the_field() -> None:
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "frontend/src/lib/messageLimit.ts").read_text(encoding="utf-8")
+    assert f"CODE_LIMIT = {api_module.MESSAGE_CHARS:_};" in source
+
+
+def test_message_page_keeps_the_turn_whole() -> None:
+    import json
+
+    from koddi.storage.db import db
+
+    client = TestClient(create_app())
+    chat = client.post("/api/chats", json={"title": "Страницы", "mode": "chat", "model": "test"}).json()["id"]
+    ids = []
+    with db() as conn:
+        for turn in range(1, 4):
+            turn_id = conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'completed')", (chat,)).lastrowid
+            for role in ("user", "assistant", "assistant"):
+                ids.append(conn.execute(
+                    "INSERT INTO messages(chat_id,role,content,metadata_json) VALUES (?,?,?,?)",
+                    (chat, role, f"{role} {turn}", json.dumps({"turn_id": turn_id}))).lastrowid)
+    page = [item["id"] for item in client.get(f"/api/chats/{chat}/messages?limit=4").json()]
+    assert page == ids[3:]
+    assert [item["id"] for item in client.get(f"/api/chats/{chat}/messages?before={page[0]}&limit=2").json()] == ids[:3]

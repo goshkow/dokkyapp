@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { ChatTitle } from '../ui/ChatTitle';
 import { switchScope } from '../../state/actions';
 import { followFeed, isFollowing, useChat } from '../../state/chatCore';
 import { guarded } from '../../state/overlay';
@@ -81,8 +82,8 @@ function useChatInsets() {
 function Title() {
   const page = useView((s) => s.page);
   const title = useView((s) => s.chat?.title ?? '');
-  const text = page === 'chat' ? title : pageNames[page];
-  return <b id="title">{text}</b>;
+  const id = useView((s) => String(s.chat?.id ?? ''));
+  return <b id="title">{page === 'chat' ? <ChatTitle id={id} title={title} /> : pageNames[page]}</b>;
 }
 
 /** Переключатель «Чат / Поиск» в шапке облачных режимов: индикатор переезжает плавно. */

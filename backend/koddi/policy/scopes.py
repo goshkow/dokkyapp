@@ -217,6 +217,9 @@ def project_edits(tool: str, args: dict, workspace: Path | None) -> str | None:
     keys = _file_keys(tool, args, workspace)
     if not keys or any(key != root and not key.startswith(root + "/") for key in keys):
         return None
+    # .git/config и .git/hooks исполняются git-ом: правка там - это запуск команд, а не правка проекта
+    if any(".git" in key[len(root):].split("/") for key in keys):
+        return None
     return root
 
 

@@ -5,7 +5,7 @@ import { cloudMessage } from '../lib/cloud';
 import { serverTime } from '../lib/format';
 import type { Message } from '../lib/journal';
 import type { Chat, Id } from '../lib/types';
-import { forgetParked, refreshLists } from './actions';
+import { forgetParked, refreshLists, selectWorkspaceFolder } from './actions';
 import { setChanges, setPlan, setPlanTurnState, showRequests } from './chatAgent';
 import {
   chat, ctl, currentChatId, hooks, isDevelopment, pinFeed, resetChat, selectedLocalModel, setRunning, setStatus, stale,
@@ -14,9 +14,10 @@ import { cloudCursor, applyMessages, clearStreamState, consume } from './chatStr
 import type { Attachment, PlanSnapshot } from './chatTypes';
 import type { Change } from './chatTypes';
 import { loadCodingSession, resetCodingRequests } from './codingSession';
-import { attachmentsReady, clearAttachments, composer, draftContent, focusComposer, releaseAttachments, type AgentMode } from './composer';
+import { CHAT_LIMIT, CODE_LIMIT } from '../lib/messageLimit';
+import { attachmentsReady, clearAttachments, composer, draftContent, draftFits, focusComposer, releaseAttachments, type AgentMode } from './composer';
 import { beginProgress, bindProgress, clearProgress, finishProgress, progress } from './cloudProgress';
-import { data, isReady, login, revoke, saveSettings, setScope } from './data';
+import { data, isReady, loadLocal, login, revoke, saveSettings, setScope } from './data';
 import { clearBodies } from './stream';
 import { askRemoteAccess } from './firstRun';
 import { choiceDialog, confirmDialog, inputDialog, notify } from './overlay';
@@ -64,7 +65,6 @@ function resetForView(): void {
   resetCodingRequests();
   clearProgress();
   resetChat();
-  localOlder.items = [];
   localOlder.exhausted = false;
 }
 
@@ -115,13 +115,21 @@ data.subscribe(() => {
 });
 
 /* локальный чат (разработка) */
-const localOlder = { items: [] as Message[], exhausted: false };
+// чат открывается с последних сообщений, остальное догружается при прокрутке вверх, поиске и переходе по вопросам
+const LOCAL_PAGE = 40;
+const OLDER_PAGE = 60;
+const CLOUD_PAGE = 40;
+const KEPT = 3000;
+const localOlder = { exhausted: false };
 
 function showLocal(messages: Message[]): void {
-  const oldest = messages[0]?.id ?? Infinity;
-  const combined = [...localOlder.items.filter((item) => Number(item.id) < Number(oldest)), ...messages].slice(-1000);
+  // показанное раньше остаётся: иначе после нового ответа верх ленты съезжал бы на размер страницы
+  const oldest = Number(messages[0]?.id ?? -Infinity);
+  const earlier = chat.get().messages.filter((item) => Number(item.id) < oldest);
+  if (!earlier.length && messages.length < LOCAL_PAGE) localOlder.exhausted = true;
+  const combined = [...earlier, ...messages];
   applyMessages(combined);
-  chat.set({ olderAvailable: !localOlder.exhausted && combined.length >= 200 && combined.length < 1000 });
+  chat.set({ olderAvailable: !localOlder.exhausted && combined.length > 0 && combined.length < KEPT });
 }
 
 async function openLocal(current: Chat, version: number): Promise<void> {
@@ -131,7 +139,7 @@ async function openLocal(current: Chat, version: number): Promise<void> {
   let loaded: [Message[], TurnState, PlanSnapshot, Change[]];
   try {
     loaded = await Promise.all([
-      api<Message[]>(`/api/chats/${current.id}/messages`, { signal }),
+      api<Message[]>(`/api/chats/${current.id}/messages?limit=${LOCAL_PAGE}`, { signal }),
       api<TurnState>(`/api/chats/${current.id}/turn`, { signal }),
       api<PlanSnapshot>(`/api/chats/${current.id}/plan`, { signal }),
       api<Change[]>(`/api/chats/${current.id}/changes`, { signal }),
@@ -166,7 +174,7 @@ export async function syncLocal(): Promise<void> {
   const version = view.get().version;
   if (!current || view.get().page !== 'chat' || !isDevelopment()) return;
   const [messages, turn, plan, changes] = await Promise.all([
-    api<Message[]>(`/api/chats/${current.id}/messages`),
+    api<Message[]>(`/api/chats/${current.id}/messages?limit=${LOCAL_PAGE}`),
     api<TurnState>(`/api/chats/${current.id}/turn`),
     api<PlanSnapshot>(`/api/chats/${current.id}/plan`),
     api<Change[]>(`/api/chats/${current.id}/changes`),
@@ -210,7 +218,7 @@ const scheduleSyncNow = () => {
   ctl.syncTimer = window.setTimeout(() => void hooks.sync().catch(() => undefined), 0);
 };
 
-export async function loadOlderLocal(): Promise<void> {
+export async function loadOlderLocal(limit = OLDER_PAGE): Promise<void> {
   const state = chat.get();
   const current = view.get().chat;
   const first = state.messages[0];
@@ -218,11 +226,13 @@ export async function loadOlderLocal(): Promise<void> {
   const version = view.get().version;
   chat.set({ olderBusy: true });
   try {
-    const previous = await api<Message[]>(`/api/chats/${current.id}/messages?before=${first.id}&limit=200`);
+    const previous = await api<Message[]>(`/api/chats/${current.id}/messages?before=${first.id}&limit=${limit}`);
     if (stale(version, current.id)) return;
-    localOlder.items = [...previous, ...localOlder.items];
-    localOlder.exhausted = previous.length < 200;
-    showLocal(chat.get().messages.filter((message) => !previous.some((item) => item.id === message.id)));
+    localOlder.exhausted = previous.length < limit;
+    const known = new Set(previous.map((item) => item.id));
+    const combined = [...previous, ...chat.get().messages.filter((message) => !known.has(message.id))];
+    applyMessages(combined);
+    chat.set({ olderAvailable: !localOlder.exhausted && combined.length < KEPT });
   } finally {
     chat.set({ olderBusy: false });
   }
@@ -249,7 +259,7 @@ async function openCloud(current: Chat, version: number): Promise<void> {
   });
   try {
     loaded = await Promise.all([
-      api<CloudPage>(cloudPath(`chats/${id}/messages?limit=100`), { signal }),
+      api<CloudPage>(cloudPath(`chats/${id}/messages?limit=${CLOUD_PAGE}`), { signal }),
       api<Chat>(cloudPath(`chats/${id}`), { signal }),
     ]);
     arrived = true;
@@ -286,7 +296,7 @@ export async function syncCloud(): Promise<void> {
   const version = view.get().version;
   const id = encodeURIComponent(String(current.id));
   const [page, fresh] = await Promise.all([
-    api<CloudPage>(cloudPath(`chats/${id}/messages?limit=100`)),
+    api<CloudPage>(cloudPath(`chats/${id}/messages?limit=${CLOUD_PAGE}`)),
     api<Chat>(cloudPath(`chats/${id}`)),
   ]);
   if (stale(version, current.id)) return;
@@ -406,7 +416,7 @@ async function sendLocalDraft(prepared: () => void): Promise<void> {
   if (state.load !== 'ready' || state.reasoningBusy) return;
   if (!attachmentsReady()) return;
   const content = draftContent();
-  if (!content) return;
+  if (!content || !draftFits(CODE_LIMIT)) return;
   if (state.running) { await enqueueDraft(); return; }
   const model = selectedLocalModel();
   if (!model) {
@@ -510,7 +520,7 @@ export async function sendCloud(): Promise<void> {
   if (!account?.authenticated) return login();
   if (!attachmentsReady()) return;
   const content = draftContent();
-  if (!content) return;
+  if (!content || !draftFits(CHAT_LIMIT)) return;
   const scope = ui.get().scope;
   if (scope === 'search' && composer.get().attachments.length) throw new Error('В поиске вложения не поддерживаются. Переключитесь в чат');
   const { cloudModel } = composer.get();
@@ -734,18 +744,28 @@ export async function resumeChat(chatId: number): Promise<boolean> {
 /* рабочая папка, модель, режим */
 export async function chooseWorkspace(): Promise<void> {
   const current = view.get().project;
+  const version = view.get().version;
+  const chatId = view.get().chat?.id ?? null;
+  const owner = data.get().account?.user?.id;
+  const changed = () => stale(version, chatId) || data.get().account?.user?.id !== owner || !isDevelopment();
   const value = await inputDialog('Рабочая папка', [{
     name: 'project_id', label: 'Проект', type: 'select', value: current?.id ?? '',
-    options: [{ value: '', label: 'Без проекта (Документы/Докки)' }, ...data.get().projects.map((item) => ({ value: item.id, label: item.name }))],
+    options: [{ value: '__open_folder__', label: 'Новый проект…' }, { value: '', label: 'Без проекта (Документы/Докки)' }, ...data.get().projects.map((item) => ({ value: item.id, label: item.name }))],
+    instantValues: ['__open_folder__'],
   }]);
-  if (!value) return;
-  const project = data.get().projects.find((item) => item.id === Number(value.project_id)) ?? null;
+  if (!value || changed()) return;
+  let project = data.get().projects.find((item) => item.id === Number(value.project_id)) ?? null;
+  if (value.project_id === '__open_folder__') {
+    project = await selectWorkspaceFolder();
+    if (!project || changed()) return;
+    await loadLocal(false);
+    if (changed()) return;
+  }
   const open = view.get().chat;
   if (open) {
-    const version = view.get().version;
     const updated = await patch<Chat>(`/api/chats/${open.id}`, { project_id: project?.id ?? null });
     // пока сохранялось, открыли другой чат: его папку не трогаем
-    if (stale(version, open.id)) return;
+    if (changed()) return;
     view.set({ chat: updated });
   }
   view.set({ project });

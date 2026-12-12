@@ -429,3 +429,26 @@ def test_usage_zero_is_authoritative_but_bad_values_fall_back_safely():
     assert value['cache_read'] == 0 and value['ratio'] == 0
     value = record_cache({}, metadata, {'prompt_tokens': 1000, 'prompt_tokens_details': {'cached_tokens': float('nan')}}, [])
     assert value['cache_read'] == 500 and value['ratio'] == .5
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old_tools", [[], [{"type": "function", "function": {"name": "obsolete"}}]])
+@pytest.mark.parametrize("compacted", [False, True])
+async def test_upgrade_refreshes_tools_in_same_session_without_replaying_history(chat, monkeypatch, old_tools, compacted):
+    prefix = [{"role": "system", "content": "Use file.read"}, {"role": "assistant", "content": "Готово"}]
+    history = None if compacted else {"length": 2, "hash": "old"}
+    coding.save(chat, {"session": session(history), "messages": prefix, "tools": old_tools, "history": history})
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        return reply({"role": "assistant", "content": "Продолжаю"}, {"length": 4, "hash": "new"})
+
+    user = {"role": "user", "content": "Продолжай"}
+    await collect(client_for(handler, monkeypatch), chat, [*prefix, user])
+    assert len(seen) == 1 and seen[0]["session_id"] == SID
+    assert seen[0]["messages"] == ([*prefix, user] if compacted else [user])
+    assert seen[0]["tools"][0]["function"]["name"] == "file__read"
+    assert coding.load(chat)["tools"] == seen[0]["tools"]
+    assert coding.load(chat)["messages"][:2] == prefix
+    assert coding.pending(chat) is None

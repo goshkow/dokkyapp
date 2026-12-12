@@ -13,6 +13,8 @@ from koddi.desktop import splash, tray
 from koddi.desktop.tray_panel import COLLAPSED, MARK_TEXT, chats_word
 
 WIDTH = 320
+# системное меню растягивается под самый длинный пункт: название чата укорачиваем, чтобы оно не шире остальных строк
+TITLE_WIDTH = 236
 # значок состояния чата: символ SF и его цвет, как точки в меню трея Windows
 MARK_SYMBOL = {
     "question": ("circle.fill", (0xF5, 0xA5, 0x24)),
@@ -75,6 +77,29 @@ def _label(text: str, size: float, secondary: bool = False, bold: bool = False):
     label.setTextColor_(NSColor.secondaryLabelColor() if secondary else NSColor.labelColor())
     label.sizeToFit()
     return label
+
+
+def _fit(text: str, limit: float = TITLE_WIDTH) -> str:
+    """Укорачивает строку многоточием до ширины пункта меню системным шрифтом."""
+    from AppKit import NSFont, NSFontAttributeName
+    from Foundation import NSString
+
+    attributes = {NSFontAttributeName: NSFont.menuFontOfSize_(0)}
+
+    def width(value: str) -> float:
+        return NSString.stringWithString_(value).sizeWithAttributes_(attributes).width
+
+    text = " ".join(text.split())
+    if width(text) <= limit:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if width(text[:middle].rstrip() + "…") <= limit:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low].rstrip() + "…"
 
 
 def _status_image():
@@ -218,13 +243,13 @@ class MacTray:
         from AppKit import NSMenuItem
 
         title, status = chat.title or "Чат", MARK_TEXT[chat.mark]
-        item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "chat:", "")
+        item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(_fit(title), "chat:", "")
         item.setTarget_(self.target)
         item.setTag_(chat.id)
         if hasattr(item, "setSubtitle_"):
             item.setSubtitle_(status)
         else:
-            item.setTitle_(f"{status}: {title}")
+            item.setTitle_(_fit(f"{status}: {title}"))
         image = _mark_image(chat.mark)
         if image is not None:
             item.setImage_(image)

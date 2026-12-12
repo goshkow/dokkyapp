@@ -70,17 +70,13 @@ html:not(.glass) .side-search-field { background: var(--fill); }
 /* список чатов: выбранная строка цвета поля, время только при наведении */
 html:not(.glass) .chat-row:hover, html:not(.glass) .chat-row[data-selected] { background: var(--fill); }
 /* дата ложится поверх конца названия, а не сдвигает его: название при наведении не меняет ширину */
-html:not(.glass) .chat-time { position: absolute; top: 50%; right: 34px; translate: 0 -50%; padding-left: 16px; background: linear-gradient(to right, transparent, var(--fill) 12px); opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
-html:not(.glass) .chat-row:hover .chat-time, html:not(.glass) .chat-row:has(:focus-visible) .chat-time { opacity: 1; }
+html:not(.glass) .chat-row > .chat-time { right: 36px; opacity: 0; }
+html:not(.glass) .chat-row:is(:hover, :has(:focus-visible)) > .chat-time { opacity: 1; }
+html:not(.glass) .chat-row:is(:hover, :has(:focus-visible)):has(.chat-time):not(:has(.chat-pin)) { --cut: 80px; }
 
 /* подписи тише содержимого */
 html:not(.glass) .section-title { font-size: var(--fs-12); font-weight: 500; color: var(--faint); }
 html:not(.glass) .card-head, html:not(.glass) .card-head span { font-weight: 500; }
-
-/* код в ленте */
-html:not(.glass) .code-block { border-color: transparent; border-radius: 14px; background: var(--fill); }
-html:not(.glass) .code-head { border-bottom-color: transparent; background: transparent; }
-html:not(.glass) .code-block pre { background: transparent; }
 
 /* очередь и карточки над полем тоже сплошные */
 html:not(.glass) :is(#local-queue, .approval-panel) { background: var(--panel); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }

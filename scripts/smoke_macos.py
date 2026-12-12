@@ -105,7 +105,7 @@ def main():
             if (g.origin.x, g.origin.y, g.size.width, g.size.height) != (c.origin.x, c.origin.y, c.size.width, c.size.height):
                 bad.append(f"стекло {g.size.width}x{g.size.height} при окне {c.size.width}x{c.size.height}")
         for role, tile in host.tiles.items():
-            if role == "composer":
+            if role in web_host.CONTENT_TILES:
                 continue
             if tile.glass is not None and tile.open and not tile.glass.isHidden():
                 frame = tile.glass.frame()
@@ -187,7 +187,7 @@ def main():
     def ready():
         if time.monotonic() > deadline:
             raise RuntimeError("Не загрузилось окно Mac")
-        host.view.page().runJavaScript("Boolean(document.querySelector('#toggle-left') && window.koddiMenu)", guarded(loaded))
+        host.view.page().runJavaScript("Boolean(document.visibilityState === 'visible' && document.querySelector('#toggle-left') && window.koddiMenu)", guarded(loaded))
 
     @guarded
     def loaded(ok):
@@ -235,7 +235,13 @@ def main():
             subviews = list(content.subviews())
             anchor = macos_frame.anchor_in(content, host.glass._objc(host.view))
             web = [i for i, v in enumerate(subviews) if v.isEqual_(anchor)][0]
-            return {role: subviews.index(tile.regions.views["composer"] if role == "composer" else tile.glass) > web for role, tile in host.tiles.items()}
+            positions = {}
+            for role, tile in host.tiles.items():
+                native = tile.regions.views.get(role) if role in web_host.CONTENT_TILES else tile.glass
+                if native is not None:
+                    positions[role] = subviews.index(native) > web
+            assert "composer" in positions
+            return positions
 
         assert all(order().values()), f"до окна плитки не над страницей {order()}"
         host.menu_action("settings")
@@ -371,15 +377,15 @@ def main():
 
     def tile_roundtrip():
         """Клик в плитке доходит до главного вида, а новое состояние возвращается в плитку."""
-        badge = "document.querySelector('.mode-badge')?.textContent || ''"
+        badge = "document.querySelector('.mode-switch [aria-checked=true]')?.id || ''"
 
         def first(before):
             result["badge_before"] = before
-            tile_js("document.getElementById('scope-toggle').click(); true", lambda _: wait_for(badge, lambda v: v != before and v != "", second, "смена режима"), "клик")
+            tile_js("document.querySelector('.mode-switch [aria-checked=false]').click(); true", lambda _: wait_for(badge, lambda v: v != before and v != "", second, "смена режима"), "клик")
 
         def second(after):
             result["badge_after"] = after
-            tile_js("document.getElementById('scope-toggle').click(); true", lambda _: wait_for(badge, lambda v: v == result["badge_before"], lambda v: run_steps(), "возврат режима"), "клик")
+            tile_js("document.querySelector('.mode-switch [aria-checked=false]').click(); true", lambda _: wait_for(badge, lambda v: v == result["badge_before"], lambda v: run_steps(), "возврат режима"), "клик")
 
         tile_js(badge, first, "режим")
 

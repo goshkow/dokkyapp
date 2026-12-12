@@ -4,9 +4,10 @@ import type { AppSettings } from '../lib/types';
 import { chat, currentChatId, ctl, hooks, isDevelopment, selectedLocalModel, stale } from './chatCore';
 import type { QueueSnapshot } from './chatTypes';
 import { requireDeveloper } from './access';
-import { attachmentsReady, composer, draftContent } from './composer';
+import { CODE_LIMIT } from '../lib/messageLimit';
+import { attachmentsReady, composer, draftContent, draftFits, PLACEHOLDER_TEXTS } from './composer';
+import { skillsStore } from './skills';
 import { data } from './data';
-import { inputDialog } from './overlay';
 import { view } from './view';
 
 const queue = { timer: 0, signature: null as string | null, wasRunning: false, pending: null as { signature: string; key: string } | null };
@@ -92,7 +93,7 @@ async function enqueueCurrentDraft(): Promise<{ id: string; version: number } | 
   const content = draftContent();
   const chatId = currentChatId();
   const version = view.get().version;
-  if (!content || chatId == null || !attachmentsReady()) return null;
+  if (!content || chatId == null || !attachmentsReady() || !draftFits(CODE_LIMIT)) return null;
   const payload = {
     content, mode: state.agentMode, model: selectedLocalModel(), options: {}, attachment_ids: state.attachments.map((item) => item.id),
     skill_ids: state.skills.map((item) => item.id),
@@ -115,17 +116,16 @@ async function enqueueCurrentDraft(): Promise<{ id: string; version: number } | 
   return added ? { id: String(added.id), version: added.version } : null;
 }
 
-/** Запрос из очереди выполняется сейчас: текущая задача останавливается, он встаёт первым и запускается. */
+/** Запрос из очереди уходит агенту сейчас: работа не прерывается, уточнение он прочитает перед следующим шагом. */
 export async function runQueueItemNow(item: { id: number | string; version: number }): Promise<void> {
   if (!requireDeveloper()) return;
   const chatId = currentChatId();
   if (chatId == null) return;
-  if (chat.get().running) await hooks.stop();
   await post(`/api/chats/${chatId}/queue/${item.id}/promote?version=${item.version}`);
   await resumeQueue();
 }
 
-/** Набранное сообщение уходит в очередь и сразу запускается вместо текущей задачи. */
+/** Набранное сообщение сразу уходит работающему агенту как уточнение. */
 export async function interruptAndSend(): Promise<void> {
   const added = await enqueueDraft();
   if (added) await runQueueItemNow(added);
@@ -139,12 +139,28 @@ export async function resumeQueue(): Promise<void> {
   await refreshQueue();
 }
 
-export async function editQueueItem(item: { id: number | string; version: number; content: string }): Promise<void> {
+type QueueEntry = QueueSnapshot['items'][number];
+
+/** Запрос уходит из очереди и целиком возвращается в поле: текст, вложения и навыки. Набранный черновик остаётся ниже. */
+export async function editQueueItem(item: QueueEntry): Promise<void> {
   const chatId = currentChatId();
   if (chatId == null) return;
-  const value = await inputDialog('Изменить ожидающий запрос', [{ name: 'content', label: 'Запрос', value: item.content }], 'Сохранить');
-  if (!value) return;
-  await api(`/api/chats/${chatId}/queue/${item.id}`, { method: 'PATCH', body: JSON.stringify({ version: item.version, content: value.content }) });
+  const version = view.get().version;
+  // сначала забираем из очереди: запрос, который уже ушёл в работу, в поле возвращать нельзя
+  await api(`/api/chats/${chatId}/queue/${item.id}?version=${item.version}`, { method: 'DELETE' });
+  if (stale(version, chatId)) return;
+  const draft = composer.get();
+  const own = <T extends { id: number | string }>(mine: T[], added: T[]) => [...added, ...mine.filter((entry) => !added.some((value) => value.id === entry.id))];
+  // подпись, которую ставит draftContent за пустой текст с вложениями, в поле не нужна
+  const placeholder = item.attachment_ids?.length && PLACEHOLDER_TEXTS.includes(item.content);
+  const text = placeholder ? '' : item.content;
+  composer.set({
+    text: [text, draft.text].filter((part) => part.trim()).join('\n\n'),
+    attachments: own(draft.attachments, (item.attachments ?? []).map((file) => ({ ...file, preview: file.media_type?.startsWith('image/') ? `/api/attachments/${file.id}/content` : undefined }))),
+    skills: own(draft.skills, (item.skill_ids ?? []).map((id) => ({ id, name: skillsStore.get().items.find((skill) => skill.id === id)?.name ?? String(id) }))),
+    ...(item.mode === 'plan' || item.mode === 'development' ? { agentMode: item.mode } : {}),
+    focus: draft.focus + 1,
+  });
   await refreshQueue();
 }
 

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ running: false, recording: false, menu: false, suggest: null as unknown, suggestCount: 0 }));
-const actions = vi.hoisted(() => ({ stop: vi.fn(), sendOrStop: vi.fn(), cancelVoice: vi.fn(), send: vi.fn(), setText: vi.fn(), report: vi.fn() }));
+const actions = vi.hoisted(() => ({ stop: vi.fn(), sendOrStop: vi.fn(), cancelVoice: vi.fn(), send: vi.fn(), setText: vi.fn(), report: vi.fn(), queue: vi.fn(), interrupt: vi.fn() }));
 vi.mock('../../lib/bridge', () => ({ announceComposerFocus: vi.fn() }));
 vi.mock('../../state/chatCore', () => ({ useChat: (select: (s: unknown) => unknown) => select({ running: state.running, stopping: false }) }));
 vi.mock('../../state/data', () => ({ useData: (select: (s: unknown) => unknown) => select({ settings: {} }) }));
@@ -149,5 +149,31 @@ describe('подсказки в поле', () => {
     fireEvent.keyDown(field, { key: 'Enter' });
     expect(suggest.pick).not.toHaveBeenCalled();
     expect(actions.send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('кнопки поля, пока агент работает', () => {
+  const visible = (container: HTMLElement) => [...container.querySelectorAll('button')].filter((button) => !button.hidden).map((button) => button.id);
+
+  it('без текста справа голос и остановка', () => {
+    state.running = true;
+    const { container } = render(<ComposerField />);
+    expect(visible(container)).toEqual(['attach', 'voice', 'send']);
+    fireEvent.click(container.querySelector('#send')!);
+    expect(actions.sendOrStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('с текстом остановка становится отправкой, между ней и голосом - очередь', () => {
+    state.running = true;
+    const { container } = render(<ComposerField />);
+    fireEvent.change(container.querySelector('textarea')!, { target: { value: 'ещё проверь тесты' } });
+    expect(visible(container)).toEqual(['attach', 'voice', 'queue-draft', 'send']);
+    const send = container.querySelector<HTMLButtonElement>('#send')!;
+    expect(send.dataset.icon).toBe('send');
+    fireEvent.click(send);
+    expect(actions.interrupt).toHaveBeenCalledTimes(1);
+    expect(actions.sendOrStop).not.toHaveBeenCalled();
+    fireEvent.click(container.querySelector('#queue-draft')!);
+    expect(actions.queue).toHaveBeenCalledTimes(1);
   });
 });

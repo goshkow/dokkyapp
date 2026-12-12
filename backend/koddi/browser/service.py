@@ -38,7 +38,13 @@ _META: dict[int, dict[str, Any]] = {}
 _NOTIFY: Callable[[str, dict[str, Any]], None] | None = None
 _MAX_PAGES = 4
 _MAX_FILE_BYTES = 20 * 1024 * 1024
-_VIEWPORT = {"width": 1280, "height": 800}
+_VIEWPORT = {"width": 1280, "height": 720}
+# экраны, в которых страницу смотрит и агент, и человек в панели: компьютер 16:9, остальные - вертикально, как в DevTools
+DEVICES = {"desktop": (1280, 720), "tablet": (820, 1180), "phone": (390, 844)}
+_MOBILE_AGENTS = {
+    "phone": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version} Mobile Safari/537.36",
+    "tablet": "Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version} Safari/537.36",
+}
 # наружу из браузера ходит только петля; всё остальное режется самим Chromium даже при редиректах
 _HOST_RULES = "MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1 , EXCLUDE *.localhost"
 _MAX_BROWSER_REQUESTS = 300
@@ -234,7 +240,12 @@ def _info(session_id: int) -> dict[str, Any]:
         "url": meta.get("url") or getattr(page, "url", ""),
         "title": meta.get("title", ""),
         "local": bool(meta.get("local")),
+        "device": meta.get("device", "desktop"),
     }
+
+
+def meta_of(session_id: int) -> dict[str, Any]:
+    return _META.setdefault(session_id, {})
 
 
 def session_info(session_id: int | None) -> dict[str, Any] | None:
@@ -255,6 +266,33 @@ def latest_session_id() -> int | None:
 def _short_error(exc: BaseException) -> str:
     text = str(exc).strip().splitlines()
     return (text[0] if text else exc.__class__.__name__)[:300]
+
+
+def _set_device(page: Any, meta: dict, device: str, rotated: bool = False) -> dict[str, int]:
+    """Размер, касания и user agent выбранного экрана. Контекст у страницы один, поэтому меняем их через CDP."""
+    if device not in DEVICES:
+        raise NetworkAccessError(f"неизвестное устройство: {', '.join(DEVICES)}")
+    width, height = DEVICES[device]
+    if rotated and device != "desktop":
+        width, height = height, width
+    _set_size(page, meta, width, height, device)
+    return {"width": width, "height": height}
+
+
+def _set_size(page: Any, meta: dict, width: int, height: int, device: str = "custom") -> None:
+    page.set_viewport_size({"width": width, "height": height})
+    mobile = device in _MOBILE_AGENTS
+    # обычная страница без мобильного режима остаётся нетронутой: лишнего CDP ей не нужно
+    if mobile or meta.get("cdp"):
+        cdp = meta.get("cdp")
+        if cdp is None:
+            cdp = meta["cdp"] = page.context.new_cdp_session(page)
+            meta["agent"] = page.evaluate("navigator.userAgent")
+        agent = _MOBILE_AGENTS[device].format(version=page.context.browser.version) if mobile else meta["agent"]
+        cdp.send("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 2, "mobile": mobile})
+        cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": mobile, **({"maxTouchPoints": 5} if mobile else {})})
+        cdp.send("Emulation.setUserAgentOverride", {"userAgent": agent})
+    meta["device"] = device
 
 
 # ответ сервера ждём дольше, чем сборку DOM: без ответа страницы нет, а без DOM уже можно читать часть
@@ -313,9 +351,12 @@ def browser_open(
     local_preview: bool = False,
     workspace: Path | None = None,
     replace: bool = False,
+    device: str = "desktop",
 ) -> dict:
     if not isinstance(allow_private, bool) or not isinstance(local_preview, bool):
         raise NetworkAccessError("network options must be explicit booleans")
+    if device not in DEVICES:
+        raise NetworkAccessError(f"неизвестное устройство: {', '.join(DEVICES)}")
     file_mode = isinstance(url, str) and url.lower().startswith("file:")
     if file_mode:
         # файл рабочей папки: сеть не нужна, всё отдаёт обработчик ниже
@@ -501,7 +542,7 @@ def browser_open(
         page.on("response", add_response)
         page.on("requestfailed", add_failure)
         page.on("framenavigated", on_navigated)
-        page.set_viewport_size(dict(_VIEWPORT))
+        viewport = _set_device(page, meta, device)
         loaded = _load(page, lambda **kw: page.goto(target_url, **kw), target_url, meta)
         state["opening"] = False
         title = page.title()
@@ -516,7 +557,8 @@ def browser_open(
         _SESSION_EVENTS[session_id] = events
         _META[session_id] = meta
         _notify("browser.session", {"action": "opened", **_info(session_id)})
-        return {"ok": True, "session_id": session_id, "url": page.url, "title": title, "local": meta["local"], **loaded}
+        return {"ok": True, "session_id": session_id, "url": page.url, "title": title, "local": meta["local"],
+                "device": device, "viewport": viewport, **loaded}
     except BaseException as exc:
         forget_page()
         try:
@@ -774,10 +816,16 @@ def _perform(session_id: int, page: Any, events: dict, meta: dict, action: str, 
         else:
             page.wait_for_timeout(min(timeout, 10_000))
         return _outcome(session_id, page, since)
+    if action == "resize" and payload.get("device"):
+        before = meta_of(session_id).get("device")
+        viewport = _set_device(page, meta_of(session_id), str(payload["device"]), payload.get("rotated") is True)
+        page.wait_for_timeout(250)
+        extra = {"note": "сайт, который выбирает вёрстку по user agent, обнови: browser.navigate action=reload"} if before != payload["device"] else {}
+        return _outcome(session_id, page, since, device=payload["device"], viewport=viewport, **extra)
     if action == "resize":
         width = max(200, min(int(payload.get("width") or _VIEWPORT["width"]), 2560))
         height = max(200, min(int(payload.get("height") or _VIEWPORT["height"]), 2560))
-        page.set_viewport_size({"width": width, "height": height})
+        _set_size(page, meta_of(session_id), width, height)
         page.wait_for_timeout(250)
         return _outcome(session_id, page, since, viewport={"width": width, "height": height})
     if action == "close":
@@ -826,7 +874,7 @@ def browser_frame(session_id: int, quality: int = 55, *, raw: bool = False) -> d
             meta["url"], meta["title"] = page.url, title
         return {
             "ok": True, "session_id": session_id, "url": page.url, "title": title,
-            "width": size["width"], "height": size["height"],
+            "width": size["width"], "height": size["height"], "device": meta_of(session_id).get("device", "desktop"),
             **({"data": data} if raw else {"image": base64.b64encode(data).decode("ascii")}),
         }
     except Exception as exc:  # noqa: BLE001
@@ -875,10 +923,12 @@ def browser_input(session_id: int, payload: dict) -> dict:
                 return {"ok": False, "error": "invalid key"}
             page.keyboard.press(key)
         elif kind == "resize":
-            page.set_viewport_size({
-                "width": max(200, min(int(payload.get("width", size["width"])), 2560)),
-                "height": max(200, min(int(payload.get("height", size["height"])), 2560)),
-            })
+            if payload.get("device"):
+                _set_device(page, meta_of(session_id), str(payload["device"]), payload.get("rotated") is True)
+            else:
+                _set_size(page, meta_of(session_id),
+                          max(200, min(int(payload.get("width", size["width"])), 2560)),
+                          max(200, min(int(payload.get("height", size["height"])), 2560)))
         else:
             return {**_navigate(session_id, page, {"action": kind if kind != "navigate" else "goto", "url": payload.get("url")}), "kind": kind}
         return {"ok": True, "session_id": session_id}

@@ -25,7 +25,9 @@ mirrorStore('fieldHost', fieldHost);
 mirrorStore('voiceMeter', voiceMeter);
 // рабочая область (файлы и редактор) принадлежит правой панели: главный вид открывает файлы и карточки через неё
 if (role === 'inspector') {
-  exposeActions({ openFile, selectInspector, loadFiles });
+  exposeActions({ openFile, selectInspector, loadFiles,
+    refreshSubagents: (id: number) => window.dispatchEvent(new CustomEvent('dokky-subagents', { detail: id })),
+  });
   // у каждой карточки правой панели своё нативное стекло
   startTileGlass();
 }

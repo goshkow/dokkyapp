@@ -89,7 +89,9 @@ async def summarize_history(
     """Ограничивает размер каждого запроса на сжатие; сохранённую историю здесь не трогаем."""
     if char_budget < 4096:
         raise ValueError("Недостаточно контекста для безопасного сжатия истории")
-    text = json.dumps(messages[1:], ensure_ascii=False)
+    from koddi.attachments.recognize import without_images
+
+    text = json.dumps(without_images(messages[1:]), ensure_ascii=False)
     target = min(char_budget // 4, target_chars) if target_chars is not None else char_budget // 4
     if target < 256:
         raise ValueError("Недостаточно места для содержательного резюме; история сохранена")

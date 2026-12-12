@@ -1,4 +1,5 @@
 from copy import deepcopy
+import json
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -288,19 +289,154 @@ def test_pruning_is_copy_only_and_protects_recent_outputs():
     before = deepcopy(messages)
     pruned = prune_outputs(messages)
     assert messages == before
-    assert pruned[1]["content"].startswith("[вывод удалён")
+    assert pruned[1]["content"].startswith("[вывод сокращён")
     assert pruned[-1] == messages[-1]
     assert context_size(messages, [], dokky=True) - context_size(pruned, [], dokky=True) >= 20000
     assert prune_outputs(messages[-2:]) == messages[-2:]
 
 
+def prepare_prunable_chat(chat):
+    value = coding.load(chat)
+    original = json.dumps(
+        {"ok": False, "error": "FIRST", "output": "Привет 🌍\n" + "x" * 150_000 + "LAST"},
+        ensure_ascii=False,
+    )
+    value["tools"].append({"type": "function", "function": {"name": "tool__output_read"}})
+    value["messages"] = [
+        value["messages"][0],
+        {"role": "user", "content": "Original request"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call1", "type": "function", "function": {"name": "file__read", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call1", "content": original},
+        {"role": "assistant", "content": "recent " * 2500},
+        {"role": "assistant", "content": "recent " * 2500},
+    ]
+    value["history"] = {"length": len(value["messages"]), "hash": "old-hash"}
+    value["session"]["history"] = value["history"]
+    coding.save(chat, value)
+    with storage.db() as conn:
+        turn = conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'running')", (chat,)).lastrowid
+        conn.execute("INSERT INTO messages(chat_id,role,content) VALUES (?,'assistant','')", (chat,))
+    return value, original, turn
+
+
+@pytest.mark.asyncio
+async def test_auto_prune_preserves_original_and_skips_paid_summary(chat, tmp_path, monkeypatch):
+    from koddi.tools import output_store
+    monkeypatch.setattr(output_store, "data_dir", lambda: tmp_path / "profile")
+    old, original, turn = prepare_prunable_chat(chat)
+    client = Client()
+    events = await compact(chat, client, config={"provider": "dokky", "context_tokens": 73000})
+    assert [request[1] for request in client.requests] == ["/coding/sessions"]
+    assert events[-1]["method"] == "prune"
+    assert events[-1]["before_tokens"] - events[-1]["context_tokens"] > 40_000
+    saved = coding.load(chat)
+    assert saved["messages"][2] == old["messages"][2]
+    assert saved["messages"][-1] == old["messages"][-1]
+    compacted = json.loads(saved["messages"][3]["content"])
+    assert compacted["ok"] is False and compacted["read_tool"] == "tool.output_read"
+    assert "FIRST" in compacted["excerpt"] and "LAST" in compacted["excerpt"]
+    offset, pieces = 0, []
+    while True:
+        page = output_store.read_tool_output(compacted["output_id"], turn, offset=offset, max_chars=8000)
+        pieces.append(page["content"])
+        if page["eof"]:
+            break
+        offset = page["next_offset"]
+    assert "".join(pieces) == original
+    with storage.db() as conn:
+        other = conn.execute("INSERT INTO chats(title,owner_id) VALUES ('Other','context-test')").lastrowid
+        foreign = conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'running')", (other,)).lastrowid
+    with pytest.raises(ValueError, match="недоступен"):
+        output_store.read_tool_output(compacted["output_id"], foreign)
+
+
+@pytest.mark.asyncio
+async def test_prune_restart_reuses_exact_archived_reference(chat, tmp_path, monkeypatch):
+    from koddi.tools import output_store
+    monkeypatch.setattr(output_store, "data_dir", lambda: tmp_path / "profile")
+    prepare_prunable_chat(chat)
+    client = Client()
+    client.fail_create = True
+    with pytest.raises(DokkyError):
+        await compact(chat, client, config={"provider": "dokky", "context_tokens": 73000})
+    from fastapi import HTTPException
+    from koddi.agents.rewind import rewind
+
+    with pytest.raises(HTTPException) as busy:
+        rewind(chat, 1)
+    assert busy.value.status_code == 409
+    pending = coding.load(chat)["session"]["context_transition"]
+    reference = json.loads(pending["replacement"][3]["content"])["output_id"]
+    await compact(chat, client, config={"provider": "dokky", "context_tokens": 73000})
+    assert client.requests[0] == client.requests[1]
+    assert json.loads(coding.load(chat)["messages"][3]["content"])["output_id"] == reference
+    with storage.db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM compaction_archives WHERE chat_id=?", (chat,)).fetchone()[0] == 1
+        conn.execute("DELETE FROM chats WHERE id=?", (chat,))
+        assert not conn.execute("SELECT 1 FROM compaction_archives WHERE chat_id=?", (chat,)).fetchone()
+
+
+@pytest.mark.asyncio
+async def test_compacted_output_requires_chat_owner(chat, tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from koddi.tools import output_store
+    monkeypatch.setattr(output_store, "data_dir", lambda: tmp_path / "profile")
+    _, _, turn = prepare_prunable_chat(chat)
+    await compact(chat, Client(), config={"provider": "dokky", "context_tokens": 73000})
+    reference = json.loads(coding.load(chat)["messages"][3]["content"])["output_id"]
+    storage.set_setting("dokky_user", {"id": "other"})
+    with pytest.raises(HTTPException) as error:
+        output_store.read_tool_output(reference, turn)
+    assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_failed_output_archive_falls_back_to_summary_without_data_loss(chat, monkeypatch):
+    from koddi.tools import output_store
+    old, original, _ = prepare_prunable_chat(chat)
+    monkeypatch.setattr(output_store, "save_compaction_output", lambda *_: (_ for _ in ()).throw(OSError("disk")))
+    client = Client()
+    await compact(chat, client, config={"provider": "dokky", "context_tokens": 73000})
+    assert client.requests[0][1] == "/chat/completions"
+    assert original == old["messages"][3]["content"]
+
+
+@pytest.mark.asyncio
+async def test_switch_does_not_discard_output_without_read_tool(chat):
+    value, _, _ = prepare_prunable_chat(chat)
+    value["tools"] = value["tools"][:1]
+    assert coding.switch_action(chat, value, {"recommended": "prune_then_switch"}) == "switch"
+    coding.save(chat, value)
+    client = Client()
+    with pytest.raises(DokkyError) as error:
+        await compact(chat, client, target_mode="max", action="prune_then_switch")
+    assert error.value.code == "compaction_ineffective"
+    assert client.requests == []
+    assert coding.load(chat)["messages"] == value["messages"]
+
+
+def test_pruning_preserves_scoped_project_instructions():
+    source = [
+        {"role": "tool", "tool_call_id": "a", "content": json.dumps({
+            "content": "x" * 100_000, "project_instructions": [{"path": "AGENTS.md", "content": "keep"}]
+        })},
+        {"role": "assistant", "content": "recent " * 5000},
+    ]
+    assert prune_outputs(source) == source
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["switch", "compress_then_switch", "prune_then_switch"])
-async def test_mode_switch_executes_server_recommendation(chat, action):
+async def test_mode_switch_executes_server_recommendation(chat, action, tmp_path, monkeypatch):
     client = Client()
     client.action = action
     if action == "prune_then_switch":
+        from koddi.tools import output_store
+        monkeypatch.setattr(output_store, "data_dir", lambda: tmp_path / "profile")
         value = coding.load(chat)
+        value["tools"].append({"type": "function", "function": {"name": "tool__output_read"}})
         value["messages"] = [
             value["messages"][0],
             {"role": "user", "content": "Task"},
@@ -319,6 +455,9 @@ async def test_mode_switch_executes_server_recommendation(chat, action):
             {"role": "assistant", "content": "recent " * 18000},
         ]
         coding.save(chat, value)
+        with storage.db() as conn:
+            conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'completed')", (chat,))
+            conn.execute("INSERT INTO messages(chat_id,role,content) VALUES (?,'assistant','')", (chat,))
     result = await coding.switch_mode(chat, "max", True, client)
     # выбор режима ничего не делает на сервере, пока не отправлено следующее сообщение
     assert result["pending_reasoning_mode"] == "max" and not client.requests

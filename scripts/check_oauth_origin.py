@@ -37,7 +37,7 @@ def main():
                     )
 
             page.route("**/*", route)
-            page.goto("https://dokky.goshkow.com/oauth/authorize")
+            page.goto("https://dokky.dev/oauth/authorize")
             page.get_by_role("button").click()
             page.wait_for_url("**/oauth/authorize/decision")
             result.append(captured)
@@ -45,8 +45,8 @@ def main():
         browser.close()
     print(json.dumps(result, ensure_ascii=False, indent=2))
     assert result[0]["origin"] == "null", result
-    assert result[1]["origin"] == "https://dokky.goshkow.com", result
-    assert result[2]["origin"] == "https://dokky.goshkow.com", result
+    assert result[1]["origin"] == "https://dokky.dev", result
+    assert result[2]["origin"] == "https://dokky.dev", result
 
 
 if __name__ == "__main__":

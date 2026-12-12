@@ -1,5 +1,5 @@
 import {
-  Brain, Check, ChevronDown, ChevronLeft, ChevronRight, FileCode2, FolderOpen, Layers, ListTodo, Paperclip, Pencil, RefreshCw, Search, Settings, ShieldCheck, Sparkles, TextCursorInput, X, Zap,
+  ArrowUp, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, FileCode2, FolderOpen, Layers, ListTodo, Paperclip, Pencil, RefreshCw, Search, Settings, ShieldCheck, Sparkles, TextCursorInput, X, Zap,
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import { openFolder } from '../../state/actions';
@@ -157,10 +157,10 @@ export function QueuePanel() {
               <span title={item.content}>{item.content}</span>
             </span>
             {item.status === 'queued' && (
-              <button type="button" className="queue-action" title="Выполнить сейчас: остановить текущую задачу" aria-label="Выполнить сейчас" onClick={guarded(() => runQueueItemNow(item))}><Zap aria-hidden="true" /></button>
+              <button type="button" className="queue-action" title="Отправить сейчас" aria-label="Отправить сейчас" onClick={guarded(() => runQueueItemNow(item))}><ArrowUp aria-hidden="true" /></button>
             )}
             {item.status === 'queued' && (
-              <button type="button" className="queue-action" title="Изменить запрос" aria-label="Изменить запрос" onClick={guarded(() => editQueueItem(item))}><Pencil aria-hidden="true" /></button>
+              <button type="button" className="queue-action" title="Вернуть в поле ввода" aria-label="Вернуть в поле ввода" onClick={guarded(() => editQueueItem(item))}><Pencil aria-hidden="true" /></button>
             )}
             <button type="button" className="queue-action" title="Убрать из очереди" aria-label="Убрать из очереди" onClick={guarded(() => removeQueueItem(item))}><X aria-hidden="true" /></button>
           </article>
@@ -195,6 +195,7 @@ function Question({ request }: { request: AgentRequest }) {
       {payload.question && <p className="approval-question">{payload.question}</p>}
       <p className="approval-scope">{action?.target || summary.scope[0]}{!action?.target && summary.scope.length > 1 ? ` · ещё ${summary.scope.length - 1}` : ''}</p>
       {action?.dangerous && <p className="approval-note warn">Команда может удалить данные или изменить систему.</p>}
+      {action?.reach && <p className="approval-note warn">Затронет не только этот проект: {action.reach}.</p>}
       {Boolean(action?.outside_project?.length) && <p className="approval-note">Файл вне папки проекта; изменение сохранится для отката.</p>}
       {action?.scope && <p className="approval-note approval-grant">Дальше без вопросов в этом чате: {action.scope}</p>}
       {payload.review?.reason && <p className="approval-note approval-review">{payload.review.available ? 'Докки: ' : ''}{payload.review.reason}</p>}

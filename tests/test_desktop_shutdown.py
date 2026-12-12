@@ -266,12 +266,16 @@ def test_stop_request_is_not_lost_while_server_is_being_created():
 
 
 @pytest.mark.asyncio
-async def test_existing_backend_lifespan_runs_all_cleanup_hooks(monkeypatch):
+async def test_existing_backend_lifespan_runs_all_cleanup_hooks(tmp_path, monkeypatch):
     import asyncio
     from importlib import import_module
     from koddi.browser import service as browser_service
     from koddi.dokky import monitor
+    from koddi.storage import db as storage
 
+    # своя база: иначе итог зависит от того, какие тесты шли раньше
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "lifespan.sqlite3")
+    storage.init_db()
     api_module = import_module("koddi.api.app")
     events = []
 
@@ -340,7 +344,9 @@ def test_main_always_joins_before_releasing_profile_broker(tmp_path, monkeypatch
                                install_notices=lambda: None, quit_app=lambda: None, open_notice_chat=lambda chat_id: None)
 
     monkeypatch.setattr(web_host, "QApplication", lambda args: app)
-    monkeypatch.setattr(web_host, "QTimer", lambda parent: timer)
+    qtimer = lambda parent: timer  # noqa: E731
+    qtimer.singleShot = lambda ms, callback: None
+    monkeypatch.setattr(web_host, "QTimer", qtimer)
     monkeypatch.setattr(web_host, "DesktopBackend", Backend)
     monkeypatch.setattr(web_host, "WebHost", window)
     monkeypatch.setattr(web_host, "QuitWatch", lambda host: None)

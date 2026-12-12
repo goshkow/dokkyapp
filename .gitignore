@@ -67,3 +67,6 @@ installer/*/obj/
 
 # кэш tsc -b
 *.tsbuildinfo
+
+# индекс Serena
+.serena/

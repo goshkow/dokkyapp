@@ -442,6 +442,8 @@ def test_unbenchmarked_tools_are_opt_in_only_for_new_sessions(project):
         "computer.use",
         "computer.status",
     }.intersection(tool["function"]["name"] for tool in plain)
+    # сведения о компьютере - обычная функция, а не опыт
+    assert "system.info" in {tool["function"]["name"] for tool in plain}
     experimental = tool_schemas_for_new_session(
         available, runtime_extensions=True, computer_use=False
     )

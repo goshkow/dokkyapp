@@ -1,4 +1,5 @@
-import type { SVGProps } from 'react';
+import { useLayoutEffect, useRef, type SVGProps } from 'react';
+import { reducedMotion } from '../../lib/motion';
 
 /* значки, нарисованные для Докки: их нет в lucide. Пути те же, что в наборе сайта (assets/index.html) */
 type IconProps = SVGProps<SVGSVGElement>;
@@ -59,4 +60,85 @@ export const FillChat = (props: IconProps) => (
 export function actionIcon(action: string) {
   const Icon = { rename: FillEdit, appearance: FillDrop, pin: FillPin, unpin: FillPin, delete: FillTrash, download: FillDownload, open: FillChat }[action];
   return Icon ? <Icon aria-hidden="true" /> : null;
+}
+
+/* пара для переключателя режимов: один размер и толщина линии; строки в пузыре - чтобы он читался в 16 px и весил как «</>» */
+const glyph = { viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true } as const;
+
+export function ChatGlyph() {
+  return (
+    <svg className="glyph-chat" {...glyph}>
+      <path d="M5.28 13.1a6 6 0 1 0-2.66-2.86l.18 1.86q.1 1 1.1 1z" />
+      <path d="M5.7 6.6h4.8M5.7 9.1h2.9" />
+    </svg>
+  );
+}
+
+export function CodeGlyph() {
+  return <svg className="glyph-code" {...glyph}><path d="M4.7 4.3 1.3 8l3.4 3.7M11.3 4.3 14.7 8l-3.4 3.7M9.2 3 6.8 13" /></svg>;
+}
+
+/* остановка: квадрат с заметным скруглением, ровно по центру кнопки */
+export const StopGlyph = () => (
+  <svg className="glyph-stop" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" stroke="none" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="4" /></svg>
+);
+
+type Point = [x: number, y: number, radius: number];
+
+/** Ломаная со скруглёнными углами. */
+function rounded(points: Point[], closed: boolean): string {
+  const at = (index: number) => points[(index + points.length) % points.length] as Point;
+  const toward = (from: Point, to: Point, radius: number) => {
+    const length = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
+    const step = Math.min(radius, length / 2) / length;
+    return `${(from[0] + (to[0] - from[0]) * step).toFixed(2)} ${(from[1] + (to[1] - from[1]) * step).toFixed(2)}`;
+  };
+  const corner = (index: number) => {
+    const point = at(index);
+    return [toward(point, at(index - 1), point[2]), `Q${point[0].toFixed(2)} ${point[1].toFixed(2)} ${toward(point, at(index + 1), point[2])}`] as const;
+  };
+  if (closed) return `M${points.map((_, index) => corner(index).join(' ')).join('L')}Z`;
+  const last = points.length - 1;
+  return points.map((point, index) => (index === 0 ? `M${point[0]} ${point[1]}` : index === last ? `L${point[0].toFixed(2)} ${point[1].toFixed(2)}` : `L${corner(index).join(' ')}`)).join('');
+}
+
+const mix = (from: number, to: number, part: number) => from + (to - from) * part;
+
+/* папка проекта: линия той же толщины, что у букв рядом. Раскрытие откидывает переднюю стенку вперёд */
+function folderPaths(part: number): [back: string, front: string] {
+  if (part === 0) return [rounded([[2, 12.8, 1.4], [2, 3.2, 1.4], [6.3, 3.2, 0.9], [7.8, 4.8, 0.7], [14, 4.8, 1.4], [14, 12.8, 1.4]], true), ''];
+  const right = mix(14, 12.8, part);
+  const edge = mix(4.8, 7.1, part);
+  return [
+    rounded([[2, 11.4, 0], [2, 3.2, 1.4], [6.3, 3.2, 0.9], [7.8, 4.8, 0.7], [right, 4.8, 1.4], [right, Math.max(edge, 6.2), 0]], false),
+    rounded([[2, 12.8, 1.4], [mix(2, 3.9, part), edge, 1.2], [mix(14, 15.2, part), edge, 1.2], [mix(14, 13.2, part), 12.8, 1.4]], true),
+  ];
+}
+
+export function FolderGlyph({ open = false }: { open?: boolean }) {
+  const back = useRef<SVGPathElement>(null);
+  const front = useRef<SVGPathElement>(null);
+  const part = useRef(open ? 1 : 0);
+  // пути одинаковы по строению, поэтому точки просто переезжают: CSS-свойство d в WebKit не анимируется
+  useLayoutEffect(() => {
+    const target = open ? 1 : 0;
+    const start = part.current;
+    let frame = 0;
+    const draw = (value: number) => {
+      part.current = value;
+      const [rear, flap] = folderPaths(value);
+      back.current?.setAttribute('d', rear);
+      front.current?.setAttribute('d', flap);
+    };
+    if (start === target || reducedMotion()) { draw(target); return undefined; }
+    const began = performance.now();
+    const step = (now: number) => {
+      const time = Math.min(1, Math.max(0, (now - began) / 260));
+      draw(mix(start, target, 1 - (1 - time) ** 3));
+      if (time < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+  return <svg className="glyph-folder" {...glyph}><path ref={back} /><path ref={front} /></svg>;
 }

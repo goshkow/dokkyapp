@@ -92,7 +92,7 @@ export function Welcome({ epoch }: { epoch: number }) {
       {development && (
         <div className="actions">
           <button type="button" className="secondary" onClick={guarded(openFolder)}><FolderOpen aria-hidden="true" /><span>{project ? project.name : 'Открыть проект'}</span></button>
-          <button type="button" className="secondary" onClick={guarded(createProject)}><Plus aria-hidden="true" /><span>Новый проект</span></button>
+          <button type="button" className="secondary" onClick={guarded(createProject)}><Plus aria-hidden="true" /><span>Создать проект</span></button>
         </div>
       )}
     </section>

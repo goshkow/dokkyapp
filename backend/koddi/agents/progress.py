@@ -51,6 +51,22 @@ def local_title(text: str) -> str:
     return " ".join(redact(line).split())[:72] or "Новая задача"
 
 
+TITLE_CHARS = 300
+
+
+def title_source(text: str) -> str:
+    """Начало сообщения для названия чата: первые предложения, без хвоста вставленного лога или договора."""
+    head = " ".join(text.split())
+    if len(head) <= TITLE_CHARS:
+        return head
+    head = head[:TITLE_CHARS]
+    ends = [head.rfind(mark) for mark in (". ", "! ", "? ")]
+    # обрываем на конце предложения, а если оно длинное - на границе слова
+    if max(ends) >= 40:
+        return head[: max(ends) + 1]
+    return head.rsplit(" ", 1)[0]
+
+
 def progress_text(progress: dict) -> str:
     """Подпись действия, которое модель ещё пишет: «Правлю файл · templates/landing.html», без полного пути."""
     from koddi.remote_control.mirror import title

@@ -337,18 +337,52 @@ def test_without_cursor_image_the_cursor_stays_off(computer, monkeypatch, tmp_pa
     assert not any("cursor-overlay" in item["argv"] for item in computer["calls"]())
 
 
-def test_permission_denied_opens_settings_guide_once(computer, monkeypatch):
+def test_permission_denied_asks_macos_and_tells_model_to_stop(computer, monkeypatch):
     monkeypatch.setattr(service.sys, "platform", "darwin")
-    monkeypatch.setattr(service, "_guide_opened_at", [0.0])
+    asked = []
+    monkeypatch.setattr(service.macos_permissions, "granted", lambda kind: False)
+    monkeypatch.setattr(service.macos_permissions, "ensure", lambda kind, cancel: asked.append(kind) or False)
     computer["configure"](error={"code": "PERM_DENIED", "message": "Accessibility permission not granted"})
-    runner = enable(computer)
-    first = use(runner, command="list-windows")
-    second = use(runner, command="list-windows")
-    assert first["error_code"] == "PERM_DENIED" and first["settings_opened"] is True
-    assert "уже открыла" in first["hint"] and "выключить и включить" in first["hint"]
-    assert "settings_opened" not in second and "shell" in second["hint"]
-    guides = [item["argv"] for item in computer["calls"]() if item["argv"][:1] == ["permissions"]]
-    assert guides == [["permissions", "--guide"]]
+    result = use(enable(computer), command="list-windows")
+    assert result["error_code"] == "PERM_DENIED" and result["permission"] == "accessibility"
+    assert asked == ["accessibility"]
+    assert "codesign" in result["hint"] and "osascript" in result["hint"]
+    # английская подсказка agent-desktop больше не открывается
+    assert not [item for item in computer["calls"]() if item["argv"][:1] == ["permissions"]]
+
+
+def test_permission_granted_while_waiting_retries_the_command(computer, monkeypatch):
+    monkeypatch.setattr(service.sys, "platform", "darwin")
+    computer["configure"](error={"code": "PERM_DENIED", "message": "denied"})
+
+    def ensure(kind, cancel):
+        computer["configure"]()
+        return True
+
+    monkeypatch.setattr(service.macos_permissions, "ensure", ensure)
+    result = use(enable(computer), command="list-windows")
+    assert result["ok"]
+    assert [argv for argv in commands(computer) if argv[0] == "list-windows"] == [["list-windows"]] * 2
+
+
+def test_screenshot_without_screen_recording_asks_for_it():
+    granted = {"accessibility": True}
+    original = service.macos_permissions.granted
+    service.macos_permissions.granted = lambda kind: granted.get(kind, False)
+    try:
+        assert service.permission_kind("screenshot") == "screen_recording"
+        assert service.permission_kind("click") == "accessibility"
+        granted["accessibility"] = False
+        assert service.permission_kind("screenshot") == "accessibility"
+    finally:
+        service.macos_permissions.granted = original
+
+
+def test_guide_drops_terminal_permission_advice():
+    text = "# macOS\n\n## Requirements\n- Terminal\n\n## First contact\nrun permissions --guide\n\n## What differs on macOS\nrest"
+    cleaned = service._own_permissions(text)
+    assert "- Terminal" not in cleaned and "## What differs on macOS" in cleaned and "PERM_DENIED" in cleaned
+    assert service._own_permissions("no sections") == "no sections"
 
 
 def test_unrendered_cursor_is_not_an_error(computer):

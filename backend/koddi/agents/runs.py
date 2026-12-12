@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from koddi.logs import log_event
-from koddi.storage.db import db
+from koddi.storage.db import db, durable_write
 
 
 @dataclass
@@ -235,12 +235,15 @@ class AgentRunRegistry:
                         str(exc),
                         {"chat_id": chat_id},
                     )
+                    from koddi.agents.orchestrator import failure_text
+
+                    error = failure_text(exc)
                     await run.publish(
                         "event: turn.failed\ndata: "
-                        + json.dumps({"chat_id": chat_id, "error": str(exc)}, ensure_ascii=False)
+                        + json.dumps({"chat_id": chat_id, "error": error}, ensure_ascii=False)
                         + "\n\n"
                     )
-                    self._persist_failed(chat_id, str(exc))
+                    await durable_write(self._persist_failed, chat_id, error)
                 finally:
                     try:
                         await stream.aclose()

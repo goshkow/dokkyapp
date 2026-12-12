@@ -36,6 +36,12 @@ setNoticeGate(() => data.get().settings.agent_notifications !== false);
 
 export const chatActivity = createStore<ActivityState>({ activity: {}, done: restored() });
 
+export const useProjectMark = (chats: Chat[]): ChatMark => useStore(chatActivity, (state) => {
+  for (const mark of ['question', 'working'] as const) {
+    if (chats.some(chat => state.activity[String(chat.id)] === mark)) return mark;
+  }
+  return chats.some(chat => state.done[String(chat.id)]) ? 'done' : null;
+});
 export const useChatMark = (id: Chat['id']): ChatMark => useStore(chatActivity, (state) => state.activity[String(id)] ?? (state.done[String(id)] ? 'done' : null));
 
 /** Открытый в режиме кода чат человек и так видит: отметка «готово» ему не нужна. */

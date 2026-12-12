@@ -1,4 +1,4 @@
-import { ArrowDown } from 'lucide-react';
+import { ArrowDown, FileText } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cloudFileUrl, isImageFile, safeSource, shownInline, sourceDomain, sourceLetter, type CloudFile, type CloudSource } from '../../lib/cloud';
 import { duration, type Message } from '../../lib/journal';
@@ -83,12 +83,14 @@ export function MessageAttachments({ message, files }: { message: Message; files
   }, [message, files]);
   if (!items.length) return null;
   const user = message.role === 'user';
+  // вложение с компьютера всегда плитка-квадрат, как на сайте: картинка или значок с именем
+  const tiles = items.filter((item) => user && !item.image && item.file.local);
   const pictures = items.filter((item) => item.image);
-  const documents = items.filter((item) => !item.image);
+  const documents = items.filter((item) => !item.image && !tiles.includes(item));
   const open = (file: CloudFile, url: string, node: HTMLElement | null) => openImage(file, url, node?.querySelector('img') ?? null);
   return (
     <>
-      {pictures.length > 0 && (user ? (
+      {(pictures.length > 0 || tiles.length > 0) && (user ? (
         // у пользователя вложения - маленькие плитки над сообщением
         <div className="message-attachments user-attachments">
           {pictures.map(({ file, url }) => {
@@ -99,6 +101,12 @@ export function MessageAttachments({ message, files }: { message: Message; files
               </button>
             );
           })}
+          {tiles.map(({ file, url }) => (
+            <span key={url} className="message-attachment" title={file.name}>
+              <FileText aria-hidden="true" />
+              <span>{file.name}</span>
+            </span>
+          ))}
         </div>
       ) : (
         // у Докки созданная картинка стоит в сообщении крупно, как на сайте

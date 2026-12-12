@@ -184,6 +184,32 @@ def show_dock_icon() -> None:
     NSApplication.sharedApplication().setActivationPolicy_(0)  # NSApplicationActivationPolicyRegular
 
 
+_reopen = None
+
+
+def on_reopen(callback) -> None:
+    """Щелчок по Докки в Dock, Launchpad или Spotlight при работающей программе.
+
+    Окно закрыто в строку меню, а процесс жив: macOS не запускает второй, а шлёт первому «открыться снова».
+    Qt это событие только принимает, окно не показывает.
+    """
+    global _reopen
+    import objc
+    from Foundation import NSAppleEventManager, NSObject
+
+    if _reopen is None:
+        class ReopenHandler(NSObject):
+            @objc.typedSelector(b"v@:@@")
+            def handleReopen_withReplyEvent_(self, _event, _reply):  # noqa: N802
+                self.callback()
+
+        _reopen = ReopenHandler.alloc().init()
+    _reopen.callback = callback
+    NSAppleEventManager.sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID_(
+        _reopen, "handleReopen:withReplyEvent:", int.from_bytes(b"aevt", "big"), int.from_bytes(b"rapp", "big"),
+    )
+
+
 def activate_app() -> None:
     """Программа выходит вперёд, даже если окно открыли из меню строки меню, когда активна другая."""
     from AppKit import NSApplication

@@ -12,7 +12,10 @@ def main() -> None:
     migrate_legacy_data()
     configure_logging()
     init_db()
-    uvicorn.run(app, host=settings.host, port=settings.port, reload=False)
+    from koddi.desktop.transport import desktop_access
+
+    desktop_access.loopback_only = True
+    uvicorn.run(app, host="127.0.0.1", port=settings.port, reload=False, proxy_headers=False)
 
 
 if __name__ == "__main__":

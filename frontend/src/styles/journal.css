@@ -96,3 +96,78 @@
 /* сообщение отправлено с телефона */
 .message-origin { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin: 0 2px 6px; font-size: var(--fs-12, 12px); color: var(--muted); }
 .message-origin svg { width: 13px; height: 13px; flex: none; }
+
+.plan-empty, .plan-timeline-content p { color: var(--muted); font-size: var(--fs-12); }
+.plan-timeline { margin-top: 16px; border-top: 1px solid var(--line-soft); }
+.plan-timeline summary { padding: 12px 0; cursor: pointer; font-size: var(--fs-13); }
+.plan-timeline ol { display: grid; gap: 2px; margin: 0 0 10px; padding: 0; list-style: none; }
+.plan-timeline li { min-width: 0; }
+.plan-timeline li button { width: 100%; padding: 7px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.plan-timeline li button:hover { background: var(--fill); }
+.plan-timeline li button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.background-agents { overflow-wrap: anywhere; }
+.background-agents p { white-space: pre-wrap; font-size: var(--fs-13); }
+
+/* лог хода: строка на действие, без рамок и линий; листается внутри блока, обрезанный край тает */
+.log-scroll {
+  max-height: min(340px, 40vh); outline: none;
+}
+.fade-scroll {
+  --above: 0px; --below: 0px;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--above), #000 calc(100% - var(--below)), transparent);
+  transition: --above 0.18s ease, --below 0.18s ease;
+}
+@property --above { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --below { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.fade-scroll::-webkit-scrollbar { display: none; }
+.fade-scroll.above { --above: 28px; }
+.fade-scroll.below { --below: 28px; }
+.log-scroll:focus-visible { box-shadow: inset 2px 0 0 var(--accent); }
+/* законченный ход целиком в одном листаемом блоке: этапы внутри раскрываются в полную высоту, прокрутка одна */
+.journal-completed > .activity-body > .log-scroll { max-height: min(560px, 62vh); }
+.log-scroll .log-scroll { max-height: none; overflow: visible; mask-image: none; }
+.local-work .activity-body { margin-top: 2px; }
+.local-work .log-scroll .journal-history { border: 0; border-radius: 0; overflow: visible; }
+.local-work .log-scroll .journal-history > * { padding: 0; border: 0; }
+.local-work .journal-segment .journal-history { padding: 2px 0 4px; }
+.journal-history > .journal-action, .journal-history > .journal-stage { content-visibility: auto; contain-intrinsic-size: auto 24px; }
+.local-work .journal-history .activity-line {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; width: 100%; min-height: 24px; padding: 0 4px 0 0;
+  border-radius: 6px; color: var(--muted); font-size: var(--fs-13); line-height: 20px; text-align: left; list-style: none;
+}
+.journal-action > .activity-line::-webkit-details-marker { display: none; }
+.journal-action > :is(summary, button).activity-line { cursor: pointer; }
+.journal-action > :is(summary, button).activity-line:hover { color: var(--text); }
+.activity .journal-action .activity-line svg { flex: none; width: 13px; height: 13px; transform: none; }
+.journal-action .action-state { flex: none; width: 14px; color: var(--faint); }
+.journal-action[data-failed] .action-state { color: var(--danger); }
+.action-copy { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-copy > b { margin-left: 6px; color: color-mix(in srgb, var(--text) 82%, transparent); font-weight: 400; }
+.activity .journal-action .action-chevron { color: var(--faint); opacity: 0; transition: opacity 0.15s ease, rotate 0.18s var(--ease); }
+.journal-action:is(:hover, [open], :focus-within) .action-chevron { opacity: 1; }
+.journal-action[open] > summary .action-chevron { rotate: 90deg; }
+.journal-action::details-content { block-size: auto; overflow: visible; transition: none; }
+.action-body { display: grid; gap: 6px; margin: 2px 0 8px 22px; }
+.action-body > * { min-width: 0; }
+.action-body .error-detail { margin: 0; font-size: var(--fs-12); overflow-wrap: anywhere; }
+.action-body .command-screen b { color: var(--text); font-weight: 500; }
+.journal-earlier { align-self: flex-start; margin: 0 0 8px; color: var(--muted); font-size: var(--fs-13); }
+.journal-earlier:hover { color: var(--text); }
+
+/* ссылка на файл или папку и карточка файла в ответе агента */
+.message-body a[data-target]:not(.answer-attachment) { color: var(--accent); cursor: pointer; text-decoration: none; }
+.message-body a[data-target]:not(.answer-attachment):hover { text-decoration: underline; }
+.message.assistant .message-body a:is([data-target], .answer-attachment)::after { content: none; }
+.message-body a.answer-attachment {
+  display: flex; align-items: center; gap: 12px; width: min(420px, 100%); margin: 4px 0; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); text-decoration: none; cursor: pointer;
+  transition: background 0.16s ease;
+}
+.message-body a.answer-attachment:hover { background: var(--hover); }
+.answer-attachment-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--fill); color: var(--muted); }
+.answer-attachment-copy { display: grid; flex: 1; min-width: 0; line-height: 1.35; }
+.answer-attachment-copy > strong { overflow: hidden; font-size: var(--fs-14); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.answer-attachment-kind { color: var(--muted); font-size: var(--fs-12); }
+.answer-attachment-open { flex: none; padding: 6px 12px; border-radius: 999px; background: var(--fill); font-size: var(--fs-13); }
+.message-body a[data-target]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

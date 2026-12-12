@@ -1,4 +1,4 @@
-import { ArrowUp, ListPlus, Maximize2, Mic, Plus, Search, Square, X, Zap } from 'lucide-react';
+import { ArrowUp, ListPlus, Maximize2, Mic, Plus, Search, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { announceComposerFocus } from '../../lib/bridge';
 import { isMirror } from '../../lib/mirror';
@@ -9,14 +9,18 @@ import { useData } from '../../state/data';
 import { fieldActions, uploadFromField, useField, useFieldHost, voiceMeter } from '../../state/field';
 import { pressOutsideSurface, surface, useSurface } from '../../state/surface';
 import { useUi } from '../../state/ui';
+import { StopGlyph } from '../ui/DokkyIcons';
 import { VoiceWave } from './VoiceWave';
 import { appendPastedText, pastedTextFile } from '../../lib/pastedText';
 import { promptHistory, rememberPrompt, stepHistory, type PromptScope } from '../../lib/promptHistory';
+import { CHAT_LIMIT, CODE_LIMIT, lengthState } from '../../lib/messageLimit';
 import { findToken } from '../../lib/suggestToken';
 import { suggestActions } from '../../state/suggest';
 import { notify } from '../../state/overlay';
 
 const levelsFromMeter = (count: number): number[] => voiceMeter.get().levels.slice(0, count);
+
+const draftLength = (busy: boolean, text: string, development: boolean) => (busy ? null : lengthState(text.trim().length, development ? CODE_LIMIT : CHAT_LIMIT));
 
 /** Класс обёртки: на нём держатся стили записи и распознавания (#composer.recording и т. д.). */
 export function fieldClasses(expanded: boolean, dragging: boolean, recording: boolean, transcribing: boolean): string {
@@ -62,7 +66,7 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
   const [multiline, setMultiline] = useState(false);
   // свои правки уходят главному виду асинхронно: эхо собственного ввода не должно перезаписывать поле и сбивать курсор
   const inflight = useRef<string[]>([]);
-  const [narrow, setNarrow] = useState(() => window.innerWidth < 720);
+  const [narrow, setNarrow] = useState(false);
 
   useEffect(() => {
     const echo = inflight.current.lastIndexOf(mirrored);
@@ -89,7 +93,8 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
       const expanded = !recording && natural > single + 1;
       setMultiline(expanded);
       setTall(!recording && natural > 100);
-      setNarrow(window.innerWidth < 720);
+      // длинная подсказка занимает около 26 кеглей: в поле уже она обрывалась бы на полуслове
+      setNarrow(node.clientWidth > 0 && node.clientWidth < 27 * parseFloat(style.fontSize));
       onExpanded?.(expanded);
       const surface = getComputedStyle(field);
       const insets = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
@@ -109,7 +114,7 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
     window.addEventListener('resize', schedule);
     document.fonts?.addEventListener('loadingdone', schedule);
     return () => { resize.disconnect(); cancelAnimationFrame(frame); window.removeEventListener('resize', schedule); document.fonts?.removeEventListener('loadingdone', schedule); };
-  }, [text, scope, recording, baseSize, uiFont, onExpanded]);
+  }, [text, scope, recording, baseSize, uiFont, multiline, onExpanded]);
 
   useEffect(() => {
     if (!focus) return;
@@ -144,12 +149,21 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
     return () => { document.removeEventListener('dragover', over); document.removeEventListener('drop', drop); };
   }, [development]);
 
+  const length = draftLength(recording || transcribing, text, development);
   const ready = !(site && siteClosed) && Boolean(text.trim() || hasFiles || (site && siteReady));
   const queueable = development && running && ready;
   const showStop = (development && running) || (site && siteBusy);
-  const placeholder = transcribing ? 'Распознаю речь…' : site ? (sitePlaceholder || 'Спросить Докки') : running ? (settings.enter_sends !== false ? `Агент работает. Enter - в очередь, ${mod()}Enter - прервать и отправить` : `Агент работает. ${mod()}Enter - в очередь`) : search ? 'Что найти в интернете?' : development ? (narrow ? 'Опишите задачу' : 'Опишите задачу для проекта') : 'Спросить Докки';
+  // с набранным текстом кнопка остановки становится отправкой, остановить работу можно по Esc
+  const steering = queueable && !recording && !transcribing && !stopping;
+  const stopShown = showStop && !steering;
+  const enterSends = settings.enter_sends !== false;
+  const placeholder = transcribing ? 'Распознаю речь…' : site ? (sitePlaceholder || 'Спросить Докки') : running ? 'Докки работает' : search ? 'Что найти в интернете?' : development ? (narrow ? 'Опишите задачу' : 'Опишите задачу для проекта') : 'Спросить Докки';
   const open = menuOpen ?? menu;
   const voiceBusy = recording || transcribing;
+  const sendTitle = stopping ? 'Останавливаю…'
+    : recording ? 'Распознать и отправить'
+      : steering ? `Отправить сейчас${enterSends ? ` (${mod()}Enter)` : ''}`
+        : stopShown ? (site ? 'Остановить генерацию (Esc)' : 'Остановить выполнение (Esc)') : 'Отправить';
   const cancelLabel = transcribing ? 'Отменить распознавание' : 'Отменить запись';
 
   const change = (value: string) => {
@@ -301,7 +315,7 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
             if (event.repeat) return;
             if (recording) return void fieldActions.stopVoice();
             remember();
-            // пока агент работает: Enter ставит запрос в очередь, Ctrl+Enter прерывает работу и отправляет сразу
+            // пока агент работает: Enter ставит запрос в очередь, Ctrl+Enter уточняет задачу
             if (queueable && (event.ctrlKey || event.metaKey) && (settings.enter_sends !== false || event.shiftKey)) return void fieldActions.interrupt();
             void fieldActions.send();
           }
@@ -309,31 +323,34 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
       />
       {recording && <VoiceWave levels={isMirror ? levelsFromMeter : undefined} />}
       {recording && <VoiceTimer />}
+      {length && <span className="composer-length" role="status" data-over={length.over || undefined} title={length.over ? 'Сократите текст или прикрепите его файлом' : 'Длина сообщения'}>{length.label}</span>}
       {tall && !site && (
         <button id="expand-composer" type="button" className="composer-icon expand-composer" title="Развернуть поле ввода" aria-label="Развернуть поле ввода" onClick={() => void fieldActions.expand()}>
           <Maximize2 aria-hidden="true" />
         </button>
       )}
       <button id="voice" type="button" className={`composer-icon${recording ? ' recording' : ''}`} hidden={transcribing} title={recording ? 'Завершить запись и распознать' : 'Голосовой ввод'} aria-label={recording ? 'Завершить запись и распознать' : 'Голосовой ввод'} onClick={() => void fieldActions.toggleVoice()}>
-        {recording ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}
+        {recording ? <StopGlyph /> : <Mic aria-hidden="true" />}
       </button>
-      <button id="interrupt-send" type="button" className="composer-icon" title={`Прервать работу и отправить сейчас (${mod()}Enter)`} aria-label="Прервать работу и отправить сейчас" hidden={!queueable} onClick={() => { remember(); void fieldActions.interrupt(); }}>
-        <Zap aria-hidden="true" />
-      </button>
-      <button id="queue-draft" type="button" className="composer-icon" title="Добавить в очередь (Enter)" aria-label="Добавить в очередь" hidden={!queueable} onClick={() => { remember(); void fieldActions.queue(); }}>
+      <button id="queue-draft" type="button" className="composer-icon" title={enterSends ? 'Добавить в очередь (Enter)' : `Добавить в очередь (${mod()}Enter)`} aria-label="Добавить в очередь" hidden={!steering} onClick={() => { remember(); void fieldActions.queue(); }}>
         <ListPlus aria-hidden="true" />
       </button>
       <button
         id="send"
         type="button"
-        className={`composer-icon${ready ? ' ready' : ''}${showStop ? ' is-running' : ''}`}
-        data-icon={showStop ? 'stop' : 'send'}
-        title={stopping ? 'Останавливаю…' : recording ? 'Распознать и отправить' : showStop ? (site ? 'Остановить генерацию (Esc)' : 'Остановить выполнение (Esc)') : 'Отправить'}
-        aria-label={stopping ? 'Останавливаю…' : recording ? 'Распознать и отправить' : showStop ? (site ? 'Остановить генерацию' : 'Остановить выполнение') : 'Отправить'}
+        className={`composer-icon${ready ? ' ready' : ''}${stopShown ? ' is-running' : ''}`}
+        data-icon={stopShown ? 'stop' : 'send'}
+        title={sendTitle}
+        aria-label={sendTitle.replace(/ \(.+\)$/, '')}
         disabled={stopping || transcribing || (site && siteClosed && !recording)}
-        onClick={() => { if (recording) return void fieldActions.stopVoice(); if (!showStop) remember(); void fieldActions.sendOrStop(); }}
+        onClick={() => {
+          if (recording) return void fieldActions.stopVoice();
+          if (steering) { remember(); return void fieldActions.interrupt(); }
+          if (!stopShown) remember();
+          void fieldActions.sendOrStop();
+        }}
       >
-        {showStop && !recording ? <Square aria-hidden="true" /> : <ArrowUp aria-hidden="true" />}
+        {stopShown && !recording ? <StopGlyph /> : <ArrowUp aria-hidden="true" />}
       </button>
     </div>
   );

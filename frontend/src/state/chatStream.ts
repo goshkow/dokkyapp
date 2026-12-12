@@ -1,10 +1,12 @@
 /* События хода: живой текст, статус, журнал, план, лимиты. Один обработчик на локальный и облачный потоки. */
+import { testResult, testStatus } from '../lib/testProgress';
 import { registerMedia } from '../lib/cloud';
 import { announceAgentNotice } from '../lib/bridge';
 import { recoveryKind } from '../lib/recovery';
 import { conciseStatus, liveLabel, type Message } from '../lib/journal';
 import { readSse } from '../lib/sse';
 import type { Id } from '../lib/types';
+import { data as lists } from './data';
 import { refreshLists } from './actions';
 import { setPlan, setPlanTurnState, showRequests } from './chatAgent';
 import {
@@ -19,6 +21,7 @@ import { applyBillingLimits, loadLimits } from './limits';
 import { view } from './view';
 import { notify } from './overlay';
 import { onQualityEvent } from './quality';
+import { loadSkills } from './skills';
 import {
   beginProgress, bindProgress, finishProgress, progress, progressAnswer, progressCommentary, progressStatus,
 } from './cloudProgress';
@@ -200,9 +203,16 @@ function localJournal(kind: string, data: Record<string, any>): void {
     runningCall = kind === 'tool.call' ? data : null;
     patch.liveStatus = liveLabel({ event: kind, data });
   } else if (kind === 'tool.output' && runningCall && String(runningCall.id) === String(data.id)) {
-    const line = lastOutputLine(commandOutput.get().output[String(data.id)] ?? '');
-    const label = liveLabel({ event: 'tool.call', data: runningCall });
-    patch.liveStatus = line ? `${label} · ${line}` : label;
+    const output = commandOutput.get().output[String(data.id)] ?? '';
+    const call = runningCall.arguments ?? runningCall.args ?? {};
+    const tests = testStatus(String(call.command ?? call.cmd ?? ''), output);
+    if (tests) patch.liveStatus = tests;
+    else {
+      const label = liveLabel({ event: 'tool.call', data: runningCall });
+      // у встроенных проверок команда не видна, но вывод тот же: счёт вместо точек
+      const status = /^(?:qa|test|verification)\./.test(String(runningCall.name)) ? testResult(output) : lastOutputLine(output).replace(/\.{4,}/g, '').trim();
+      patch.liveStatus = status ? `${label} · ${status}` : label;
+    }
   } else if (kind === 'task.progress' && data.event === 'tool') {
     // пока сабагент работает, строка состояния показывает его действие, а не «Передаю подзадачу»
     patch.liveStatus = `Агент ${data.agent} · ${liveLabel({ event: 'tool.call', data: { name: data.name, arguments: data.arguments } })}`;
@@ -272,7 +282,7 @@ export async function consume(response: Response, chatId: Id, controller: AbortC
       scheduleKeepalive();
     }
     if (kind === 'turn.started') setPlanTurnState({ active: true, turn: { id: payload.turn_id ?? chat.get().turnId ?? undefined } });
-    if (kind === 'turn.started' && payload.chat_title) retitle(payload.chat_title);
+    if ((kind === 'turn.started' || kind === 'chat.renamed') && payload.chat_title) retitle(payload.chat_title);
     if (kind === 'agent.waiting' || kind === 'agent.retrying') setStatus(retry ? retryStatus(retry) : `Докки обрабатывает запрос · ${payload.seconds || 1} с`);
     if (kind === 'agent.step') setStatus('Агент выполняет задачу…');
     if (kind === 'search.started') setStatus('Докки ищет информацию…');
@@ -298,6 +308,7 @@ export async function consume(response: Response, chatId: Id, controller: AbortC
       setStatus(payload.text || (payload.name ? liveLabel({ event: 'tool.call', data: { name: payload.name, display_name: payload.display_name, arguments: { path: payload.path } } }) : 'Подготавливаю действие…'));
     }
     if (kind === 'tool.call' || kind === 'tool.result') scheduleSync();
+    if (kind === 'tool.result' && payload.name === 'skill.create' && payload.result?.ok === true) void loadSkills(true);
     // гейты, red/green и решения меняют карточку «Качество»
     if (kind === 'quality.gates' || kind === 'quality.updated' || kind === 'turn.completed'
       || (kind === 'tool.result' && ['qa.run', 'quality.run', 'plan.update'].includes(String(payload.name ?? '')))) onQualityEvent();
@@ -336,5 +347,8 @@ export async function consume(response: Response, chatId: Id, controller: AbortC
 /** Название чата пришло с сервера: обновляем и открытый чат, и заголовок. */
 function retitle(title: string): void {
   const current = view.get().chat;
-  if (current) view.set({ chat: { ...current, title } });
+  if (current) {
+    view.set({ chat: { ...current, title } });
+    if (isDevelopment()) lists.set({ localChats: lists.get().localChats.map(row => row.id === current.id ? { ...row, title } : row) });
+  }
 }

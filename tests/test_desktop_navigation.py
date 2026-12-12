@@ -69,6 +69,25 @@ def test_native_bridge_only_accepts_local_page_and_http_links(monkeypatch):
     assert len(opened) == 1
 
 
+def test_folder_selection_accepts_only_uuid_from_local_page():
+    calls = []
+    host = SimpleNamespace(api_base="http://127.0.0.1:8877", open_project_folder=lambda **kwargs: calls.append(kwargs))
+    local = QUrl("http://127.0.0.1:8877/ui/")
+    token = "12345678-1234-4234-8234-123456789abc"
+    web_host.WebHost.handle_app_url(host, QUrl(f"koddi://open-folder?select={token}"), local)
+    web_host.WebHost.handle_app_url(host, QUrl("koddi://open-folder?select=bad"), local)
+    web_host.WebHost.handle_app_url(host, QUrl(f"koddi://open-folder?select={token}"), QUrl("https://example.com"))
+    assert calls == [{"select": token}]
+
+
+def test_folder_selection_reports_cancel_to_request(monkeypatch):
+    calls = []
+    monkeypatch.setattr(web_host.QFileDialog, "getExistingDirectory", lambda *args: "")
+    host = SimpleNamespace(project_selected=SimpleNamespace(emit=lambda *args: calls.append(args)))
+    web_host.WebHost.open_project_folder(host, select="request")
+    assert calls == [("request", "", "")]
+
+
 def test_download_accepts_local_plan_blob_but_not_foreign_origin(monkeypatch):
     class Download:
         accepted = False
@@ -142,24 +161,24 @@ def test_site_frame_of_chat_mode_stays_on_its_page(monkeypatch):
     def decide(url, main=False, clicked=False):
         return web_host.WebHost.decide_navigation(host, view, QUrl(url), main, clicked)
 
-    assert decide("https://dokky.goshkow.com/app-surface?theme=dark")
-    assert decide("https://dokky.goshkow.com/app-surface#x", clicked=True)
+    assert decide("https://dokky.dev/app-surface?theme=dark")
+    assert decide("https://dokky.dev/app-surface#x", clicked=True)
     # ссылка внутри фрейма уводит не фрейм, а в браузер системы
-    assert not decide("https://dokky.goshkow.com/pay/abc", clicked=True)
+    assert not decide("https://dokky.dev/pay/abc", clicked=True)
     assert not decide("https://example.com/", clicked=True)
-    assert opened == ["https://dokky.goshkow.com/pay/abc", "https://example.com/"]
+    assert opened == ["https://dokky.dev/pay/abc", "https://example.com/"]
     assert not decide("file:///etc/passwd", clicked=True) and len(opened) == 2
     # команды окна из фрейма не принимаются, даже когда главная страница своя
     assert not decide("koddi://open-url?url=https%3A%2F%2Fexample.org", clicked=True) and len(opened) == 2
     # сайт не может стать главной страницей окна
-    assert not decide("https://dokky.goshkow.com/app-surface", main=True)
+    assert not decide("https://dokky.dev/app-surface", main=True)
 
 
 def test_site_frame_may_use_microphone_and_downloads_but_nothing_else():
-    assert web_host.trusted_origin(QUrl("https://dokky.goshkow.com"), "http://127.0.0.1:8877")
-    assert web_host.trusted_origin(QUrl("blob:https://dokky.goshkow.com/id"), "http://127.0.0.1:8877")
+    assert web_host.trusted_origin(QUrl("https://dokky.dev"), "http://127.0.0.1:8877")
+    assert web_host.trusted_origin(QUrl("blob:https://dokky.dev/id"), "http://127.0.0.1:8877")
     assert web_host.trusted_origin(QUrl("http://127.0.0.1:8877/ui/"), "http://127.0.0.1:8877")
-    for url in ("http://dokky.goshkow.com", "https://dokky.goshkow.com.evil.example", "https://evil.example",
+    for url in ("https://dokky.goshkow.com", "http://dokky.dev", "https://dokky.dev.evil.example", "https://evil.example",
                 "http://127.0.0.1:8878", "blob:https://evil.example/id"):
         assert not web_host.trusted_origin(QUrl(url), "http://127.0.0.1:8877")
 

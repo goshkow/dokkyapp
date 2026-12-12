@@ -11,6 +11,7 @@ import re
 import regex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
@@ -58,7 +59,7 @@ from koddi.policy.instructions import scoped_instructions
 from koddi.tools.patches import parse_patch, prepare_patch
 from koddi.review import diff_review, safety_review, secret_scan
 from koddi.skills import apply_skill, create_skill
-from koddi.storage.db import db, runtime_path
+from koddi.storage.db import db, is_locked, retry_locked, runtime_path
 from koddi.tools.schemas import validate_tool_arguments
 from koddi.tools.output_store import read_tool_output
 from koddi.tools.read_cache import FileReadCache
@@ -269,17 +270,19 @@ def _safe_path(workspace: Path, relative: str) -> Path:
 def _record_tool(
     turn_id: int | None, name: str, args: dict[str, Any], status: str, result: dict
 ) -> None:
-    with db() as conn:
-        conn.execute(
-            "INSERT INTO tool_calls(turn_id, name, arguments_json, result_json, status) VALUES (?, ?, ?, ?, ?)",
-            (
-                turn_id,
-                name,
-                json.dumps(redact(args), ensure_ascii=False),
-                json.dumps(redact(result), ensure_ascii=False),
-                status,
-            ),
-        )
+    row = (turn_id, name, json.dumps(redact(args), ensure_ascii=False), json.dumps(redact(result), ensure_ascii=False), status)
+
+    def write() -> None:
+        with db() as conn:
+            conn.execute("INSERT INTO tool_calls(turn_id, name, arguments_json, result_json, status) VALUES (?, ?, ?, ?, ?)", row)
+
+    try:
+        retry_locked(write)
+    except sqlite3.OperationalError as exc:
+        if not is_locked(exc):
+            raise
+        # действие уже выполнено: из-за занятой базы нельзя выдать его за несделанное
+        log_event("WARNING", "tool.record", "Журнал действий недоступен", {"name": name})
 
 
 # семантические инструменты кода: имя инструмента -> функция koddi.codeintel.tools
@@ -584,14 +587,25 @@ class ToolRunner:
         return path.relative_to(workspace).as_posix() if path.is_relative_to(workspace) else str(path)
 
     def _dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        if name == 'attachment.read':
+        if name in {'attachment.read', 'attachment.view'}:
+            from koddi.attachments.recognize import view_attachments
             from koddi.attachments.service import read_attachment
 
             with db() as conn:
                 turn = conn.execute('SELECT chat_id FROM turns WHERE id=?', (self.turn_id,)).fetchone()
             if not turn:
                 raise ToolError('attachment access requires an active chat')
+            if name == 'attachment.view':
+                return view_attachments(args['attachment_ids'], turn['chat_id'])
             return read_attachment(args['attachment_id'], turn['chat_id'])
+        if name == "chat.search":
+            from koddi.agents.chat_search import search_chats
+
+            return search_chats(self.turn_id, args["query"], args.get("scope", "this"), args.get("limit", 8))
+        if name == "chat.read":
+            from koddi.agents.chat_search import read_chat
+
+            return read_chat(self.turn_id, args.get("chat_id"), args.get("message_id"), args.get("limit", 6))
         if name == "tool.output_read":
             return read_tool_output(
                 args["output_id"],
@@ -675,6 +689,14 @@ class ToolRunner:
             project_id = self.project_id or (project_for_workspace(self.workspace) if self.workspace else None)
             return load(str(args["name"]), project_id=project_id, owner=local_owner(), root=self.workspace,
                         file=str(args["file"]) if args.get("file") else None)
+        if name == "skill.search":
+            from koddi.policy.account import local_owner
+            from koddi.projectmap.service import project_for_workspace
+            from koddi.skills.selector import search
+
+            project_id = self.project_id or (project_for_workspace(self.workspace) if self.workspace else None)
+            return search(args["query"], project_id=project_id, owner=local_owner(), root=self.workspace,
+                          limit=args.get("limit", 20))
         if name == "project.knowledge":
             from koddi.knowledge import knowledge_tool
             from koddi.policy.account import local_owner
@@ -830,6 +852,10 @@ class ToolRunner:
             return read_completed_context(self.turn_id, args.get("source_turn_id"), action_id=args.get("action_id"), message_id=args.get("message_id"), before_action_id=args.get("before_action_id"), offset=args.get("offset", 0), max_chars=args.get("max_chars", 6000))
         if name == "workspace.inspect":
             return self.workspace_inspect(args)
+        if name == "system.info":
+            from koddi.tools.computer_info import computer_info
+
+            return computer_info()
         if name == "project.map":
             return self.project_map(args)
         if name == "project.map_update":
@@ -852,10 +878,21 @@ class ToolRunner:
         if name == "automation.run":
             return run_automation(int(args["automation_id"]))
         if name == "skill.create":
+            workflow = args.get("workflow")
+            if not isinstance(workflow, dict) or set(workflow) != {"instructions"}:
+                return {"ok": False, "error": "workflow must contain only instructions"}
+            instructions = workflow.get("instructions")
+            if not isinstance(instructions, str) or not instructions.strip():
+                return {"ok": False, "error": "workflow.instructions must be a non-empty instruction"}
+            description = args.get("description", "")
+            if not isinstance(description, str) or not description.strip() or len(description) > 200:
+                return {"ok": False, "error": "description must contain 1 to 200 characters"}
+            if redact(instructions) != instructions or redact(description) != description or redact(args["name"]) != args["name"]:
+                return {"ok": False, "error": "The skill appears to contain a secret. Remove it before saving."}
             return {
                 "ok": True,
                 "skill": create_skill(
-                    args["name"], args.get("description", ""), args.get("workflow", {})
+                    args["name"], description.strip(), {"instructions": instructions}, create_only=True
                 ),
             }
         if name == "skill.apply":
@@ -1128,59 +1165,48 @@ class ToolRunner:
             changes={path:(before.encode('utf-8') if before is not None else None,after.encode('utf-8') if after is not None else None) for path,(before,after,_mode) in canonical.items()},
         )
         try:
-            with db() as conn:
-                diffs = [
-                    unified_diff(self._shown(path), before, after)
-                    for path, (before, after, mode) in canonical.items()
-                ]
-                cursor = conn.execute(
-                    "INSERT INTO change_sets(project_id, turn_id, description, diff, owner_id) VALUES (?, ?, ?, ?, ?)",
-                    (project_id, self.turn_id, description, "".join(diffs), local_owner()),
-                )
-                change_set_id = int(cursor.lastrowid)
-                for path, (before, after, mode) in canonical.items():
-                    if self.cancel_event.is_set():
-                        raise ToolError("operation cancelled before write")
-                    self._path(str(path))
-                    if self._read_editable(path) != before:
-                        raise ToolError("file changed since edit preparation")
-                    if after is None:
-                        path.unlink()
-                    else:
-                        self._atomic_write(path, after.encode("utf-8"), mode)
-                    applied.append(path)
-                    relative = self._shown(path)
+            # файлы пишем до транзакции: медленный диск не должен держать базу запертой для остальных записей
+            rows = []
 
-                    # откат читает файл с универсальными переводами строк
-                    def normalize(text):
-                        return (
-                            text.replace("\r\n", "\n").replace("\r", "\n")
-                            if text is not None
-                            else None
+            # откат читает файл с универсальными переводами строк
+            def normalize(text):
+                return text.replace("\r\n", "\n").replace("\r", "\n") if text is not None else None
+
+            for path, (before, after, mode) in canonical.items():
+                if self.cancel_event.is_set():
+                    raise ToolError("operation cancelled before write")
+                self._path(str(path))
+                if self._read_editable(path) != before:
+                    raise ToolError("file changed since edit preparation")
+                if after is None:
+                    path.unlink()
+                else:
+                    self._atomic_write(path, after.encode("utf-8"), mode)
+                applied.append(path)
+                relative = self._shown(path)
+                rows.append((
+                    (relative, sha256_text(normalize(before)), sha256_text(normalize(after)), before, after),
+                    (str(path), before.encode("utf-8") if before is not None else None, int(before is not None)),
+                ))
+                added, removed = _line_changes(before, after)
+                items.append({"path": relative, "lines_added": added, "lines_removed": removed})
+            diff = "".join(unified_diff(self._shown(path), before, after) for path, (before, after, _mode) in canonical.items())
+
+            def record() -> int:
+                with db() as conn:
+                    identifier = int(conn.execute(
+                        "INSERT INTO change_sets(project_id, turn_id, description, diff, owner_id) VALUES (?, ?, ?, ?, ?)",
+                        (project_id, self.turn_id, description, diff, local_owner()),
+                    ).lastrowid)
+                    for change, snapshot in rows:
+                        conn.execute(
+                            "INSERT INTO file_changes(change_set_id, path, before_hash, after_hash, before_text, after_text) VALUES (?, ?, ?, ?, ?, ?)",
+                            (identifier, *change),
                         )
+                        conn.execute("INSERT INTO snapshots(change_set_id, path, content, existed) VALUES (?, ?, ?, ?)", (identifier, *snapshot))
+                return identifier
 
-                    conn.execute(
-                        "INSERT INTO file_changes(change_set_id, path, before_hash, after_hash, before_text, after_text) VALUES (?, ?, ?, ?, ?, ?)",
-                        (
-                            change_set_id,
-                            relative,
-                            sha256_text(normalize(before)),
-                            sha256_text(normalize(after)),
-                            before,
-                            after,
-                        ),
-                    )
-                    conn.execute(
-                        "INSERT INTO snapshots(change_set_id, path, content, existed) VALUES (?, ?, ?, ?)",
-                        (
-                            change_set_id,
-                            str(path),
-                            before.encode("utf-8") if before is not None else None,
-                            int(before is not None),
-                        ),
-                    )
-                    added, removed = _line_changes(before, after)
-                    items.append({"path": relative, "lines_added": added, "lines_removed": removed})
+            change_set_id = retry_locked(record)
         except Exception:
             for path in reversed(applied):
                 before, after, mode = canonical[path]
@@ -1922,7 +1948,7 @@ class ToolRunner:
                 raise ToolError("localhost закрыт: сначала запусти сервер через devserver.start в этом проекте")
             return browser_open(
                 target, self.project_id, allow_private=private_network_allowed(self.project_id),
-                local_preview=loopback, workspace=workspace, replace=True,
+                local_preview=loopback, workspace=workspace, replace=True, device=str(args.get("device") or "desktop"),
             )
         payload = {key: value for key, value in args.items() if key != "session_id"}
         result = browser_event(int(args.get("session_id") or 0) or None, action, payload)

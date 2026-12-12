@@ -22,8 +22,8 @@ _active_lock = threading.Lock()
 
 
 @contextmanager
-def session_operation(chat_id: int | str):
-    identity = owner()
+def session_operation(chat_id: int | str, *, identity: str | None = None):
+    identity = identity if identity is not None else owner()
     key = (identity, chat_id)
     with _active_lock:
         if key in _active:
@@ -89,7 +89,8 @@ def load(chat_id: int) -> dict | None:
         return {"session": session, "messages": [], "tools": tools, "history": None, "_recover": True}
 
 
-def save(chat_id: int, value: dict, *, finished_key: str | None = None, expected_owner: str | None = None) -> None:
+def save(chat_id: int, value: dict, *, finished_key: str | None = None, expected_owner: str | None = None,
+         staged_outputs: dict | None = None, release_outputs: list[str] | None = None) -> None:
     identity = expected_owner or owner()
     with db() as conn:
         if expected_owner is not None:
@@ -113,6 +114,13 @@ def save(chat_id: int, value: dict, *, finished_key: str | None = None, expected
                 json.dumps(value["history"]),
             ),
         )
+        for output_id, archive in (staged_outputs or {}).items():
+            conn.execute(
+                "INSERT INTO compaction_archives(output_id,chat_id,turn_id,message_id,content,size_bytes) VALUES (?,?,?,?,?,?)",
+                (output_id, chat_id, *archive),
+            )
+        for output_id in release_outputs or ():
+            conn.execute("DELETE FROM compaction_archives WHERE output_id=? AND chat_id=?", (output_id, chat_id))
         if finished_key:
             conn.execute(
                 "DELETE FROM coding_pending WHERE chat_id=? AND request_key=? AND user_id=?",
@@ -182,7 +190,7 @@ def compatible_tools(pinned: list[dict], available: list[dict], *, stale: set[st
         candidate=current.get(function.get('name', '').replace('.', '__'))
         if candidate is None or not _accepts_pinned_schema(function.get('parameters'), candidate['function']['parameters']):
             if stale is None:
-                raise DokkyError('Инструменты этого диалога больше не совместимы. История сохранена; создайте новый чат.',409,'tools_changed')
+                raise DokkyError('Сохранённая схема инструмента несовместима с текущей версией. История сохранена.',409,'tools_changed')
             name = function.get('name', '').replace('__', '.')
             stale.add(name)
             result.append({'type':'function','function':dict(function,name=name)})
@@ -263,6 +271,7 @@ def isolate_recovered_journal(chat_id: int, value: dict) -> None:
     with db() as conn:
         cutoff = conn.execute("SELECT COALESCE(MAX(id),0) FROM agent_history WHERE chat_id=?", (chat_id,)).fetchone()[0]
     value["session"]["journal_rebase_after"] = cutoff
+    value["session"]["journal_conflict"] = True
     save(chat_id, value)
 
 
@@ -339,7 +348,7 @@ def validate_session(session: dict) -> None:
 
 def replace_remote_session(value: dict, updated: dict) -> None:
     validate_session(updated)
-    local_fields = {key: value["session"][key] for key in ("client_cache", "journal_rebase_after", "context_transition", "context_policy", "previous_session_id", "pending_reasoning_mode") if key in value["session"]}
+    local_fields = {key: value["session"][key] for key in ("client_cache", "journal_rebase_after", "journal_conflict", "context_transition", "context_policy", "previous_session_id", "pending_reasoning_mode") if key in value["session"]}
     value["session"] = {**updated, **local_fields}
 
 
@@ -475,17 +484,15 @@ async def apply_pending_mode(chat_id: int, *, client=None, config=None, runtime_
                     raise DokkyError("Сначала восстановите незавершённый запрос", 409, "coding_busy")
                 yield {"event": "agent.status", "text": "Меняю режим…"}
                 if value["messages"]:
-                    from koddi.dokky.context import prune_outputs, transition
+                    from koddi.dokky.context import transition
 
                     plan = (await client.request(
                         "GET", f"/coding/sessions/{session['id']}/switch-plan", params={"mode": mode}
                     )).json()
-                    action = plan.get("recommended")
+                    action = switch_action(chat_id, value, plan)
                     if plan.get("to", mode) != mode or action not in {"switch", "prune_then_switch", "compress_then_switch"}:
                         raise DokkyError("Докки вернул некорректный план смены режима")
-                    if action != "switch" and (
-                        action != "prune_then_switch" or prune_outputs(value["messages"]) != value["messages"]
-                    ):
+                    if action != "switch":
                         async for event in transition(
                             chat_id,
                             target_mode=mode,
@@ -540,18 +547,15 @@ async def _switch_mode(chat_id: int, mode: str, acknowledge: bool, client=None) 
             plan = (await client.request(
                 "GET", f"/coding/sessions/{session['id']}/switch-plan", params={"mode": mode}
             )).json()
-            action = plan.get("recommended")
+            action = switch_action(chat_id, value, plan)
             if plan.get("to", mode) != mode or action not in {"switch", "prune_then_switch", "compress_then_switch"}:
                 raise DokkyError("Докки вернул некорректный план смены режима")
             if action != "switch":
-                from koddi.dokky.context import prune_outputs
-
-                if action != "prune_then_switch" or prune_outputs(value["messages"]) != value["messages"]:
-                    async for _ in transition(chat_id, target_mode=mode, action=action, client=client, locked=True):
-                        pass
-                    updated = load(chat_id)["session"]
-                    updated["switch_plan"] = plan
-                    return updated
+                async for _ in transition(chat_id, target_mode=mode, action=action, client=client, locked=True):
+                    pass
+                updated = load(chat_id)["session"]
+                updated["switch_plan"] = plan
+                return updated
         try:
             updated = (
                 await client.request(
@@ -770,3 +774,12 @@ def answer_local_data(user_id: str, take: bool) -> None:
     with db() as conn:
         foreign = _foreign_owners(conn, user_id)
     set_setting(_declined_key(user_id), sorted(declined | foreign))
+
+def switch_action(chat_id: int, value: dict, plan: dict) -> str | None:
+    action = plan.get("recommended")
+    if action == "prune_then_switch":
+        from koddi.dokky.context import output_archiver, prune_outputs
+
+        if output_archiver(chat_id, value["tools"], {}) is None or prune_outputs(value["messages"]) == value["messages"]:
+            return "switch"
+    return action

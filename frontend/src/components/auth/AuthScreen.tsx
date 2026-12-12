@@ -1,7 +1,7 @@
 import { cancelLogin, login, useData } from '../../state/data';
 import { guarded } from '../../state/overlay';
 
-const REGISTER_URL = 'https://dokky.goshkow.com/?auth=register';
+const REGISTER_URL = 'https://dokky.dev/?auth=register';
 
 /** Экран входа: пока сессия не готова, интерфейс закрыт. Под кнопкой входа либо «Регистрация», либо «Отмена» ожидания. */
 export function AuthScreen({ pending, onRetry }: { pending: boolean; onRetry: () => void }) {

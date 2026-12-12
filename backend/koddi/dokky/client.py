@@ -19,7 +19,7 @@ if os.name == "nt":
 from koddi.config import data_dir
 from koddi.storage.db import get_setting, set_setting
 
-ORIGIN = "https://dokky.goshkow.com"
+ORIGIN = "https://dokky.dev"
 API = ORIGIN + "/api/v1"
 CLIENT_ID = "dokky-app"
 # сессии, выданные прежним клиентом, обновляются под ним же: на сервере refresh привязан к client_id
@@ -377,11 +377,11 @@ class DokkyClient:
                     ORIGIN + "/oauth/token", data={"client_id": client_id, **form}
                 )
         except httpx.TransportError as exc:
-            raise DokkyError("Не удалось связаться с Докки. Проверьте подключение к интернету", 503, "upstream_unavailable") from exc
+            raise DokkyError("Не удалось связаться с Докки. Проверьте подключение к интернету", 503, "upstream_unavailable", details={"retryable": True}) from exc
         if response.status_code in {400, 401}:
             # страница ошибки прокси - временный сбой: сессию стирает только настоящий отказ сервера авторизации
             if not self._grant_rejected(response):
-                raise DokkyError("Не удалось связаться с Докки. Проверьте подключение к интернету", 503, "upstream_unavailable")
+                raise DokkyError("Не удалось связаться с Докки. Проверьте подключение к интернету", 503, "upstream_unavailable", details={"retryable": True})
             if persist:
                 self.store.clear()
             raise DokkyError("Не удалось подтвердить вход. Войдите снова", 401, "invalid_grant")
@@ -519,10 +519,19 @@ class DokkyClient:
                     client_id=value.get("client_id") or LEGACY_CLIENT_ID,
                 )
             headers["Authorization"] = "Bearer " + value["access_token"]
-            async with self.http() as client:
-                response = await client.request(
-                    method, API + path, headers=headers, json=json, params=params, files=files, data=data
-                )
+            try:
+                async with self.http() as client:
+                    response = await client.request(
+                        method, API + path, headers=headers, json=json, params=params, files=files, data=data
+                    )
+            except httpx.TransportError as exc:
+                raise DokkyError(
+                    "Не удалось связаться с Докки. Проверьте подключение к интернету",
+                    details={"retryable": True},
+                ) from exc
+            if response.status_code == 401 and error_body(response).get("code") == "invalid_token":
+                # сервер не принял только что выданный токен: вход жив, это его временный сбой
+                raise DokkyError("Докки временно не отвечает. Повторите попытку", 503, details={"retryable": True})
         if account_identity() != identity:
             raise DokkyError("Аккаунт изменился. Повторите действие", 409, "session_changed")
         self.check(response)

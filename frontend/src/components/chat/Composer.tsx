@@ -74,15 +74,25 @@ export function Composer() {
       if (event.dataTransfer?.files.length) guarded(() => upload(event.dataTransfer!.files, !development))();
     };
     const leave = (event: DragEvent) => { if (!event.relatedTarget) composer.set({ dragging: false }); };
+    // Ctrl+V с файлом работает, даже если курсор не в поле
+    const paste = (event: ClipboardEvent) => {
+      const files = [...(event.clipboardData?.files ?? [])];
+      const editable = event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"], dialog');
+      if (!files.length || editable || event.defaultPrevented || search) return;
+      event.preventDefault();
+      guarded(() => upload(files, !development))();
+    };
+    document.addEventListener('paste', paste);
     document.addEventListener('dragover', over);
     document.addEventListener('drop', drop);
     document.addEventListener('dragleave', leave);
     return () => {
+      document.removeEventListener('paste', paste);
       document.removeEventListener('dragover', over);
       document.removeEventListener('drop', drop);
       document.removeEventListener('dragleave', leave);
     };
-  }, [development]);
+  }, [development, search]);
 
   const models = !development && account ? cloudModels(scope) : [];
   const reasoningDisabled = running || busy || load !== 'ready' || (chatOpen && !hasSession);

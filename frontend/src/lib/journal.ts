@@ -1,5 +1,6 @@
 /* Журнал работы агента: чистые функции. Публичные сообщения и действия хода собираются в этапы «Работал…». */
 
+import { testResult, testSubject } from './testProgress';
 import { toolTitles } from './toolTitles';
 import { serverTime } from './format';
 
@@ -315,7 +316,7 @@ const plural = (n: number, one: string, few: string, many: string) => {
 
 const groups: Record<string, string> = {
   'file.read': 'read', 'tool.output_read': 'read',
-  'directory.list': 'explore', 'directory.tree': 'explore', 'search.text': 'explore', 'project.instructions': 'explore', 'project.map': 'explore',
+  'directory.list': 'explore', 'directory.tree': 'explore', 'search.text': 'explore', 'project.instructions': 'explore', 'project.map': 'explore', 'chat.search': 'chats', 'chat.read': 'chats',
   'file.create': 'edit', 'file.write_patch': 'edit', 'file.edit': 'edit', 'file.apply_patch': 'edit',
   'shell.run': 'command', 'test.run': 'command', 'verification.run': 'command', 'qa.run': 'command', 'quality.run': 'command',
   'web.search': 'web', 'web.fetch': 'web', 'plan.update': 'meta', 'project.map_update': 'map',
@@ -326,7 +327,7 @@ const groups: Record<string, string> = {
 export function journalSummary(entries: JournalEntry[]) {
   const actions = new Map<string, NonNullable<JournalEntry['event']>>();
   for (const entry of entries) if (entry.type === 'action' && entry.event) actions.set(entry.key, entry.event);
-  const count = { read: new Set<unknown>(), explore: 0, created: new Set<unknown>(), edited: new Set<unknown>(), command: 0, failed: 0, web: 0, map: 0, plan: 0, other: 0 };
+  const count = { read: new Set<unknown>(), explore: 0, chats: 0, created: new Set<unknown>(), edited: new Set<unknown>(), command: 0, failed: 0, web: 0, map: 0, plan: 0, other: 0 };
   let added = 0;
   let removed = 0;
   for (const event of actions.values()) {
@@ -338,6 +339,7 @@ export function journalSummary(entries: JournalEntry[]) {
     const group = groups[data.name ?? ''] ?? 'other';
     if (group === 'read') count.read.add(path);
     else if (group === 'explore') count.explore++;
+    else if (group === 'chats') count.chats++;
     else if (group === 'edit') {
       (data.name === 'file.create' ? count.created : count.edited).add(path);
       added += Number(result.added_lines ?? result.lines_added) || 0;
@@ -347,12 +349,13 @@ export function journalSummary(entries: JournalEntry[]) {
     else if (group === 'meta') count.plan++;
     else if (group === 'map') count.map++;
     else count.other++;
-    if (result.ok === false) count.failed++;
+    if (result.ok === false && !result.scope_check) count.failed++;
   }
   const parts: string[] = [];
   const files = (n: number) => `${n} ${plural(n, 'файл', 'файла', 'файлов')}`;
   if (count.read.size) parts.push(`прочитал ${files(count.read.size)}`);
   if (count.explore) parts.push('изучил проект');
+  if (count.chats) parts.push('поискал в переписке');
   if (count.created.size) parts.push(`создал ${files(count.created.size)}`);
   if (count.edited.size) parts.push(`изменил ${files(count.edited.size)}`);
   if (count.command) parts.push(`выполнил ${count.command} ${plural(count.command, 'команду', 'команды', 'команд')}`);
@@ -481,10 +484,19 @@ export function actionText(event: ActionEvent): string {
     'task.complete': ['Подвожу итог', 'Задача завершена'],
     'task.ask_user': ['Ожидаю уточнения', reply ? `Ответ пользователя: ${reply}` : 'Уточнение получено'],
   };
+  const tested = data.name === 'shell.run' || data.name === 'test.run' ? testSubject(String(args.command ?? args.cmd ?? '')) : null;
+  if (tested !== null) {
+    const score = testResult(`${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+    if (pending) return tested ? `Тестирую: ${tested}` : 'Прогоняю тесты';
+    // упавшие тесты - результат проверки, а не сбой действия
+    if (score) return tested ? `Тесты ${tested}: ${score}` : `Тесты: ${score}`;
+  }
   const known = titles[data.name ?? ''] ?? toolTitles(data.name ?? '', args);
   // без git агент просто обходится без этого шага: это не сбой работы
   if (!pending && result.git_missing) return 'Git не установлен - шаг пропущен';
   if (!pending && result.not_a_repository) return 'Папка проекта без git - шаг пропущен';
+  // команда не запускалась: Докки сверяет охват действия с просьбой
+  if (!pending && result.scope_check) return 'Сверяю с задачей: действие затронет не только проект';
   if (!pending && result.ok === false) return `Не выполнено: ${known?.[1] ?? displayName}`;
   return (known ?? [`Выполняю: ${displayName}`, `Выполнено: ${displayName}`])[pending ? 0 : 1];
 }
@@ -542,7 +554,7 @@ export const journalLiveLabel = liveLabel;
 
 /** Подпись состояния без длинных деталей: «Ищу в проекте: запрос…» -> «Ищу в файлах проекта», путь - два последних звена. */
 export function conciseStatus(text: string): string {
-  const line = String(text ?? '').split(/[\r\n]/)[0]?.trim() ?? '';
+  const line = String(text ?? '').replace(/\.{4,}/g, '').split(/[\r\n]/)[0]?.trim() ?? '';
   const match = /^([^:]{2,40}):\s*(.+)$/.exec(line);
   if (!match) return clip(line, 60);
   const [, verb, detail] = match as unknown as [string, string, string];

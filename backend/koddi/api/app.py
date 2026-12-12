@@ -7,7 +7,9 @@ import json
 import hashlib
 import threading
 import re
+import logging
 import os
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -190,6 +192,20 @@ RESUME_PROMPT = (
     "The previous step was interrupted by a temporary error or a usage limit. Continue the task from where you "
     "stopped: check what is already done and do not repeat finished steps."
 )
+
+
+# столько знаков человек может отправить одним сообщением; то же число в поле ввода (frontend/src/lib/messageLimit.ts).
+# в модели ниже предел больше: в нём живут прежние записи очереди и служебные сообщения
+MESSAGE_CHARS = 40_000
+
+
+def check_message_length(text: str) -> None:
+    if len(text) > MESSAGE_CHARS:
+        raise HTTPException(413, {
+            "code": "message_too_long",
+            "message": f"Сообщение длиннее {MESSAGE_CHARS:,} символов (сейчас {len(text):,}). ".replace(",", " ")
+            + "Сократите текст или прикрепите его файлом.",
+        })
 
 
 class MessageIn(BaseModel):
@@ -387,6 +403,9 @@ def create_app() -> FastAPI:
             cancel_all()
             await request_queue.shutdown()
             await agent_runs.shutdown()
+            from koddi.agents.background_subagents import shutdown as shutdown_subagents
+
+            await shutdown_subagents()
             # после остановки ходов: конец хода успевает уйти на телефон
             await remote_control.shutdown()
             from koddi.browser.service import browser_close_all
@@ -403,6 +422,14 @@ def create_app() -> FastAPI:
     from koddi.plugins.api import router as plugins_router
 
     app.include_router(plugins_router)
+    from koddi.agents.background_api import router as background_agents_router
+
+    app.include_router(background_agents_router)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def storage_failure(request: Request, exc: sqlite3.OperationalError) -> JSONResponse:
+        logging.getLogger("koddi").error("%s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse({"detail": "Докки ещё записывает данные. Повторите через пару секунд"}, status_code=503)
 
     @app.middleware("http")
     async def local_chat_access(request: Request, call_next):
@@ -493,6 +520,7 @@ def create_app() -> FastAPI:
             "left_panel_collapsed": get_setting("left_panel_collapsed", False),
             "right_panel_collapsed": get_setting("right_panel_collapsed", False),
             "inspector_order": get_setting("inspector_order", []),
+            "inspector_cards": get_setting("inspector_cards", {}),
             "ui_motion": get_setting("ui_motion", "system"),
             "chat_width": get_setting("chat_width", "standard"),
             "text_size": get_setting("text_size", 14),
@@ -578,6 +606,13 @@ def create_app() -> FastAPI:
                 or len(set(order)) != len(order)
             ):
                 raise HTTPException(422, "Неизвестный порядок блоков панели")
+        if "inspector_cards" in payload:
+            shown = payload["inspector_cards"]
+            # показ блоков: on - всегда, auto - когда блоком пользуются, off - скрыт
+            if not isinstance(shown, dict) or any(
+                name not in INSPECTOR_CARDS or state not in ("on", "auto", "off") for name, state in shown.items()
+            ):
+                raise HTTPException(422, "Неизвестный показ блоков панели")
         if "coding_keepalive" in payload:
             if type(payload["coding_keepalive"]) is not bool:
                 raise HTTPException(422, "Ожидалось логическое значение")
@@ -639,6 +674,7 @@ def create_app() -> FastAPI:
             "agent_notifications",
             "close_to_tray",
             "inspector_order",
+            "inspector_cards",
         ):
             if key in payload:
                 set_setting(key, payload[key].strip() if key in {"code_font", "dev_instructions"} else payload[key])
@@ -1174,6 +1210,17 @@ def create_app() -> FastAPI:
         result["hash"] = hashlib.sha256(content.encode()).hexdigest()
         return result
 
+    @app.post("/api/chats/{chat_id}/open-target")
+    def chat_open_target(chat_id: int, payload: dict) -> dict:
+        from koddi.projects.open_target import open_target
+
+        chat = require_chat(chat_id)
+        project = get_project(chat["project_id"]) if chat["project_id"] else None
+        if payload.get("project_id") != chat["project_id"] or (chat["project_id"] and not project):
+            raise HTTPException(404, "Проект недоступен")
+        return open_target(
+            Path(project["path"]) if project else None, payload.get("path"), payload.get("action"), payload.get("confirmed") is True)
+
     @app.post("/api/projects/{project_id}/open-in-editor")
     def project_open_in_editor(project_id: int, payload: dict) -> dict:
         """Файл проекта открывается в редакторе человека (VS Code, Cursor или текстовый редактор системы)."""
@@ -1587,7 +1634,10 @@ def create_app() -> FastAPI:
             raise HTTPException(422, "Неизвестный режим")
         try:
             value = await ensure(chat_id)
-            return (await dokky.request("GET", f"/coding/sessions/{value['session']['id']}/switch-plan", params={"mode": mode})).json()
+            from koddi.dokky.coding import switch_action
+
+            plan = (await dokky.request("GET", f"/coding/sessions/{value['session']['id']}/switch-plan", params={"mode": mode})).json()
+            return {**plan, "recommended": switch_action(chat_id, value, plan)}
         except DokkyError as exc:
             raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
 
@@ -1632,7 +1682,12 @@ def create_app() -> FastAPI:
     def chat_update(chat_id: int, payload: ChatUpdateIn) -> dict:
         if agent_runs.active(chat_id) and "project_id" in payload.model_fields_set:
             raise HTTPException(409, "Нельзя менять папку во время работы агента")
+        from koddi.agents.background_subagents import guard_chat_change
+
         with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if "project_id" in payload.model_fields_set:
+                guard_chat_change(conn, chat_id)
             existing = conn.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
             if not existing:
                 raise HTTPException(status_code=404, detail="chat not found")
@@ -1671,13 +1726,26 @@ def create_app() -> FastAPI:
             raise HTTPException(
                 status_code=409, detail="cannot delete a chat while its agent is running"
             )
-        with db() as conn:
+        from contextlib import ExitStack
+        from koddi.agents.background_subagents import guard_chat_change
+        from koddi.dokky.client import DokkyError
+        from koddi.dokky.coding import session_operation
+
+        require_chat(chat_id)
+        identity = local_owner()
+        with ExitStack() as locks, db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             exists = conn.execute("SELECT 1 FROM chats WHERE id=?", (chat_id,)).fetchone()
             if not exists:
                 raise HTTPException(status_code=404, detail="chat not found")
             # чаты сабагентов удаляются вместе с родителем: их ходы, файлы и текст принадлежат этому чату
             chat_ids = [*(row[0] for row in conn.execute("SELECT id FROM chats WHERE parent_chat_id=?", (chat_id,))), chat_id]
+            guard_chat_change(conn, chat_id)
+            try:
+                for item in chat_ids:
+                    locks.enter_context(session_operation(item, identity=identity))
+            except DokkyError as exc:
+                raise HTTPException(409, str(exc)) from exc
             # дочерний чат делегирования не в реестре запусков, но его ход идёт
             if any(running_here(conn, item) for item in chat_ids):
                 raise HTTPException(status_code=409, detail="cannot delete a chat while its agent is running")
@@ -1715,6 +1783,13 @@ def create_app() -> FastAPI:
             rows = conn.execute(
                 "SELECT * FROM messages WHERE chat_id=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?", (chat_id,before,before,limit)
             ).fetchall()[::-1]
+            # страница не режет ход пополам: его действия приходят вместе с вопросом, а не дважды
+            first_turn = json.loads(rows[0]["metadata_json"] or "{}").get("turn_id") if rows else None
+            if first_turn is not None:
+                rows = conn.execute(
+                    "SELECT * FROM messages WHERE chat_id=? AND id<? AND json_extract(COALESCE(NULLIF(metadata_json,''),'{}'),'$.turn_id')=? ORDER BY id",
+                    (chat_id, rows[0]["id"], first_turn),
+                ).fetchall() + rows
             needed = {json.loads(row['metadata_json'] or '{}').get('turn_id') for row in rows}
             needed.discard(None)
             placeholders=','.join('?' for _ in needed) or 'NULL'
@@ -1729,11 +1804,18 @@ def create_app() -> FastAPI:
                 turn['timeline'] = [dict(event) | {'payload':json.loads(event['payload_json'])} for event in conn.execute(
                     'SELECT id,sequence,kind,payload_json,created_at FROM turn_events WHERE turn_id=? ORDER BY sequence LIMIT 2000', (turn['id'],)
                 )]
+            files = {
+                row["id"]: dict(row)
+                for row in conn.execute("SELECT id,original_name,media_type,size_bytes FROM attachments WHERE chat_id=?", (chat_id,))
+            }
         result = []
         projected_turns=set()
         for row in rows:
             item = dict(row)
             item["metadata"] = json.loads(item.pop("metadata_json") or "{}")
+            if sent := [files[key] for key in item["metadata"].get("attachment_ids") or [] if key in files]:
+                # после перезагрузки окна вложения остаются плитками над сообщением, а не одним текстом
+                item["attachments"] = sent
             turn = turns.get(item["metadata"].get("turn_id"))
             if turn:
                 item['metadata']['turn']={key:value for key,value in turn.items() if key!='timeline'}
@@ -1762,6 +1844,19 @@ def create_app() -> FastAPI:
                     if len(found) < 500:
                         found.append(row["id"])
         return {"messages": found, "total": total}
+
+    @app.get("/api/chats/{chat_id}/messages/timeline")
+    def messages_timeline(chat_id: int, before: int | None = None, limit: int = Query(default=50, ge=1, le=100)) -> dict:
+        """Короткие подписи вопросов для навигации по длинному чату."""
+        require_chat(chat_id)
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT id,substr(content,1,240) AS content,created_at FROM messages "
+                "WHERE chat_id=? AND role='user' AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?",
+                (chat_id, before, before, limit + 1),
+            ).fetchall()
+        page = rows[:limit]
+        return {"items": [dict(row) for row in page], "before": page[-1]["id"] if len(rows) > limit else None}
 
     @app.get("/api/chats/{chat_id}/export")
     def chat_export(chat_id: int) -> StreamingResponse:
@@ -1908,6 +2003,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/chats/{chat_id}/messages")
     async def messages_post(chat_id: int, payload: MessageIn) -> StreamingResponse:
+        check_message_length(payload.content)
         return await start_chat_turn(chat_id, payload)
 
     async def launch_queued(chat_id: int, payload: dict, key: str) -> str:
@@ -2012,11 +2108,13 @@ def create_app() -> FastAPI:
     @app.post("/api/chats/{chat_id}/queue")
     async def queue_add(chat_id: int, payload: QueueIn) -> dict:
         await guard_developer()
+        check_message_length(payload.content)
         bind_attachments(chat_id, payload.attachment_ids)
         return request_queue.add(chat_id, payload.model_dump(exclude={"request_id"}), payload.request_id)
 
     @app.patch("/api/chats/{chat_id}/queue/{key}")
     def queue_edit(chat_id: int, key: str, payload: QueueEditIn) -> dict:
+        check_message_length(payload.content)
         return request_queue.edit(chat_id, key, payload.version, payload.content)
 
     @app.delete("/api/chats/{chat_id}/queue/{key}")
@@ -2797,6 +2895,7 @@ def create_app() -> FastAPI:
             "x-browser-url": quote(result["url"], safe=""),
             "x-browser-title": quote(result["title"], safe=""),
             "x-browser-size": f"{result['width']}x{result['height']}",
+            "x-browser-device": result["device"],
         })
 
     @app.post("/api/browser/{session_id}/input")

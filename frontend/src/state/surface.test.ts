@@ -7,7 +7,7 @@ import { bindFrame, checkSurface, chatModeChats, command, otherComputerChats, pa
 import { ui } from './ui';
 import { view } from './view';
 
-const ORIGIN = 'https://dokky.goshkow.com';
+const ORIGIN = 'https://dokky.dev';
 const svg = `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"/>')}`;
 
 const chat = (id: number, extra: Record<string, unknown> = {}) => ({

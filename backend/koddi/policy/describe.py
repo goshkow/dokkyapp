@@ -122,6 +122,11 @@ def describe_action(name: str, args: dict[str, Any] | None, *, external: list[st
     elif name == "skill.load":
         target = str(args.get("name", ""))
         detail = "Агент предлагает навык из установленного вами плагина. Навык добавляет способ работы, но не права."
+    elif name == "skill.create":
+        target = str(args.get("name", ""))
+        workflow = args.get("workflow")
+        instructions = workflow.get("instructions", "") if isinstance(workflow, dict) else ""
+        detail = f"{args.get('description', '')}\n\n{instructions}"
     elif name == "qa.run":
         kind = "command"
         detail = "lint, типы и тесты проекта" + (" (весь проект)" if args.get("scope") == "full" else " для изменённых файлов")
@@ -191,6 +196,9 @@ def describe_action(name: str, args: dict[str, Any] | None, *, external: list[st
     if not detail and name not in TITLES:
         # неизвестный инструмент: аргументы строками «имя: значение», без JSON
         detail = "\n".join(f"{key}: {_short(value, 160)}" for key, value in list(args.items())[:8])
+    from koddi.policy.reach import wide_reach
+
+    reach = wide_reach(name, args)
     return {
         "title": title,
         "target": _short(target, 400),
@@ -199,4 +207,5 @@ def describe_action(name: str, args: dict[str, Any] | None, *, external: list[st
         "kind": kind,
         "outside_project": list(external or []),
         "dangerous": dangerous,
+        "reach": reach.label if reach else "",
     }

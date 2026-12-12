@@ -17,13 +17,20 @@ EXPLORE_TOOLS = frozenset({
     "file.read", "file.read_many", "file.read_range", "file.read_chunk", "file.metadata",
     "directory.list", "directory.tree", "search.text", "search.files", "symbol.search",
     "code.outline", "code.references", "code.definition", "code.impact", "context.retrieve",
-    "git.status", "git.diff", "git.log", "attachment.read", "tool.output_read", "project.instructions",
-    "ignore.rules_read", "skill.load", "web.fetch", "web.search",
+    "git.status", "git.diff", "git.log", "attachment.read", "attachment.view", "tool.output_read", "project.instructions",
+    "chat.search", "chat.read", "ignore.rules_read", "system.info", "skill.load", "web.fetch", "web.search",
 })
 # управление ходом нужно любому сабагенту, но не делегирование: вложенных сабагентов нет, как в Claude Code
 CHILD_CONTROLS = frozenset({"task.complete", "plan.update", "task.ask_user"})
 PARALLEL_LIMIT = 3
 TIMEOUT_SECONDS = 15 * 60
+
+
+def has_executable_hooks(project_id: int | None, root: Path | None) -> bool:
+    from koddi.plugins.hooks import _active
+
+    return any(_active(event, project_id, root) for event in
+               ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"))
 
 EXPLORE_ROLE = (
     "You are an explore subagent: research the codebase and answer the task. You can only read and search; do not "
@@ -31,7 +38,8 @@ EXPLORE_ROLE = (
     "line numbers and facts the parent agent needs. The parent sees only this report."
 )
 GENERAL_ROLE = (
-    "You are a subagent working on one self-contained subtask for the parent agent. Finish with task.complete: what "
+    "You are a subagent working on one self-contained subtask for the parent agent. Do only that subtask: if it cannot be done "
+    "as described, or only by affecting more than it names, change nothing and report that. Finish with task.complete: what "
     "you changed, how you checked it and what is left. The parent sees only this report, not your steps."
 )
 
@@ -43,7 +51,7 @@ _EXTRA = {
     "Write": {"file.delete", "file.move", "file.copy"},
     "MultiEdit": {"file.edit", "file.search_replace", "file.write_patch", "patch.apply"},
     "Grep": {"symbol.search", "code.outline", "code.references", "code.definition", "code.impact", "context.retrieve"},
-    "Read": {"file.metadata", "attachment.read", "tool.output_read", "project.instructions", "skill.load"},
+    "Read": {"file.metadata", "attachment.read", "attachment.view", "tool.output_read", "project.instructions", "skill.load"},
 }
 
 

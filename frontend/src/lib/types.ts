@@ -93,6 +93,7 @@ export interface AppSettings {
   right_panel_collapsed: boolean;
   /** Порядок блоков правой панели; пустой - порядок по умолчанию. */
   inspector_order: string[];
+  inspector_cards: Record<string, 'on' | 'auto' | 'off'>;
   coding_reasoning_mode: 'light' | 'pro' | 'max';
   coding_keepalive: boolean;
   coding_runtime_extensions: boolean;
@@ -118,6 +119,7 @@ export const defaultSettings: AppSettings = {
   left_panel_collapsed: false,
   right_panel_collapsed: false,
   inspector_order: [],
+  inspector_cards: {},
   coding_reasoning_mode: 'pro',
   coding_keepalive: true,
   coding_runtime_extensions: false,

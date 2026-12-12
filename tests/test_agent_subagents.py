@@ -130,6 +130,15 @@ def test_project_hook_blocks_tool_only_after_trust(project):
     assert hooks.pre_tool(project_id, root, None, "file.read", {"path": "app/main.py"}) is None
 
 
+def test_background_detects_executable_hooks(project):
+    project_id, root = project
+    write(root, ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "Read", "hooks": [{"type": "command", "command": "echo hi"}]}]}}))
+    assert not subagents.has_executable_hooks(project_id, root)
+    trust(project_id, root, ".claude/settings.json")
+    assert subagents.has_executable_hooks(project_id, root)
+
+
 def test_project_session_start_runs_once_per_chat(project):
     project_id, root = project
     from koddi.plugins import hooks
@@ -217,6 +226,170 @@ async def test_subagent_over_time_limit_is_stopped_but_turn_goes_on(chat, tmp_pa
     results = [json.loads(event.split("data: ", 1)[1])["result"] for event in events if event.startswith("event: tool.result")]
     assert [item["status"] for item in results] == ["timeout", "timeout"]
     assert all(item["ok"] is False and "15" not in item["error"] for item in results)
+
+
+@pytest.mark.asyncio
+async def test_background_agent_runs_while_parent_continues_and_is_bound_to_chat(chat, tmp_path):
+    from koddi.agents import background_subagents
+
+    with storage.db() as conn:
+        conn.execute("UPDATE chats SET owner_id=? WHERE id=?", (OWNER, chat))
+
+    class Client:
+        # без указанного окна берётся минимальное, а там фоновых агентов нет
+        config = {"context_tokens": 128000, "model": "test"}
+
+        def __init__(self):
+            self.parent_continued = asyncio.Event()
+            self.child_can_finish = asyncio.Event()
+            self.child_started = asyncio.Event()
+            self.child_tools = set()
+
+        async def stream(self, **kwargs):
+            last = kwargs["messages"][-1]
+            content = last.get("content") or ""
+            if isinstance(content, str) and "Task:\n" in content:
+                self.child_tools = {item["function"]["name"] for item in kwargs.get("tools") or []}
+                self.child_started.set()
+                await self.child_can_finish.wait()
+                yield {"content": "Найден ответ"}
+            elif last.get("role") == "tool":
+                self.parent_continued.set()
+                yield {"content": "Продолжаю работу"}
+            else:
+                yield {"tool_call": {"id": "start", "name": "task.background_start", "arguments": json.dumps(
+                    {"title": "Поиск", "task": "Где вход?", "agent": "explore"}, ensure_ascii=False)}}
+
+    client = Client()
+    events = [event async for event in AgentOrchestrator(client).run(
+        chat_id=chat, project_id=None, workspace=tmp_path, user_message="Изучи", model="test")]
+    assert client.parent_continued.is_set()
+    response = next(json.loads(event.split("data: ", 1)[1])["result"] for event in events
+                    if event.startswith("event: tool.result"))
+    assert response["ok"] and response["status"] == "running"
+    agent_id = response["agent_id"]
+    await asyncio.wait_for(client.child_started.wait(), 2)
+    assert client.child_tools <= subagents.EXPLORE_TOOLS | subagents.CHILD_CONTROLS
+    assert not client.child_tools & {"file.edit", "shell.run", "task.delegate", "task.background_start"}
+    assert not any(name.startswith("mcp__") for name in client.child_tools)
+    assert background_subagents.get(OWNER, chat, agent_id)["status"] == "running"
+    assert background_subagents.get("other", chat, agent_id) is None
+    assert background_subagents.get(OWNER, chat + 1, agent_id) is None
+    client.child_can_finish.set()
+    result = await background_subagents.wait(OWNER, chat, agent_id, 5)
+    assert result["status"] == "completed" and result["result"]["summary"] == "Найден ответ"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window, background", [(32768, False), (128000, True)])
+async def test_small_window_keeps_delegate_but_drops_background(chat, tmp_path, window, background):
+    class Client:
+        config = {"context_tokens": window, "model": "test"}
+        names = set()
+
+        async def stream(self, **kwargs):
+            self.names = {item["function"]["name"] for item in kwargs.get("tools") or []}
+            yield {"content": "Готово"}
+
+    client = Client()
+    async for _ in AgentOrchestrator(client).run(
+            chat_id=chat, project_id=None, workspace=tmp_path, user_message="Привет", model="test"):
+        pass
+    assert "task.delegate" in client.names
+    assert ("task.background_start" in client.names) is background
+
+
+@pytest.mark.asyncio
+async def test_background_message_follows_running_turn_and_interrupted_is_not_replayed(chat, tmp_path):
+    from koddi.agents import background_subagents
+
+    with storage.db() as conn:
+        conn.execute("UPDATE chats SET owner_id=? WHERE id=?", (OWNER, chat))
+    record = background_subagents.create(OWNER, chat, None, "Исследование", "explore", "development", "test")
+    started, release = asyncio.Event(), asyncio.Event()
+    seen = []
+
+    async def run(_record, cancel, message):
+        seen.append(message)
+        started.set()
+        if message is None:
+            await release.wait()
+        return {"ok": True, "status": "completed", "summary": message or "первый результат"}
+
+    background_subagents.launch(OWNER, chat, record["id"], run)
+    await started.wait()
+    assert background_subagents.send(OWNER, chat, record["id"], "уточни", run)["status"] == "queued"
+    assert background_subagents.get(OWNER, chat, record["id"])["pending_messages"] == 1
+    release.set()
+    finished = await background_subagents.wait(OWNER, chat, record["id"], 3)
+    assert seen == [None, "уточни"]
+    assert finished["result"]["summary"] == "уточни"
+    with storage.db() as conn:
+        conn.execute("UPDATE tasks SET status='running' WHERE id=?", (record["id"],))
+    assert background_subagents.get(OWNER, chat, record["id"])["status"] == "interrupted"
+    with pytest.raises(ValueError, match="неизвестен"):
+        background_subagents.send(OWNER, chat, record["id"], "повтори", run)
+
+
+@pytest.mark.asyncio
+async def test_background_agent_cancel_and_limit_are_scoped(chat):
+    from koddi.agents import background_subagents
+
+    with storage.db() as conn:
+        conn.execute("UPDATE chats SET owner_id=? WHERE id=?", (OWNER, chat))
+    started = asyncio.Event()
+
+    async def run(_record, cancel, _message):
+        started.set()
+        while not cancel.is_set():
+            await asyncio.sleep(0.01)
+        return {"ok": False, "status": "cancelled"}
+
+    records = [background_subagents.create(OWNER, chat, None, f"Агент {i}", "explore", "development", "test")
+               for i in range(3)]
+    for record in records:
+        background_subagents.launch(OWNER, chat, record["id"], run)
+    await started.wait()
+    from fastapi import HTTPException
+
+    with storage.db() as conn:
+        for target in (chat, records[0]["chat_id"]):
+            with pytest.raises(HTTPException) as error:
+                background_subagents.guard_chat_change(conn, target)
+            assert error.value.status_code == 409
+    with pytest.raises(ValueError, match="трёх"):
+        background_subagents.create(OWNER, chat, None, "Четвёртый", "explore", "development", "test")
+    with pytest.raises(ValueError, match="не найден"):
+        background_subagents.cancel("other", chat, records[0]["id"])
+    background_subagents.cancel_parent(OWNER, chat)
+    for record in records:
+        assert (await background_subagents.wait(OWNER, chat, record["id"], 3))["status"] == "cancelled"
+
+
+def test_background_agent_api_only_exposes_owner_and_parent(chat, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from koddi.agents import background_subagents
+    from koddi.agents.background_api import router
+
+    with storage.db() as conn:
+        conn.execute("UPDATE chats SET owner_id=? WHERE id=?", (OWNER, chat))
+        other = int(conn.execute("INSERT INTO chats(title,mode,owner_id) VALUES ('Other','development',?)", (OWNER,)).lastrowid)
+    record = background_subagents.create(OWNER, chat, None, "Поиск", "explore", "development", "test")
+    with storage.db() as conn:
+        conn.execute("UPDATE tasks SET status='completed',progress_json=? WHERE id=?", (json.dumps({
+            "summary": "Результат", "chat_id": 987, "secret_metadata": "не показывать",
+        }), record["id"]))
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    result = client.get(f"/api/chats/{chat}/subagents").json()["agents"]
+    assert len(result) == 1 and result[0]["summary"] == "Результат"
+    assert "chat_id" not in result[0] and "secret_metadata" not in str(result)
+    assert client.get(f"/api/chats/{other}/subagents/{record['id']}").status_code == 404
+    monkeypatch.setattr("koddi.policy.account.local_owner", lambda: "other")
+    assert client.get(f"/api/chats/{chat}/subagents").status_code == 404
 
 
 def test_subagent_chat_is_hidden_and_its_question_shows_in_parent(chat, monkeypatch):

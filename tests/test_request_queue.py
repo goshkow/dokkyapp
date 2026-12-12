@@ -161,3 +161,52 @@ async def test_interrupt_runs_promoted_request_after_user_stop(queue_chat):
     busy = False
     await queue.workers[chat]
     assert seen[0] == "urgent"
+
+
+def promote(queue, chat, body):
+    key = str(uuid.uuid4())
+    item = next(i for i in queue.add(chat, body, key)["items"] if i["id"] == key)
+    queue.promote(chat, key, item["version"])
+    return key
+
+
+def test_correction_is_taken_once_and_only_when_it_fits_the_running_turn(queue_chat):
+    queue, chat = queue_chat
+    queue.active = lambda _: True
+    promote(queue, chat, payload("уточнение"))
+    promote(queue, chat, dict(payload("с файлом"), attachment_ids=[1]))
+    for body in [dict(payload("навык"), skill_ids=[1]), dict(payload("план"), mode="plan"), payload("/команда")]:
+        promote(queue, chat, body)
+    waiting = queue.waiting_corrections(chat, "development")
+    assert [item["content"] for item in waiting] == ["уточнение", "с файлом"]
+    for item in waiting:
+        assert queue.take_correction(chat, 1, item, item["content"]) == {"role": "user", "content": item["content"]}
+        assert queue.take_correction(chat, 1, item, item["content"]) is None
+    assert queue.waiting_corrections(chat, "development") == []
+    assert {i["content"] for i in queue.snapshot(chat)["items"]} == {"навык", "план", "/команда"}
+    with storage.db() as conn:
+        saved = [row[0] for row in conn.execute("SELECT content FROM messages WHERE chat_id=?", (chat,))]
+    assert saved == ["уточнение", "с файлом"]
+
+
+def test_correction_removed_while_agent_prepares_it_is_not_sent(queue_chat):
+    queue, chat = queue_chat
+    queue.active = lambda _: True
+    key = promote(queue, chat, payload("передумал"))
+    item = queue.waiting_corrections(chat, "development")[0]
+    queue.edit(chat, key, item["version"], None)
+    assert queue.take_correction(chat, 1, item, item["content"]) is None
+
+
+@pytest.mark.asyncio
+async def test_stopped_request_leaves_the_queue_without_an_error(queue_chat):
+    queue, chat = queue_chat
+
+    async def launch(chat_id, body, key):
+        return "cancelled"
+
+    queue.launch = launch
+    queue.add(chat, payload("остановлен"), str(uuid.uuid4()))
+    await queue.workers[chat]
+    assert queue.snapshot(chat)["items"] == []
+

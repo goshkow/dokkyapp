@@ -11,6 +11,36 @@
   overflow-x: hidden;
 }
 #composer .composer-field[data-field="live"] > #prompt:placeholder-shown { white-space: pre; overflow-y: hidden; }
+/* многострочный текст листается до самых краёв поля: отступы внутри прокрутки, строка у края тает, а не обрезается */
+#composer .composer-field[data-field="live"][data-multiline="true"] { padding-block: 0; }
+#composer .composer-field[data-field="live"][data-multiline="true"] > #prompt {
+  --edge: 12px;
+  padding-block: var(--edge); scrollbar-width: none;
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--edge), #000 calc(100% - var(--edge)), transparent);
+}
+#composer .composer-field[data-multiline="true"] > #prompt::-webkit-scrollbar { display: none; }
+#composer .composer-field[data-field="live"][data-multiline="true"] > .composer-icon { margin-bottom: 7px; }
+/* на Windows текст поля одного размера с сообщениями: 15px рядом с компактными кнопками смотрелся крупно */
+html.platform-win #composer .composer-field > #prompt { font-size: var(--fs-14); }
+
+/* свечение под полем, пока агент работает: те же цвета и ход, что у поля чата на сайте */
+#composer[data-product-scope="development"]::before {
+  content: ""; position: absolute; z-index: -1; inset: auto -8% -40px; height: 240px; pointer-events: none;
+  opacity: 0; transition: opacity 0.9s ease;
+  background: radial-gradient(ellipse 50% 78% at 50% 90%, #8f7fe0c8, #8f7fe066 48%, transparent 83%),
+    radial-gradient(ellipse 22% 56% at 30% 88%, #b86dc866, transparent 83%),
+    radial-gradient(ellipse 30% 62% at 68% 88%, #3b80ee9c, transparent 83%);
+  filter: blur(28px);
+}
+.agent-working #composer[data-product-scope="development"]::before { opacity: 0.8; animation: composer-aurora 4.4s ease-in-out infinite alternate; }
+html[data-theme="light"] .agent-working #composer[data-product-scope="development"]::before { opacity: 0.38; }
+.agent-working #composer .composer-field::after { display: none; }
+@keyframes composer-aurora {
+  from { transform: translate3d(-2%, 8px, 0) scaleX(0.97); }
+  50% { transform: translate3d(1%, -6px, 0) scaleX(1.02); }
+  to { transform: translate3d(2%, 6px, 0) scaleX(0.98); }
+}
+@media (prefers-reduced-motion: reduce) { .agent-working #composer[data-product-scope="development"]::before { animation: none; } }
 
 /* кнопки круглые на страницах и в окнах; в сайдбаре и чате остаются прямоугольными */
 .page-content .primary, .page-content .secondary, dialog .primary, dialog .secondary,
@@ -82,6 +112,9 @@
   font-size: var(--fs-12, 12px);
 }
 .request-panel { max-height: min(360px, 42dvh); overflow-y: auto; overscroll-behavior: contain; }
+/* у вопроса листаются только варианты: сам вопрос и «Ответить» всегда на месте */
+.request-panel:has(.question-panel) { max-height: none; overflow: visible; }
+.question-head .approval-question { max-height: 18dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .approval-panel { border-radius: 16px; padding: 12px 14px; }
 .approval-panel > b { display: flex; align-items: center; gap: 8px; font-size: var(--fs-13); }
 .approval-panel > b > svg { width: 16px; height: 16px; flex: none; color: var(--accent); }
@@ -93,7 +126,7 @@
 .approval-details-scroll ul { margin: 0; padding-left: 18px; }
 .approval-panel .approval-question { max-height: 100px; overflow: auto; }
 .approval-panel .actions { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.approval-panel .actions button { flex: 0 0 auto; width: auto; min-width: 0; min-height: 32px; padding: 6px 12px; font-size: var(--fs-13); }
+.approval-panel .actions button { flex: 0 0 auto; width: auto; min-width: 0; min-height: 34px; padding: 6px 16px; border-radius: 999px; font-size: var(--fs-13); }
 .approval-panel .actions button svg { width: 15px; height: 15px; }
 .approval-details > summary { display: flex; align-items: center; gap: 5px; list-style: none; }
 .approval-details > summary::-webkit-details-marker { display: none; }
@@ -108,17 +141,10 @@
 .approval-preview pre { white-space: pre; overflow: auto; margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); }
 .approval-preview code { font-family: var(--code-font, monospace); font-size: var(--fs-12); }
 .approval-preview small { color: var(--muted); }
-.journal-change { margin: 6px 8px 12px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
-.journal-change > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 10px 12px; list-style: none; font-size: var(--fs-12); }
-.journal-change > summary::-webkit-details-marker { display: none; }
-.journal-change > summary::marker { content: ''; }
-.journal-change > summary span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
-.journal-change > summary b { font-weight: 500; }
-.journal-change[open] > summary > svg:first-child { transform: rotate(90deg); }
-.journal-change-body { max-height: min(360px, 45dvh); overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--line); }
+.journal-change-body { max-height: min(360px, 45dvh); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; }
 .journal-change .code-diff { max-height: none; border: 0; border-radius: 0; margin: 0; }
 /* вывод команды: тихий хвост с линией слева, как в терминале, без своих рамок - карточка в карточке шумит */
-.command-live { display: grid; gap: 4px; margin: 0 8px 8px 31px; justify-items: start; }
+.command-live { display: grid; gap: 4px; margin: 2px 0 6px 22px; justify-items: start; }
 .command-screen {
   max-height: min(180px, 30dvh); width: 100%; margin: 0; padding: 2px 0 2px 12px; overflow: auto; overscroll-behavior: contain;
   border-left: 1px solid var(--line); color: var(--muted);
@@ -132,19 +158,11 @@
 .command-stop-mark { width: 7px; height: 7px; border-radius: 1.5px; background: currentColor; }
 .command-stop:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .command-stop:disabled { cursor: default; opacity: 0.7; }
-.command-result { margin: 0 8px 8px 31px; }
-.command-result > summary { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; list-style: none; color: var(--muted); font-size: var(--fs-11); }
-.command-result > summary:hover { color: var(--text); }
-.command-result > summary::-webkit-details-marker { display: none; }
-.command-result > summary::marker { content: ''; }
-.command-result > summary > svg { transition: transform 120ms var(--ease); }
-.command-result[open] > summary > svg { transform: rotate(90deg); }
-.command-result > .command-screen { margin-top: 4px; max-height: min(320px, 45dvh); }
 /* сабагент: его действие тихой строкой, отчёт - свёрнутым текстом с той же линией слева, что у вывода команды */
-.subagent-live { margin: 0 8px 8px 31px; padding-left: 12px; border-left: 1px solid var(--line); color: var(--muted); font-size: var(--fs-12); line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-live { margin: 2px 0 6px 22px; padding-left: 12px; border-left: 1px solid var(--line); color: var(--muted); font-size: var(--fs-12); line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subagent-live > span { opacity: 0.75; }
-.command-result > .subagent-report {
-  margin-top: 4px; max-height: min(360px, 50dvh); overflow: auto; overscroll-behavior: contain; padding-left: 12px;
+.action-body > .subagent-report {
+  max-height: min(360px, 50dvh); overflow: auto; overscroll-behavior: contain; padding-left: 12px;
   border-left: 1px solid var(--line); font-size: var(--fs-13);
 }
 
@@ -185,6 +203,8 @@
 #composer.recording .voice-wave i { background: var(--danger); }
 #composer.recording #attach, #composer.transcribing #attach { color: var(--text); }
 #composer.transcribing #send { opacity: 0.5; }
+.composer-length { flex: none; align-self: center; padding: 0 4px; color: var(--muted); font-size: var(--fs-12); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.composer-length[data-over] { color: var(--danger); }
 .voice-timer { flex: none; min-width: 38px; color: var(--muted); font-size: var(--fs-12); font-variant-numeric: tabular-nums; }
 
 /* кнопка «к последнему сообщению» всегда в разметке: появляется и уходит плавно, а не через display */
@@ -208,9 +228,9 @@
 .question-item { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .question-item + .question-item { padding-top: 12px; border-top: 1px solid var(--line-soft, var(--line)); }
 .question-head { display: grid; gap: 6px; }
-.question-head .approval-question { margin: 0; max-height: none; font-size: var(--fs-13); line-height: 1.45; white-space: pre-wrap; }
+.question-head .approval-question { margin: 0; font-size: var(--fs-13); line-height: 1.45; white-space: pre-wrap; }
 .question-chip { justify-self: start; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-size: var(--fs-11, 11px); font-weight: 600; }
-.question-options { display: grid; gap: 6px; }
+.question-options { display: grid; grid-auto-rows: max-content; gap: 6px; max-height: min(292px, 34dvh); }
 .question-option {
   display: flex; align-items: flex-start; gap: 10px; width: 100%; min-height: 36px; padding: 8px 10px;
   border: 1px solid var(--line); border-radius: 12px; background: transparent; color: var(--text); text-align: left; font-size: var(--fs-13);
@@ -365,3 +385,9 @@ dialog.command-palette { width: min(560px, calc(100vw - 32px)); margin: 12vh aut
 .recovery-panel .actions button svg { width: 14px; height: 14px; }
 .recovery-auto { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; color: var(--muted); font-size: var(--fs-12); cursor: pointer; }
 .recovery-auto > input { margin: 0; accent-color: var(--accent); }
+
+/* длинное сообщение пользователя: семь строк, последняя тает, остальное по нажатию */
+.user-copy.folded { cursor: pointer; }
+.user-copy.folded > .user-text { max-height: 7lh; overflow: hidden; mask-image: linear-gradient(to bottom, #000 calc(100% - 2lh), transparent); }
+.user-more { display: block; margin-top: 4px; color: inherit; font-size: var(--fs-13); opacity: 0.72; }
+.user-more:hover, .user-copy.folded:hover > .user-more { opacity: 1; }

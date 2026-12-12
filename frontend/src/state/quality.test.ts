@@ -12,7 +12,7 @@ vi.mock('./workspace', async () => {
 });
 import { view } from './view';
 import { workspace } from './workspace';
-import { decide, gateDetail, latestByGate, loadQuality, onQualityEvent, quality, runQuality, toggleHeat, type GateRun } from './quality';
+import { decide, gateDetail, latestByGate, loadQuality, onQualityEvent, quality, qualitySummary, runQuality, toggleHeat, type GateRun } from './quality';
 
 const run = (id: number, gate: GateRun['gate'], status: GateRun['status'], summary: Record<string, unknown> = {}): GateRun => ({
   id, gate, status, turn_id: null, started_at: '', duration_ms: 1, summary, findings: [],
@@ -35,11 +35,14 @@ describe('гейты качества', () => {
   });
 
   it('показывает главное число гейта и не выдаёт «не измерено» за успех', () => {
-    expect(gateDetail(run(1, 'crap', 'failed', { violations: 2, threshold: 10 }))).toBe('выше порога 10: 2');
-    expect(gateDetail(run(1, 'crap', 'unavailable', { unknown_coverage: 3 }))).toBe('без покрытия: 3');
-    expect(gateDetail(run(1, 'mutation', 'failed', { evaluated: 6, killed: 5, survived: 1 }))).toBe('убито 5 из 6, выжило 1');
-    expect(gateDetail(run(1, 'architecture', 'failed', { violations: 3, new: 1 }))).toBe('нарушений 3, новых 1');
+    expect(gateDetail(run(1, 'crap', 'failed', { violations: 2, threshold: 10 }))).toBe('слишком сложных мест: 2');
+    expect(gateDetail(run(1, 'crap', 'unavailable', { unknown_coverage: 3 }))).toBe('без тестов: 3');
+    expect(gateDetail(run(1, 'mutation', 'failed', { evaluated: 6, killed: 5, survived: 1 }))).toBe('тесты заметили 5 из 6 поломок');
+    expect(gateDetail(run(1, 'architecture', 'failed', { violations: 3, new: 1 }))).toBe('лишних связей: 3, новых: 1');
     expect(gateDetail(run(1, 'dry', 'passed', {}))).toBe('');
+    expect(qualitySummary([]).tone).toBe('none');
+    expect(qualitySummary([run(1, 'dry', 'passed', {}), run(2, 'crap', 'unavailable', {})]).tone).toBe('good');
+    expect(qualitySummary([run(1, 'dry', 'failed', {}), run(2, 'mutation', 'passed', {})])).toEqual({ tone: 'bad', text: 'Есть что исправить', detail: 'повторы кода' });
   });
 });
 

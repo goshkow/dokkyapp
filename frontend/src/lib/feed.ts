@@ -31,27 +31,42 @@ export interface FeedInput {
 }
 
 /* варианты ответа (облако) */
-function variantRoot(message: Message, byId: Map<string, Message>): string {
+function variantRoot(message: Message, byId: Map<string, Message>, roots?: Map<Message, string>): string {
+  if (!message.branch_of) return String(message.id);
   let current = message;
-  const visited = new Set<unknown>();
-  while (current.branch_of && byId.has(String(current.branch_of)) && !visited.has(current.id)) {
-    visited.add(current.id);
-    current = byId.get(String(current.branch_of)) as Message;
+  const visited = new Set<Message>();
+  while (current.branch_of) {
+    const cached = roots?.get(current);
+    if (cached !== undefined) {
+      for (const item of visited) roots?.set(item, cached);
+      return cached;
+    }
+    const parent = byId.get(String(current.branch_of));
+    if (!parent || visited.has(current)) break;
+    visited.add(current);
+    current = parent;
   }
-  return String(current.id);
+  const root = String(current.id);
+  // у повреждённой циклической ветки нет общего корня
+  if (roots && !visited.has(current)) for (const item of visited) roots.set(item, root);
+  return root;
 }
 
 export function projectVariants(messages: Message[], chatId: Id | null, selected: ReadonlyMap<string, string>): Message[] {
+  if (!messages.some((message) => message.branch_of)) return messages.slice();
+  const roots = new Map<Message, string>();
   const byId = new Map(messages.map((message) => [String(message.id), message]));
   const groups = new Map<string, Message[]>();
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
-    const root = variantRoot(message, byId);
-    groups.set(root, [...(groups.get(root) ?? []), message]);
+    const root = variantRoot(message, byId, roots);
+    const group = groups.get(root);
+    if (group) group.push(message);
+    else groups.set(root, [message]);
   }
   const result: Message[] = [];
   for (const message of messages) {
-    const root = variantRoot(message, byId);
+    const root = variantRoot(message, byId, roots);
     const group = groups.get(root);
     if (message.role !== 'assistant' || !group || group.length < 2) {
       result.push(message);

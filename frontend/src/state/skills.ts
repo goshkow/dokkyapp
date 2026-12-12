@@ -26,16 +26,39 @@ export const useSkills = <S,>(selector: (state: SkillsState) => S): S => useStor
 
 const MAX_SELECTED = 5;
 let pending: Promise<void> | null = null;
+let refreshAfterPending = false;
+let generation = 0;
+
+/** Не переносим навыки и выбранные чипы при смене аккаунта; старый ответ сети не восстанавливает их. */
+export function resetSkills(): void {
+  generation += 1;
+  pending = null;
+  refreshAfterPending = false;
+  skillsStore.set({ items: [], loaded: false, error: '' });
+  composer.set({ skills: [] });
+}
 
 /** Список навыков: стандартные и свои. Грузится один раз, дальше обновляется после правок. */
 export function loadSkills(force = false): Promise<void> {
-  if (pending) return pending;
+  if (pending) {
+    if (force) refreshAfterPending = true;
+    return pending;
+  }
   if (skillsStore.get().loaded && !force) return Promise.resolve();
-  pending = api<Skill[]>('/api/skills')
-    .then((items) => skillsStore.set({ items, loaded: true, error: '' }))
-    .catch((error: Error) => skillsStore.set({ error: error.message || 'Не удалось загрузить навыки' }))
-    .finally(() => { pending = null; });
-  return pending;
+  const started = generation;
+  const request = api<Skill[]>('/api/skills')
+    .then((items) => { if (started === generation) skillsStore.set({ items, loaded: true, error: '' }); })
+    .catch((error: Error) => { if (started === generation) skillsStore.set({ error: error.message || 'Не удалось загрузить навыки' }); })
+    .finally(() => {
+      if (started !== generation) return;
+      pending = null;
+      if (refreshAfterPending) {
+        refreshAfterPending = false;
+        void loadSkills(true);
+      }
+    });
+  pending = request;
+  return request;
 }
 
 /** Навык подключается к следующему запросу: его инструкции уйдут агенту как указание пользователя. */

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import json
 import threading
 from pathlib import Path
 
@@ -181,3 +182,40 @@ def test_notifier_gets_open_and_close(server, workspace):
     finally:
         service.set_notifier(None)
     assert events == [("browser.session", "opened"), ("browser.session", "closed")]
+
+
+def test_page_is_shown_in_device_format(server, workspace):
+    """Человек видит страницу в том же экране, в котором её проверяет агент."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    opened = service.browser_open(server + "/", 1, local_preview=True, workspace=workspace, replace=True)
+    sid = opened["session_id"]
+    assert opened["device"] == "desktop" and opened["viewport"] == {"width": 1280, "height": 720}
+
+    def probe():
+        return json.loads(service.browser_event(sid, "eval", {
+            "expression": "({w: innerWidth, touch: navigator.maxTouchPoints, coarse: matchMedia('(pointer: coarse)').matches, mobile: /Mobile/.test(navigator.userAgent)})"})["result"])
+
+    assert probe() == {"w": 1280, "touch": 0, "coarse": False, "mobile": False}
+    phone = service.browser_event(sid, "resize", {"device": "phone"})
+    assert phone["viewport"] == {"width": 390, "height": 844}
+    state = probe()
+    assert state["touch"] == 5 and state["coarse"] and state["mobile"]
+    frame = service.browser_frame(sid, raw=True)
+    assert (frame["width"], frame["height"], frame["device"]) == (390, 844, "phone")
+    width, height = Image.open(BytesIO(frame["data"])).size
+    # двойная плотность; масштаб мобильной страницы может съесть точку на округлении
+    assert width == 780 and abs(height - 1688) <= 2
+    assert service.browser_input(sid, {"kind": "resize", "device": "tablet", "rotated": True})["ok"]
+    assert service.browser_frame(sid)["width"] == 1180
+    assert service.live_sessions()[-1]["device"] == "tablet"
+    assert service.browser_event(sid, "resize", {"device": "desktop"})["viewport"]["width"] == 1280
+    assert probe() == {"w": 1280, "touch": 0, "coarse": False, "mobile": False}
+    assert not service.browser_event(sid, "resize", {"device": "watch"})["ok"]
+    assert not service.browser_input(sid, {"kind": "resize", "device": "watch"})["ok"]
+    service.browser_close(sid)
+    direct = service.browser_open(server + "/", 1, local_preview=True, workspace=workspace, replace=True, device="phone")
+    assert direct["viewport"]["width"] == 390
+    service.browser_close(direct["session_id"])

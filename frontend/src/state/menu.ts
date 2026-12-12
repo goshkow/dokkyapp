@@ -1,4 +1,4 @@
-import { isReady, lastProject, saveSettings, data } from './data';
+import { isReady, lastProject, data } from './data';
 import { switchScope } from './actions';
 import { guarded } from './overlay';
 import { togglePanel } from './panels';
@@ -38,21 +38,12 @@ async function openNoticeChat(id: number): Promise<void> {
   openChat(chat);
 }
 
-async function resizeText(change: number | 'reset'): Promise<void> {
-  const current = data.get().settings.text_size || 14;
-  const next = change === 'reset' ? 14 : Math.min(20, Math.max(8, current + change));
-  if (next !== current) await saveSettings({ text_size: next });
-}
-
 async function run(action: string): Promise<void> {
-  // без входа доступны только настройки, сведения о программе и размер текста
+  // без входа доступны только настройки и сведения о программе
   const ready = isReady(data.get().account);
   switch (action) {
     case 'about': return openSettings('about');
     case 'settings': return openSettings('general');
-    case 'text-bigger': return resizeText(1);
-    case 'text-smaller': return resizeText(-1);
-    case 'text-reset': return resizeText('reset');
     default:
   }
   if (!ready) return;

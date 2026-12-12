@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import secrets
+from ipaddress import ip_address
 from http.cookies import CookieError, SimpleCookie
+from urllib.parse import urlsplit
 
 
 class DesktopAccess:
     def __init__(self):
         self.key: str | None = None
         self.origin: str | None = None
+        # koddi-backend без окна: ключа нет, но запросы принимаются только со своего loopback
+        self.loopback_only = False
 
     def enable(self) -> str:
         if self.key is None:
@@ -30,16 +34,62 @@ def _cookie_value(raw: bytes) -> bytes:
     return morsel.value.encode("latin-1") if morsel is not None else b""
 
 
+_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+def _loopback(value: bytes | None, *, origin: bool = False) -> bool:
+    if not value:
+        return False
+    text = value.decode("latin-1")
+    try:
+        host = urlsplit(text if origin else "//" + text).hostname
+    except ValueError:
+        return False
+    return host in _LOOPBACK
+
+
+def _local_peer(scope: dict) -> bool:
+    client = scope.get("client")
+    if not client:
+        return False
+    try:
+        address = ip_address(client[0])
+        return address.is_loopback or bool(getattr(address, "ipv4_mapped", None) and address.ipv4_mapped.is_loopback)
+    except ValueError:
+        return False
+
+
+def _own_origin(origin: bytes, host: bytes, scheme: str) -> bool:
+    try:
+        parsed = urlsplit(origin.decode("latin-1"))
+        return (parsed.scheme == scheme and parsed.netloc == host.decode("latin-1")
+                and not parsed.username and not parsed.password and not parsed.path and not parsed.query and not parsed.fragment)
+    except ValueError:
+        return False
+
+
 class DesktopTransportGuard:
     def __init__(self, app, access=None):
         self.app = app
         self.access = access or desktop_access
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] not in {"http", "websocket"} or self.access.key is None:
+        if scope["type"] not in {"http", "websocket"}:
             await self.app(scope, receive, send)
             return
         headers = dict(scope.get("headers", []))
+        if self.access.key is None:
+            sender = headers.get(b"origin")
+            host = headers.get(b"host", b"")
+            scheme = "https" if scope.get("scheme") in {"https", "wss"} else "http"
+            local = (_local_peer(scope) and _loopback(host)
+                     and (sender is None or _own_origin(sender, host, scheme))
+                     and headers.get(b"sec-fetch-site", b"same-origin") in {b"same-origin", b"none"})
+            if not self.access.loopback_only or local:
+                await self.app(scope, receive, send)
+                return
+            await self._deny(scope, send)
+            return
         value = headers.get(HEADER, b"") or _cookie_value(headers.get(b"cookie", b""))
         expected = self.access.key.encode("ascii")
         callback = (
@@ -57,6 +107,10 @@ class DesktopTransportGuard:
         if callback or (not foreign and secrets.compare_digest(value, expected)):
             await self.app(scope, receive, send)
             return
+        await self._deny(scope, send)
+
+    @staticmethod
+    async def _deny(scope, send):
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1008})
             return

@@ -37,9 +37,9 @@ def catalog(project_id: int | None, owner: str, root: Path | None) -> list[dict[
     from koddi.skills.project import trusted
     from koddi.skills.service import disabled_skills, list_skills
 
-    disabled = disabled_skills()
+    disabled = disabled_skills(owner=owner)
     items = []
-    for skill in list_skills():
+    for skill in list_skills(owner=owner):
         if skill["name"] in disabled:
             continue
         plugin = skill.get("plugin")
@@ -124,6 +124,27 @@ def available(project_id: int | None, owner: str, root: Path | None, limit: int 
     return [{"name": item["name"], "description": item["description"][:120],
              **({"needs_user_ok": True} if item["source"] == "plugin" else {})}
             for item in catalog(project_id, owner, root)[:limit]]
+
+
+def search(query: str, *, project_id: int | None, owner: str, root: Path | None, limit: int = 20) -> dict[str, Any]:
+    """Поиск по всему доступному каталогу, включая навыки за пределами снимка контекста."""
+    words = _words(query or "")
+    if not words:
+        return {"ok": False, "error": "query is required"}
+    if len(query) > 500 or not 1 <= limit <= 40:
+        return {"ok": False, "error": "query or limit is too large"}
+    matches = []
+    for item in catalog(project_id, owner, root):
+        text = " ".join([item["name"], item["description"], *(str(t) for t in item["triggers"])]).casefold()
+        count = sum(1 for word in words if word in text)
+        if count:
+            matches.append((count, item))
+    matches.sort(key=lambda hit: (-hit[0], hit[1]["name"].casefold()))
+    return {"ok": True, "skills": [{"name": item["name"], "description": item["description"][:200],
+                                     "source": item["source"],
+                                     **({"needs_user_ok": True} if item["source"] == "plugin" else {})}
+                                    for _, item in matches[:limit]],
+            "total": len(matches)}
 
 
 def load(name: str, *, project_id: int | None, owner: str, root: Path | None, file: str | None = None) -> dict[str, Any]:

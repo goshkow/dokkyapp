@@ -46,12 +46,30 @@ def preview(chat_id: int, message_id: int) -> dict:
 
 
 def rewind(chat_id: int, message_id: int, *, files: bool = False) -> dict:
+    from koddi.dokky.client import DokkyError
+    from koddi.dokky.coding import session_operation
+    from koddi.policy.account import local_owner
+
+    require_chat(chat_id)
+    try:
+        with session_operation(chat_id, identity=local_owner()):
+            return _rewind(chat_id, message_id, files)
+    except DokkyError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+def _rewind(chat_id: int, message_id: int, files: bool) -> dict:
     from koddi.agents import agent_runs
+    from koddi.agents.background_subagents import guard_chat_change
 
     require_chat(chat_id)
     if agent_runs.active(chat_id):
         raise HTTPException(409, "Сначала остановите выполнение")
     with db() as conn:
+        guard_chat_change(conn, chat_id)
+        session = conn.execute("SELECT session_json FROM coding_sessions WHERE chat_id=?", (chat_id,)).fetchone()
+        if session and json.loads(session[0]).get("context_transition"):
+            raise HTTPException(409, "Сначала завершите сжатие контекста")
         row, metadata, turn_id = _target(conn, chat_id, message_id)
         change_sets = _change_sets(conn, chat_id, turn_id) if files else []
     rolled_back, failed = 0, 0

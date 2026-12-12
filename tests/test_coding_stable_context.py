@@ -153,7 +153,7 @@ def test_system_is_complete_stable_and_has_no_runtime_data(context):
     assert "Plan mode" in system and "Development mode" in system
     assert "native function" in system and "private reasoning" in system
     # наглядные блоки: модель знает детали конструктора, а карты не предлагаются
-    assert "```dokky-view" in system and "dv-calc" in system and "Never add maps" in system
+    assert "```dokky-view" in system and "dv-calc" in system and "<openui>" in system and "Map([MapPin(" in system
     assert first != second and "CHANGED PROJECT RULE" in second["content"]
     update = coding_context_update(second, [first])
     delta = json.loads(update["content"][len(CONTEXT_PREFIX):])
@@ -264,7 +264,8 @@ async def test_existing_pinned_tool_order_is_not_resorted(context):
     actual = deepcopy(model.requests[0]["tools"])
     for item in actual:
         item["function"]["name"] = item["function"]["name"].replace(".", "__")
-    assert actual == pinned
+    assert actual[:len(pinned)] == pinned
+    assert {"skill__create", "task__background_start"} <= {item["function"]["name"] for item in actual}
 
 
 @pytest.mark.asyncio
@@ -395,7 +396,9 @@ async def test_unconfirmed_checkpoint_survives_restart_without_replaying_old_pre
     assert not second.summaries and len(second.requests) == 1
     request = second.requests[0]
     assert "_context_checkpoint" not in request["options"]
-    assert len(json.dumps(request["messages"], ensure_ascii=False)) < 20000
+    # старой переписки (сотни тысяч знаков) нет; нынешние правила блоков чат прошлой версии получает снимком
+    assert "old evidence old evidence" not in json.dumps(request["messages"])
+    assert len(json.dumps(request["messages"], ensure_ascii=False)) < 45000
     assert request["messages"][0] == old[0]
     assert len(context['transitions']) == 1
 
@@ -573,3 +576,129 @@ def test_chats_of_one_project_share_the_head_of_the_first_snapshot(tmp_path, mon
     assert common >= a.index('"work_depth"') - 2
     keys = list(json.loads(a[len(CONTEXT_PREFIX):]))
     assert keys.index("project_instructions") < keys.index("work_depth") < keys.index("plan")
+
+@pytest.mark.asyncio
+async def test_compacted_session_without_schemas_resumes_without_false_conflict(context):
+    value = context["canonical"]
+    value["session"].update(previous_session_id="cs_" + "c" * 24, journal_rebase_after=0)
+    value["messages"] = [{"role": "system", "content": "Policy"}, {"role": "user", "content": "Summary"}]
+    model = Model(context, [final()])
+    events = await run(context, model, "Продолжай")
+    assert "turn.completed" in events[-1]
+    assert not any("agent.warning" in event for event in events)
+    assert model.requests[0]["messages"][:2] == value["messages"][:2]
+    assert "task.background_start" in {t["function"]["name"] for t in model.requests[0]["tools"]}
+
+
+@pytest.mark.asyncio
+async def test_upgrade_with_many_external_tools_keeps_core_and_api_limit(context, monkeypatch):
+    async def discover():
+        names = [f"mcp_test_{i}" for i in range(20)]
+        return [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+                for name in names], {name: ("test", name) for name in names}, []
+
+    monkeypatch.setattr(agent, "discover_agent_tools", discover)
+    model = Model(context, [final()])
+    assert "turn.completed" in (await run(context, model))[-1]
+    names = {t["function"]["name"] for t in model.requests[0]["tools"]}
+    assert len(names) <= 128 and {"file.read", "task.background_start", "skill.create"} <= names
+
+
+# что видно в чате, тем модель должна уметь пользоваться: инструмент уходит в запросе, а правило - в снимке или инструкциях
+CHAT_FEATURES = {
+    "поиск по чатам": (("chat.search", "chat.read"), "scope=all"),
+    "вопрос с вариантами": (("task.ask_user",), "offer the real options"),
+    "фоновые исследования": (("task.background_start", "task.background"), "task.background_start"),
+    "навыки": (("skill.search", "skill.load", "skill.create"), "skill.search"),
+    "вложения": (("attachment.view", "attachment.read"), "attachment.view"),
+    "о компьютере": (("system.info",), "system.info"),
+    "экраны браузера": (("browser.open", "browser.resize"), "desktop, tablet, phone"),
+    "план": (("plan.update",), "plan.update"),
+    "уточнение на ходу": ((), "between your steps"),
+    "ссылки на файлы": ((), "markdown link"),
+    "карточка результата": ((), "root = Attachment("),
+    "язык блока кода": ((), "Give every code block its language"),
+}
+
+
+@pytest.mark.asyncio
+async def test_new_chat_features_reach_the_model_with_tool_and_rule(context):
+    model = Model(context, [final()])
+    await run(context, model)
+    request = model.requests[0]
+    sent = {tool["function"]["name"].replace("__", ".") for tool in request["tools"]}
+    told = "\n".join(str(message["content"]) for message in request["messages"])
+    for feature, (tools, rule) in CHAT_FEATURES.items():
+        assert set(tools) <= sent, feature
+        assert rule in told or json.dumps(rule)[1:-1] in told, feature
+
+
+@pytest.mark.asyncio
+async def test_old_chat_learns_new_tools_and_answer_blocks_once(context):
+    from koddi.agents.prompts import visual_prompt
+
+    # чат начат прошлой версией: system закреплён без нынешних блоков, инструментов меньше
+    context["canonical"]["tools"] = [{"type": "function", "function": {"name": "file__read", "parameters": {"type": "object", "properties": {}}}}]
+    seed(context, [{"role": "system", "content": "Прошлая версия"}, {"role": "user", "content": "Привет"},
+                   {"role": "assistant", "content": "Привет!"}])
+    model = Model(context, [final(), final()])
+    await run(context, model, "Первая")
+    first = model.requests[0]
+    assert first["messages"][0]["content"] == "Прошлая версия"
+    assert {"chat.search", "system.info", "attachment.view"} <= {t["function"]["name"].replace("__", ".") for t in first["tools"]}
+    data = json.loads(first["messages"][-2]["content"][len(CONTEXT_PREFIX):])
+    assert visual_prompt() in data["answer_blocks_policy"] and "chat.search" in data["harness_policy"]
+    sent = len(first["messages"])
+    await run(context, model, "Вторая")
+    # во втором ходе длинные правила не повторяются
+    assert "answer_blocks_policy" not in json.dumps(model.requests[1]["messages"][sent:], ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_fresh_chat_does_not_get_answer_blocks_twice(context):
+    model = Model(context, [final(), final()])
+    await run(context, model, "Первая")
+    await run(context, model, "Вторая")
+    assert "answer_blocks_policy" not in json.dumps(model.requests[1]["messages"], ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("computer_use", [False, True])
+@pytest.mark.parametrize("extensions", [False, True])
+async def test_request_never_exceeds_the_server_tool_limit(context, monkeypatch, computer_use, extensions):
+    from koddi.policy.account import local_owner
+    from koddi.tools.schemas import MAX_REQUEST_TOOLS
+
+    monkeypatch.setattr("koddi.computer_use.service.consent_enabled", lambda: computer_use)
+    storage.set_setting("coding_runtime_extensions:" + local_owner(), extensions)
+    model = Model(context, [final()])
+    assert "turn.completed" in (await run(context, model))[-1]
+    sent = {tool["function"]["name"].replace("__", ".") for tool in model.requests[0]["tools"]}
+    assert len(model.requests[0]["tools"]) == len(sent) <= MAX_REQUEST_TOOLS
+    # предел не съедает новое и основное
+    assert {name for tools, _ in CHAT_FEATURES.values() for name in tools} <= sent
+    assert {"file.read", "shell.run", "test.run", "task.complete", "task.delegate"} <= sent
+    assert ("computer.use" in sent) is computer_use
+
+
+def test_every_offered_tool_has_a_human_title_in_chat_and_on_phone():
+    from koddi.agents.orchestrator import CONTROL_TOOLS, WITHOUT_PROJECT
+    from koddi.remote_control.mirror import CONTROL_TOOLS as PHONE_CARDS, TITLES
+    from koddi.tools.schemas import tool_schemas_for_mode
+
+    offered = {tool["function"]["name"] for mode in ("development", "plan", "debug", "review") for tool in tool_schemas_for_mode(mode)}
+    offered |= {tool["function"]["name"] for tool in CONTROL_TOOLS} | set(WITHOUT_PROJECT)
+    lib = Path(__file__).resolve().parents[1] / "frontend" / "src" / "lib"
+    window = (lib / "toolTitles.ts").read_text(encoding="utf-8") + (lib / "journal.ts").read_text(encoding="utf-8")
+    own = {"computer.use"}  # подписи строятся по команде
+    # без подписи человек видит «Выполняю: task.background»
+    assert not [name for name in sorted(offered - own) if f"'{name}': [" not in window and f"'{name}': args" not in window]
+    assert not sorted(offered - own - PHONE_CARDS - set(TITLES))
+
+
+def test_commands_let_the_model_set_a_longer_timeout():
+    from koddi.tools.schemas import TOOL_SCHEMAS
+
+    schemas = {tool["function"]["name"]: tool["function"]["parameters"] for tool in TOOL_SCHEMAS}
+    for name in ("shell.run", "test.run", "build.run", "lint.run"):
+        assert "timeout_seconds" in schemas[name]["properties"] and "timeout_seconds" not in schemas[name]["required"]

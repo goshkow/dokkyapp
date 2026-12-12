@@ -1,0 +1,106 @@
+<openui_catalog>
+Каталог компонентов OpenUI и Докки (позиционные аргументы в порядке вызова; ? - необязательный, [] - массив, | - вариант).
+Card(children: Block[]) - корень блока; источники ставь в тексте ответа, не в Card.sources.
+
+Текст, подписи и изображения:
+CardHeader(title?: string, subtitle?: string) - заголовок карточки с подзаголовком
+TextContent(text: string, size?: "small" | "default" | "large" | "small-heavy" | "large-heavy") - текстовый блок с markdown
+MarkDownRenderer(textMarkdown: string, variant?: "clear" | "card" | "sunk") - markdown-блок с фоном clear/card/sunk
+Callout(variant: "info" | "warning" | "error" | "success" | "neutral", title: string, description: string, visible?: boolean) - акцентный баннер
+TextCallout(variant?: "neutral" | "info" | "warning" | "success" | "danger", title?: string, description?: string) - текстовый акцентный блок
+Image(alt: string, src?: string) - изображение с alt и URL/запросом
+ImageBlock(src: string, alt?: string) - крупное фото с подписью и загрузкой
+ImageGallery(images: {src: string, alt?: string, details?: string}[]) - галерея фото с просмотром
+CodeBlock(language: string, codeString: string) - блок кода с подсветкой и копированием
+Separator(orientation?: "horizontal" | "vertical", decorative?: boolean) - разделитель секций
+InlineHeader(heading: string, description?: string) - компактный заголовок раздела внутри карточки
+
+Таблицы:
+Table(columns: Col[]) - таблица по колонкам
+Col(label: string, data: any, type?: "string" | "number" | "action") - колонка таблицы (название + массив значений)
+
+Графики по категориям:
+BarChart(labels: string[], series: Series[], variant?: "grouped" | "stacked", xLabel?: string, yLabel?: string, height?: number) - вертикальные столбцы для сравнения категорий
+LineChart(labels: string[], series: Series[], variant?: "linear" | "natural" | "step", xLabel?: string, yLabel?: string, height?: number) - линейный график для динамики во времени
+AreaChart(labels: string[], series: Series[], variant?: "linear" | "natural" | "step", xLabel?: string, yLabel?: string, height?: number) - график с заливкой для накопления и объёма
+RadarChart(labels: string[], series: Series[]) - лепестковая диаграмма для сравнения по многим критериям
+HorizontalBarChart(labels: string[], series: Series[], variant?: "grouped" | "stacked", xLabel?: string, yLabel?: string) - горизонтальные столбцы для рейтингов и длинных подписей
+Series(category: string, values: number[]) - один ряд данных графика
+
+Доли и состав:
+PieChart(labels: string[], values: number[], variant?: "pie" | "donut", appearance?: "circular" | "semiCircular") - круговая/кольцевая диаграмма долей
+RadialChart(labels: string[], values: number[]) - радиальные полосы долей
+SingleStackedBarChart(labels: string[], values: number[]) - одна горизонтальная полоса состава/долей
+Slice(category: string, value: number) - один сектор с подписью и числом
+
+Точечный график:
+ScatterChart(datasets: ScatterSeries[], xLabel?: string, yLabel?: string) - X/Y точечный график корреляций и распределений
+ScatterSeries(name: string, points: Point[]) - именованный набор точек
+Point(x: number, y: number, z?: number) - точка с числовыми координатами
+
+Кнопки и действия:
+Button(label: string, action?: ActionExpression, variant?: "primary" | "secondary" | "tertiary", type?: "normal" | "destructive", size?: "extra-small" | "small" | "medium" | "large") - кнопка действия
+Buttons(buttons: Button[], direction?: "row" | "column") - группа кнопок
+Icon(name: string, category?: string) - иконка lucide по kebab-case имени
+IconButton(name: string, icon: Icon, action?: ActionExpression, variant?: "primary" | "secondary" | "tertiary", size?: "extra-small" | "small" | "medium" | "large", shape?: "square" | "circle") - кнопка-иконка
+
+Списки и продолжения:
+ListBlock(items: ListItem[], variant?: "number" | "image", size?: "default" | "small") - компактный нумерованный или фото-список
+ListItem(title: string, subtitle?: string, image?: {src: string, alt: string}, actionLabel?: string, action?: ActionExpression) - строка ListBlock
+FollowUpBlock(items: FollowUpItem[]) - кликабельные вопросы-продолжения в конце ответа
+FollowUpItem(text: string) - один вопрос-продолжение (по нажатию отправляется в чат)
+
+Разделы и раскладки:
+SectionBlock(sections: SectionItem[], isFoldable?: boolean) - сворачиваемые разделы
+SectionItem(value: string, trigger: string, content: Block[]) - раздел внутри SectionBlock (value - id, trigger - заголовок)
+Tabs(items: TabItem[]) - вкладки для параллельных вариантов или сценариев
+TabItem(value: string, trigger: string, content: Block[]) - вкладка Tabs (value - id, trigger - подпись)
+Accordion(items: AccordionItem[]) - аккордеон со скрываемыми подробностями
+AccordionItem(value: string, trigger: string, content: Block[]) - секция Accordion
+Steps(items: StepsItem[]) - пошаговая инструкция
+StepsItem(title: string, details: string) - один шаг Steps
+Carousel(children: Block[][], variant?: "card" | "sunk") - горизонтальная листаемая карусель карточек
+
+Метки и пары значений:
+TagBlock(tags: string[], size?: "sm" | "md" | "lg") - строка коротких тегов/признаков
+Tag(text: string, icon?: Icon, size?: "sm" | "md" | "lg", variant?: "neutral" | "info" | "success" | "warning" | "danger") - цветной бейдж/метка
+EntityList(rows?: {left: string, right: string, rightVariant?: "text" | "number"}[], size?: "small" | "default", header?: {left: string, right: string, rightVariant?: "text" | "number"}, footer?: {left: string, right: string, rightVariant?: "text" | "number"}) - аккуратный список «параметр - значение»
+
+Разновидности карточек и метрик:
+SnippetCardBlock(items: SnippetCardItem[], layout?: "grid", responsive?: boolean, action?: ActionExpression, gap?: number | string) - сетка компактных карточек фактов (2 в ряд)
+SnippetCardItem(id?: string, lhs: IconText | ImageText, rhs?: Text | BoldText) - карточка SnippetCardBlock (слева иконка/фото с подписью, справа значение)
+OverviewCardBlock(items: OverviewCardItem[], layout?: "grid" | "carousel", responsive?: boolean, action?: ActionExpression, gap?: number | string) - сетка/карусель обзорных карточек с метрикой
+OverviewCardItem(id?: string, top: IconText | ImageText | Text, bottom?: MetricIndicatorInline) - карточка OverviewCardBlock
+ContextCardBlock(items: ContextCardItem[], layout?: "grid" | "carousel", responsive?: boolean, action?: ActionExpression, gap?: number | string) - сетка/карусель тонированных карточек с заголовком или тегом и коротким текстом
+ContextCardItem(id?: string, title: string | Tag, body?: string, bgColor?: "gray", bgImageSrc?: string, bgImageAlt?: string) - карточка ContextCardBlock
+CompositeCardBlock(items: CompositeCardItem[], layout?: "grid" | "carousel", responsive?: boolean, action?: ActionExpression, gap?: number | string) - сетка/карусель составных карточек (шапка, тело из текста/метрик/графиков/списков/тегов, футер с ценой/кнопкой)
+CompositeCardItem(id?: string, header?: IconText | ImageText | ImageTextLarge | Text | Image, body?: Block[], footer?: {price?: BoldText | MetricIndicatorWithStrikethrough, button?: Button}) - карточка CompositeCardBlock
+VisualCardBlock(items: VisualCardItem[], layout?: "grid" | "carousel", responsive?: boolean, action?: ActionExpression, gap?: number | string) - сетка/карусель фото-карточек с фоновым изображением, тегом и крупной подписью
+VisualCardItem(body: BoldText, id?: string, bgImageSrc?: string, tag?: Tag, bgImageAlt?: string) - фото-карточка VisualCardBlock
+Text(variant?: "text" | "number", value: string, subtext?: string, subtextVariant?: "text" | "number" | "metric", size?: "xs" | "sm" | "md" | "lg") - строка текста/числа с подписью
+BoldText(variant?: "text" | "number", value: string, subtext?: string, subtextVariant?: "text" | "number" | "metric", size?: "xs" | "sm" | "md" | "lg") - акцентная жирная строка с подписью
+IconText(icon: Icon, iconVariant?: "neutral" | "info" | "success" | "warning" | "danger" | "inverted" | "filled" | "soft", iconSize?: "xs" | "s" | "m" | "l" | "xl" | "sm" | "md" | "lg", title: string, subtitle?: string, bold?: boolean, layout?: "horizontal" | "vertical") - иконка с заголовком и подзаголовком
+ImageText(src: string, alt?: string, title: string, subtitle?: string, bold?: boolean, layout?: "horizontal" | "vertical", imageSize?: number) - миниатюра с заголовком и подписью
+ImageTextLarge(src: string, alt?: string, title: string, subtitle?: string, bold?: boolean) - широкий баннер над заголовком и подписью
+MetricIndicatorInline(value: string, subtext?: string, trend?: {direction: "up" | "down", value: number}) - ключевая метрика в строку с трендом +/-
+MetricIndicatorWithStrikethrough(value: string, subtext?: string, previousValue?: string, trend?: {direction: "up" | "down", value: number}) - метрика со старым зачёркнутым значением и трендом
+
+Компоненты Докки:
+Stage(title: string, detail?: string, icon?: string) - звено цепочки Flow
+Moment(time: string, title: string, detail?: string) - событие ленты Timeline
+Pick(name: string, detail?: string, image?: string, price?: string, rating?: number | string, why?: string, url?: string) - карточка полки Shelf
+Variant(title: string, detail?: string, pros?: string[], cons?: string[], image?: string, badge?: string, best?: boolean, url?: string) - вариант сравнения Compare
+Ingredient(name: string, qty?: string, unit?: string) - продукт рецепта Recipe
+Cook(text: string, seconds?: number) - шаг рецепта с таймером
+Stat(value: string, label: string, delta?: string) - показатель Stats
+Flow(title: string, items: Stage[]) - цепочка: как устроено, причины, этапы
+Timeline(title: string, items: Moment[]) - события по датам или часам
+Shelf(title: string, items: Pick[]) - полка карточек с фото, нажатие открывает подробности
+Compare(title: string, items: Variant[]) - варианты рядом, лучший выделен
+Recipe(title: string, servings?: number, minutes?: number, image?: string, ingredients: Ingredient[], steps: Cook[]) - рецепт с пересчётом порций и таймерами
+Stats(items: Stat[]) - крупные числа сеткой
+Map([MapPin(название, широта, долгота)]) - интерактивная карта Докки; только известные координаты.
+Действия кнопок: @ToAssistant("сообщение") или @OpenUrl("https://...").
+Картинки задавай только в полях изображений (Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge, фоны карточек, Pick/Variant/Recipe) - подтверждённый https-адрес или короткий поисковый запрос; не вставляй картинки через Markdown.
+</openui_catalog>
+

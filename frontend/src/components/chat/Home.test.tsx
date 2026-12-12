@@ -46,6 +46,9 @@ it('новый чат режима кода: экран есть, поле по�
   expect(container.querySelector('.home-word')?.textContent).toBe('Докки');
   const rows = [...container.querySelectorAll<HTMLElement>('.home-row')];
   expect(rows.map((row) => row.querySelector('b')?.textContent)).toContain('Открыть проект');
+  fireEvent.click(rows.find((row) => row.textContent?.includes('Создать проект'))!);
+  expect(actions.createProject).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain('Новый проект');
   fireEvent.click(rows.find((row) => row.textContent?.includes('Задачи'))!);
   expect(actions.openPage).toHaveBeenCalledWith('mission');
 });

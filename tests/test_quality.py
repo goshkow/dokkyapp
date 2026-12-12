@@ -144,6 +144,11 @@ def test_python_tool_prefers_project_virtualenv(tmp_path):
 
 def test_broken_code_is_caught_repaired_and_verified(env):
     edit(env.runner, "calc.py", "return a + b", "return a - b")
+    import py_compile
+
+    # имитируем pyc от предыдущего запуска при одинаковой метке времени и размере файла
+    stale_time = (env.root / "calc.py").stat().st_mtime
+    py_compile.compile(str(env.root / "calc.py"), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
     blocked = evaluate(env)
     assert not blocked.allow and "qa.run" in blocked.error
     failed = env.runner.run("qa.run", {})
@@ -153,6 +158,7 @@ def test_broken_code_is_caught_repaired_and_verified(env):
     assert "guidance" in failed and failed["attempt"] == 1
     assert not evaluate(env).allow  # проверки упали - завершать рано
     edit(env.runner, "calc.py", "return a - b", "return a + b")
+    os.utime(env.root / "calc.py", (stale_time, stale_time))
     partial = env.runner.run("qa.run", {"checks": [test_result["id"]]})
     # прошла только перезапущенная проверка: остальные шли на старом коде - это ещё не «проверено»
     assert partial["status"] == "passed" and partial["state"] == "verification_pending" and partial["stale"]

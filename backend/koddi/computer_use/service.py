@@ -18,6 +18,7 @@ from pathlib import Path
 
 from koddi.config import app_dir, data_dir, is_packaged_build
 from koddi.policy.account import local_owner, require_chat
+from koddi.computer_use import macos_permissions
 from koddi.storage.db import db, get_setting, set_setting
 
 
@@ -49,10 +50,7 @@ MAX_STDERR = 65536
 MAX_STDIN_BYTES = 10_000
 MAX_STDIN = MAX_STDIN_BYTES
 GUIDE_TOPICS = {"commands-observation", "commands-interaction", "commands-system", "workflows"}
-SETTINGS_LINKS = {
-    "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-    "screen_recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-}
+SETTINGS_LINKS = macos_permissions.SETTINGS_LINKS
 
 # команды без побочных действий над чужими приложениями
 READ_COMMANDS = frozenset({"status", "list-apps", "list-windows", "list-displays", "guide"})
@@ -109,11 +107,20 @@ def sensitive_app(name: str | None) -> bool:
     return bool(name) and normalize_app(name) in SENSITIVE_APPS
 
 
+# разрешения Докки спрашивает сама (macos_permissions): модели остаётся сказать об этом и остановиться
+PERMISSION_HINT = (
+    "Нет системного разрешения, и пользователь его пока не включил. Докки уже показала запрос macOS и ждала. "
+    "Ничего не выясняйте и не обходите сами: не запускайте codesign, osascript, tccutil, System Events, Terminal "
+    "и не просите добавлять в Настройки другие программы. Одной фразой попросите включить «Докки» в "
+    "Настройках - Конфиденциальность и безопасность - Универсальный доступ (для снимков - Запись экрана), "
+    "дождитесь ответа пользователя и только потом повторите команду."
+)
+
 # код agent-desktop -> подсказка модели: что случилось и что делать дальше
 ERROR_HINTS = {
     "STALE_REF": "Интерфейс изменился, ссылка устарела. Сделайте snapshot заново и возьмите свежий ref.",
     "AMBIGUOUS_TARGET": "Под запрос подходит несколько окон или элементов. Вызовите list-windows и повторите с window_id (или уточните запрос).",
-    "PERM_DENIED": "Нет разрешения системы. Не ищите приложения и не открывайте настройки через shell. Попросите пользователя включить Докки в Настройках: Конфиденциальность и безопасность - Универсальный доступ (и Запись экрана для снимков). Если Докки там уже включена, её нужно выключить и включить снова или убрать минусом и добавить заново: после обновления macOS иногда не узнаёт новую версию. Затем повторите команду.",
+    "PERM_DENIED": PERMISSION_HINT,
     "POLICY_DENIED": "Действие запретила политика безопасности. Не обходите её: объясните пользователю, что нужно сделать самому.",
     "APP_NOT_FOUND": "Приложение не найдено или не запущено. Вызовите list-apps, при необходимости launch.",
     "APP_UNRESPONSIVE": "Приложение не отвечает. Подождите (wait) и повторите, либо сообщите пользователю.",
@@ -659,22 +666,28 @@ def end_sessions() -> None:
 atexit.register(end_sessions)
 
 
-PERMISSION_GUIDE_EVERY = 120.0
-_guide_opened_at = [0.0]
+GUIDE_PERMISSIONS = (
+    "## Permissions\n\n"
+    "Докки asks macOS for Accessibility and Screen Recording itself. When a command returns PERM_DENIED, "
+    "Докки has already shown the system prompt and waited for the user. Do not run `permissions --guide`, "
+    "codesign, osascript, tccutil or System Events, and do not ask the user to add Terminal, osascript or "
+    "the agent-desktop binary to System Settings. Tell the user in one sentence to turn on «Докки» and wait.\n\n"
+)
 
 
-def _open_permission_guide(cancel_event: threading.Event, owner: str) -> bool:
-    """Открывает Настройки на нужном разрешении с подсказкой agent-desktop, не чаще раза в 2 минуты."""
-    with _state_lock:
-        now = time.monotonic()
-        if _guide_opened_at[0] and now - _guide_opened_at[0] < PERMISSION_GUIDE_EVERY:
-            return False
-        _guide_opened_at[0] = now
-    try:
-        reply = run_process(["permissions", "--guide"], timeout=15, cancel_event=cancel_event, owner=owner)
-    except (OSError, ValueError):
-        return False
-    return bool(reply.get("ok")) and (reply.get("data") or {}).get("guide") in {"started", "already_running"}
+def _own_permissions(content: str) -> str:
+    """В руководстве agent-desktop разрешения выдаются терминалу и своей подсказкой; у Докки - иначе."""
+    start, end = content.find("## Requirements"), content.find("## What differs on macOS")
+    if start < 0 or end <= start:
+        return content
+    return content[:start] + GUIDE_PERMISSIONS + content[end:]
+
+
+def permission_kind(command: str) -> str:
+    """Какого разрешения не хватило: без Универсального доступа не работает ничего, снимкам нужна ещё Запись экрана."""
+    if command == "screenshot" and macos_permissions.granted(macos_permissions.ACCESSIBILITY):
+        return macos_permissions.SCREEN_RECORDING
+    return macos_permissions.ACCESSIBILITY
 
 
 def cursor_image() -> Path:
@@ -886,11 +899,11 @@ class ComputerSession:
                 content = (reply.get("data") or {}).get("content") if reply.get("ok") else None
                 if not isinstance(content, str):
                     raise ValueError("Руководство agent-desktop недоступно")
-                parts.append(content)
+                parts.append(_own_permissions(content))
             _guide_cache[key] = "\n\n".join(parts)
         return {"ok": True, "command": "guide", "data": {"guide": _guide_cache[key]}}
 
-    def run(self, args: dict) -> dict:
+    def run(self, args: dict, _retry: bool = False) -> dict:
         chat_id = self._check()
         invocation = build_invocation(args)
         try:
@@ -919,7 +932,15 @@ class ComputerSession:
                 self._check()
             finally:
                 _device_lock.release()
-            return self._result(invocation, reply, chat_id, args)
+            result = self._result(invocation, reply, chat_id, args)
+            if result.get("error_code") == "PERM_DENIED" and sys.platform == "darwin" and not _retry:
+                kind = permission_kind(invocation.command)
+                if macos_permissions.ensure(kind, self.cancel_event):
+                    # разрешение включили, пока ждали: повторяем ту же команду, модели искать нечего
+                    return self.run(args, _retry=True)
+                result["permission"] = kind
+                result["settings_opened"] = True
+            return result
         finally:
             if invocation.screenshot_path is not None:
                 _cleanup(invocation.screenshot_path)
@@ -936,9 +957,6 @@ class ComputerSession:
                 ELEVATION_RE.search(message) or ELEVATION_RE.search(str(error.get("suggestion") or ""))
             ):
                 hint, result["needs_elevation"] = ELEVATION_HINT, True
-            if code == "PERM_DENIED" and sys.platform == "darwin" and _open_permission_guide(self.cancel_event, self.owner):
-                result["settings_opened"] = True
-                hint = (hint or "") + " Докки уже открыла нужный раздел Настроек с подсказкой, повторно открывать не нужно."
             if hint:
                 result["hint"] = hint
             if error.get("suggestion"):

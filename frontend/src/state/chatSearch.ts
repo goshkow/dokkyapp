@@ -51,7 +51,7 @@ export function matchRanges(root: Node, query: string): Range[] {
 const messageNode = (id: number | string): HTMLElement | null =>
   document.getElementById('feed')?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(String(id))}"]`) ?? null;
 
-/** Сообщения старше загруженных дочитываются порциями; в окне держится последняя тысяча сообщений. */
+/** Сообщения старше загруженных дочитываются порциями; нужное может лежать далеко, поэтому порции крупнее, чем при прокрутке. */
 async function ensureLoaded(id: number | string, token: number): Promise<boolean> {
   if (typeof id !== 'number') return chat.get().messages.some((item) => item.id === id);
   while (token === request) {
@@ -59,7 +59,7 @@ async function ensureLoaded(id: number | string, token: number): Promise<boolean
     if (messages.some((item) => item.id === id)) return true;
     const first = Number(messages[0]?.id ?? 0);
     if (!first || first < id) return false;
-    await loadOlderLocal();
+    await loadOlderLocal(200);
     if (Number(chat.get().messages[0]?.id ?? 0) === first) return false;
   }
   return false;
@@ -73,6 +73,19 @@ async function waitForNode(id: number | string, token: number): Promise<HTMLElem
     await new Promise((resolve) => requestAnimationFrame(resolve));
   }
   return null;
+}
+
+/** Переход к сообщению из навигации по чату, включая ещё не загруженные страницы. */
+export async function jumpToChatMessage(id: number | string): Promise<void> {
+  const token = ++request;
+  if (!(await ensureLoaded(id, token))) {
+    if (token === request) notify('Это сообщение слишком давнее: в окне показана последняя тысяча сообщений');
+    return;
+  }
+  const node = await waitForNode(id, token);
+  if (!node || token !== request) return;
+  releaseFeed();
+  node.scrollIntoView({ block: 'center' });
 }
 
 async function show(index: number): Promise<void> {

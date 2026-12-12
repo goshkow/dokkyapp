@@ -31,5 +31,7 @@ it('иконка от сайта важнее своей', () => {
   sections.list = [section('cloud', 'data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C%2Fsvg%3E')];
   const { container } = render(<Nav />);
   expect(container.querySelector('#site-section-cloud .surface-icon')).not.toBeNull();
-  expect(container.querySelector('#site-section-cloud svg')).toBeNull();
+  // своя запасная иконка (lucide) не рисуется, только SVG сайта внутри .surface-icon
+  expect(container.querySelectorAll('#site-section-cloud svg')).toHaveLength(1);
+  expect(container.querySelector('#site-section-cloud .surface-icon > svg')).not.toBeNull();
 });

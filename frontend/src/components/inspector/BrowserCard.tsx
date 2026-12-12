@@ -1,14 +1,16 @@
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, Monitor, RotateCcwSquare, RotateCw, Smartphone, Tablet, X } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react';
 import { openExternal } from '../../lib/external';
-import { closeBrowser, fitBrowser, pickBrowser, sendBrowserInput, useBrowser, watchBrowser } from '../../state/browser';
+import { closeBrowser, pickBrowser, sendBrowserInput, setBrowserDevice, useBrowser, watchBrowser } from '../../state/browser';
 
 const SPECIAL_KEYS = new Set(['Enter', 'Backspace', 'Delete', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
 const BUTTONS = ['left', 'middle', 'right'] as const;
 // имя клавиши для Playwright: буквы, цифры и именованные клавиши; остальное (знаки) идёт текстом
 const KEY_NAME = /^(?:[A-Za-z0-9]|F\d{1,2}|Enter|Backspace|Delete|Tab|Escape|Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown)$/;
 
-/** Живое окно страницы, которую открыл агент или пользователь: размер страницы повторяет панель, мышь и клавиатура идут в страницу. */
+const DEVICES = [['desktop', 'Компьютер', Monitor], ['tablet', 'Планшет', Tablet], ['phone', 'Телефон', Smartphone]] as const;
+
+/** Живое окно страницы, которую открыл агент или пользователь: экран тот же, что у агента, в панели он уменьшен целиком, как в DevTools. */
 export function BrowserView({ active }: { active: boolean }) {
   const sessions = useBrowser((s) => s.sessions);
   const current = useBrowser((s) => s.active);
@@ -17,29 +19,20 @@ export function BrowserView({ active }: { active: boolean }) {
   const [address, setAddress] = useState('');
   const editing = useRef(false);
   const stage = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState({ width: 0, height: 0 });
   const lastMove = useRef(0);
   const wheel = useRef({ dx: 0, dy: 0, x: 0.5, y: 0.5, timer: 0 });
 
   useEffect(() => (active ? watchBrowser() : undefined), [active]);
   useEffect(() => { if (frame && !editing.current) setAddress(frame.url); }, [frame?.url]);
 
-  // страница подстраивается под размер окна в панели, как обычный браузер
   useEffect(() => {
     const node = stage.current;
-    if (!active || !node || current === null) return;
-    let timer = 0;
-    const fit = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        const { width, height } = node.getBoundingClientRect();
-        if (width >= 200 && height >= 200) fitBrowser(width, height);
-      }, 200);
-    };
-    const observer = new ResizeObserver(fit);
+    if (!node) return undefined;
+    const observer = new ResizeObserver(() => setRoom({ width: node.clientWidth, height: node.clientHeight }));
     observer.observe(node);
-    fit();
-    return () => { observer.disconnect(); window.clearTimeout(timer); };
-  }, [active, current, sessions.length > 0]);
+    return () => observer.disconnect();
+  }, [sessions.length > 0]);
 
   if (!sessions.length) {
     return (
@@ -51,6 +44,8 @@ export function BrowserView({ active }: { active: boolean }) {
     );
   }
 
+  // крупнее настоящего размера не растягиваем, а рамку оставляем и у экрана во всю ширину
+  const scale = frame && room.width ? Math.min(1, (room.width - 16) / frame.width, (room.height - 16) / frame.height) : 0;
   const place = (event: MouseEvent<HTMLElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     return { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height };
@@ -133,10 +128,21 @@ export function BrowserView({ active }: { active: boolean }) {
         )}
         {current !== null && <button type="button" className="icon-button" title="Закрыть страницу" aria-label="Закрыть страницу" onClick={() => void closeBrowser(current)}><X aria-hidden="true" /></button>}
       </form>
+      <div className="browser-devices" role="group" aria-label="Экран страницы">
+        {DEVICES.map(([id, label, Icon]) => (
+          <button key={id} type="button" className="icon-button" title={label} aria-label={label} aria-pressed={frame?.device === id} onClick={() => setBrowserDevice(id)}><Icon aria-hidden="true" /></button>
+        ))}
+        {(frame?.device === 'phone' || frame?.device === 'tablet') && (
+          <button type="button" className="icon-button" title="Повернуть экран" aria-label="Повернуть экран" onClick={() => setBrowserDevice(frame.device, frame.width < frame.height)}><RotateCcwSquare aria-hidden="true" /></button>
+        )}
+        {frame && <span className="browser-size">{frame.width} × {frame.height}{scale > 0 && scale < 0.995 ? ` · ${Math.round(scale * 100)}%` : ''}</span>}
+      </div>
       <div ref={stage} className="browser-stage" tabIndex={0} role="application" aria-label="Страница в браузере" onKeyDown={(event) => void onKey(event)}>
         {frame ? (
           <img
             className="browser-frame"
+            data-device={frame.device}
+            style={scale > 0 ? { width: Math.round(frame.width * scale), height: Math.round(frame.height * scale) } : undefined}
             src={frame.src}
             alt={frame.title || frame.url}
             draggable={false}

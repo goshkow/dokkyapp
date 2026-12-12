@@ -41,6 +41,8 @@ export interface DialogField {
   placeholder?: string;
   required?: boolean;
   options?: { value: string | number; label: string }[];
+  /** Эти пункты сразу завершают диалог, чтобы открыть следующее действие. */
+  instantValues?: string[];
 }
 
 export interface DialogRequest {

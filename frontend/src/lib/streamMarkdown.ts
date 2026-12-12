@@ -1,4 +1,5 @@
 /* Сверка узлов и плавное появление слов, перенесено с mini_app/assets/app.js сайта Докки. */
+import { dokkyUiAttach } from './dokkyUi';
 import { renderMarkdown } from './markdown';
 
 export interface StreamHooks {
@@ -125,7 +126,7 @@ function wrapWords(root: HTMLElement, fromOffset: number): void {
 
 function paint(target: HTMLElement, text: string, job: Job): void {
   const draft = document.createElement('div');
-  renderMarkdown(draft, text, false, { streaming: true });
+  renderMarkdown(draft, text, false, { streaming: true, owner: target });
   const previous = job.text ?? target.textContent ?? '';
   const next = draft.textContent ?? '';
   let common = 0;
@@ -143,6 +144,8 @@ function paint(target: HTMLElement, text: string, job: Job): void {
       word.animate(FRAMES, { duration: 520, fill: 'both' }).finished.then((animation) => animation.cancel()).catch(() => undefined);
     }
   });
+  // сверка убрала живые блоки из пустых мест черновика: возвращаем их на места
+  dokkyUiAttach(target);
   for (const { node, left } of positions) {
     if (node.isConnected && Math.abs(node.scrollLeft - left) > 0.5) node.scrollLeft = left;
   }

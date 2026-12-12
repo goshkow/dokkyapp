@@ -10,7 +10,7 @@ import { actionIcon } from '../ui/DokkyIcons';
 import { Popover } from '../ui/Popover';
 import { Sentinel } from '../ui/Sentinel';
 import { ChatState } from './ChatState';
-import { SurfaceIcon } from './Nav';
+import { SurfaceIcon } from './SurfaceIcon';
 
 interface MenuState {
   chat: SurfaceChat;

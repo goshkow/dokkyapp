@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import time
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -485,7 +486,17 @@ def run(runner, checks: list[Check], *, timeout: int = DEFAULT_TIMEOUT) -> list[
         command = check.argv[1] if check.argv[0] == "__shell__" else _shell_join(check.argv)
         started = time.monotonic()
         try:
-            outcome = runner.run_process(_check_shell_argv(command), cwd, min(left, timeout))
+            if check.tool == "pytest" and check.argv[0] != "__shell__":
+                # при быстрой правке того же размера Python может принять старый pyc за актуальный
+                with tempfile.TemporaryDirectory(prefix="dokky-pytest-") as cache:
+                    if os.name == "nt":
+                        quoted = cache.replace("'", "''")
+                        prefix = f"$env:PYTHONPYCACHEPREFIX='{quoted}'; $env:PYTHONDONTWRITEBYTECODE='1'; "
+                    else:
+                        prefix = f"PYTHONPYCACHEPREFIX={shlex.quote(cache)} PYTHONDONTWRITEBYTECODE=1 "
+                    outcome = runner.run_process(_check_shell_argv(prefix + command), cwd, min(left, timeout))
+            else:
+                outcome = runner.run_process(_check_shell_argv(command), cwd, min(left, timeout))
         except OSError as exc:
             outcome = {"spawn_error": True, "stderr": str(exc)}
         results.append({**classify(check, outcome, root), "duration_seconds": round(time.monotonic() - started, 1)})

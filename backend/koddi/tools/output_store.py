@@ -73,6 +73,15 @@ def save_tool_output(turn_id: int, message_id: int, sequence: int, content: str)
     return {"output_id": output_id, "output_file": str(path), "size_bytes": path.stat().st_size}
 
 
+def save_compaction_output(turn_id: int, message_id: int, content: str, staged: dict) -> str:
+    """Готовит оригинал для записи в одной транзакции с новой ссылкой."""
+    from secrets import randbelow
+
+    output_id = f"out_{turn_id}_{message_id}_{10**17 + randbelow(9 * 10**17)}"
+    staged[output_id] = (turn_id, message_id, content, len(content.encode("utf-8")))
+    return output_id
+
+
 def read_tool_output(
     output_id: str,
     turn_id: int | None,
@@ -98,8 +107,27 @@ def read_tool_output(
         or source["chat_id"] != message["chat_id"]
     ):
         raise ValueError("Результат недоступен в этом чате")
+    from koddi.policy.account import require_chat
+
+    require_chat(current["chat_id"])
     if offset < 0 or not 1 <= max_chars <= 8000:
         raise ValueError("Некорректный диапазон результата")
+    if cancel_event is not None and cancel_event.is_set():
+        return {"ok": False, "cancelled": True}
+    if int(output_id.rsplit("_", 1)[1]) >= 10**17:
+        with db() as conn:
+            archived = conn.execute(
+                "SELECT substr(content,?,?),size_bytes FROM compaction_archives WHERE output_id=? AND chat_id=?",
+                (offset + 1, max_chars + 1, output_id, current["chat_id"]),
+            ).fetchone()
+        if archived:
+            text = archived[0]
+            return {
+                "ok": True, "output_id": output_id, "source_turn_id": source_turn,
+                "offset": offset, "content": text[:max_chars], "size_bytes": archived[1],
+                "next_offset": offset + max_chars if len(text) > max_chars else None,
+                "eof": len(text) <= max_chars,
+            }
     if not path.is_file():
         raise ValueError("Сохранённый результат не найден")
     skipped = 0

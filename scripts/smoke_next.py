@@ -194,8 +194,8 @@ def scenario_requests_queue_plan():
         check(page.locator("#local-queue .queue-row").count() == 1, "очередь запросов")
         check("1 в очереди" in page.locator("#local-queue .queue-header").inner_text(), "заголовок очереди считает запросы")
         page.screenshot(path=str(Path(__file__).resolve().parents[1] / "_screens" / "queue-and-approval.png"))
-        # «выполнить сейчас»: запрос встаёт первым и очередь продолжается
-        page.click("#local-queue .queue-row button[aria-label='Выполнить сейчас']")
+        # «отправить сейчас»: запрос встаёт первым и очередь продолжается
+        page.click("#local-queue .queue-row button[aria-label='Отправить сейчас']")
         page.wait_for_timeout(500)
         check(any(c[0] == "POST" and c[1] == "/api/chats/1/queue/1/promote" for c in api.calls) and any(c[0] == "POST" and c[1] == "/api/chats/1/queue/resume" for c in api.calls), "запрос из очереди не запущен сейчас")
         check(page.locator("#live-plan .live-plan-count").inner_text().endswith("из 2"), "план в ленте")
@@ -314,6 +314,12 @@ def scenario_permission_modes():
 
 def scenario_inspector():
     api = development_api()
+    api.extra["/api/chats/1/subagents"] = lambda *_: {"agents": [
+        {"id": 8, "title": "Проверка", "status": "completed", "summary": "Проверка завершена"}
+    ]}
+    api.extra["/api/chats/1/messages/timeline"] = lambda *_: {"items": [
+        {"id": 1, "content": "Первый запрос", "created_at": ""}
+    ], "before": None}
     # лента должна прокручиваться, иначе полосы нет
     api.extra["/api/chats/1/messages"] = lambda m, p, b, q: [{"id": i, "role": "user" if i % 2 else "assistant", "content": "Строка сообщения. " * 40, "metadata": {}} for i in range(1, 15)]
     with browser_page(api) as page:
@@ -350,6 +356,14 @@ def scenario_inspector():
         page.click("#card-plan .card-head")
         page.wait_for_timeout(700)
         check(page.locator("#task-plan .plan-list li").count() == 2, "план в панели")
+        page.click("#task-plan summary:has-text('Проверка')")
+        page.wait_for_selector("#task-plan p:has-text('Проверка завершена')")
+        page.click("#task-plan summary:has-text('История запросов')")
+        page.click("#task-plan button:has-text('Первый запрос')")
+        page.wait_for_function("""() => {
+            const node = document.querySelector('#feed [data-message-id="1"]');
+            return node && node.getBoundingClientRect().top < innerHeight && node.getBoundingClientRect().bottom > 0;
+        }""")
         # блоки переставляются перетаскиванием за заголовок: «План» наверх, порядок уходит в настройки
         page.click("#card-plan .card-head")
         page.wait_for_timeout(600)
@@ -438,18 +452,23 @@ def scenario_quality_card():
         card = page.locator("#inspector-quality.open")
         check(card.count() == 1, "карточка «Качество» открыта")
         text = card.inner_text()
-        check("Make It Right" in text and "red подтверждён" in text and "строгое сравнение" in text, f"стадия и red/green: {text[:300]}")
+        check("Есть что исправить" in text and "надёжность тестов" in text, f"итог одной фразой: {text[:200]}")
+        check(page.locator(".quality-gate").count() == 0, "подробности сначала свёрнуты")
+        page.click(".quality-more > summary")
+        page.wait_for_timeout(500)
+        text = card.inner_text()
+        check("Приводит в порядок" in text and "ошибка повторена тестом" in text and "строгое сравнение" in text, f"стадия и проверки: {text[:300]}")
         statuses = page.eval_on_selector_all(".quality-gate", "els => els.map(e => [e.querySelector('strong').textContent, e.dataset.status])")
-        check(statuses == [["CRAP", "unavailable"], ["Дубли", "skipped"], ["Мутации", "failed"]], f"порядок и статусы гейтов: {statuses}")
-        check("не измерен" in text and "пропущен" in text and "провал" in text, "разные статусы подписаны по-разному")
-        check("убито 5 из 6, выжило 1" in text and "> (survived)" in text, f"число и находка мутаций: {text[:500]}")
+        check(statuses == [["Сложный код без тестов", "unavailable"], ["Повторы кода", "skipped"], ["Надёжность тестов", "failed"]], f"порядок и статусы гейтов: {statuses}")
+        check("не измерено" in text and "не понадобилось" in text and "есть замечания" in text, "разные статусы подписаны по-разному")
+        check("тесты заметили 5 из 6 поломок" in text and "тесты не заметили" in text, f"число и находка мутаций: {text[:500]}")
         check("ПРЕДЛОЖЕНИЕ - не применено" in text and "правлю условие" in text, "предложение слоёв и журнал решений")
         page.screenshot(path=str(screens / "quality-card.png"))
         page.click(".quality-finding .quality-decide button:has-text('Принять')")
         page.wait_for_timeout(500)
         posts = [c[2] for c in api.calls if c[0] == "POST" and c[1] == "/api/projects/1/quality/decision"]
         check(posts == [{"gate": "mutation", "key": "calc.py|grade|1", "decision": "accepted"}], f"решение человека: {posts}")
-        check("принято человеком" in page.locator(".quality-finding").inner_text(), "решение видно в находке")
+        check("принято" in page.locator(".quality-finding").inner_text(), "решение видно в находке")
         page.click(".quality-actions .quality-heat")
         page.wait_for_timeout(500)
         check(any(c[1] == "/api/projects/1/quality/heatmap" for c in api.calls), "тепловая карта загружена")
@@ -814,7 +833,7 @@ def scenario_audit_items():
         # бренд и заголовок
         brand = page.evaluate("[parseFloat(getComputedStyle(document.querySelector('.brand')).fontSize), getComputedStyle(document.querySelector('.brand')).fontFamily]")
         check(brand[0] == 17 and "Unbounded" in brand[1], f"бренд: 17 px и шрифт Unbounded: {brand}")
-        check(page.evaluate("document.querySelector('#scope-toggle').getAttribute('aria-pressed')") == "true", "«Code» должен быть включён в разработке")
+        check(page.evaluate("document.querySelector('#mode-code').getAttribute('aria-checked')") == "true", "«Код» должен быть выбран в разработке")
         # проекты и порядок запоминаются между запусками
         page.click("text=demo-app")
         page.wait_for_timeout(500)
@@ -848,14 +867,16 @@ def scenario_sidebar_search_reorder():
         page.keyboard.press("Escape")
         page.wait_for_timeout(500)
         check(page.locator(".chat-row").count() >= 3 and page.locator("#chat-search-row[data-open]").count() == 0, "поиск не закрылся по Escape")
-        before = page.locator(".project-group[data-open] .chat-row .chat-item").all_inner_texts()
-        page.drag_and_drop(".project-group[data-open] .chat-row >> nth=1", ".project-group[data-open] .chat-row >> nth=0", target_position={"x": 40, "y": 3})
+        # папки раскрыты сразу, порядок проверяем внутри первой
+        group = ".project-group[data-open] >> nth=0 >>"
+        before = page.locator(f"{group} .chat-row .chat-item").all_inner_texts()
+        page.drag_and_drop(f"{group} .chat-row >> nth=1", f"{group} .chat-row >> nth=0", target_position={"x": 40, "y": 3})
         page.wait_for_timeout(500)
-        after = page.locator(".project-group[data-open] .chat-row .chat-item").all_inner_texts()
+        after = page.locator(f"{group} .chat-row .chat-item").all_inner_texts()
         check(after == before[::-1], f"порядок не изменился: {before} -> {after}")
         page.reload()
         page.wait_for_timeout(1500)
-        check(page.locator(".project-group[data-open] .chat-row .chat-item").all_inner_texts() == after, "порядок чатов не запомнился")
+        check(page.locator(f"{group} .chat-row .chat-item").all_inner_texts() == after, "порядок чатов не запомнился")
         # «Ещё» только раскрывает список и не открывает страниц
         page.click("#side-more")
         page.wait_for_timeout(400)
@@ -922,8 +943,8 @@ def scenario_shell_rules():
         page.click("#toggle-left")
         page.wait_for_timeout(600)
         # шапка: название и кнопки на одной линии, у верха ленты затухания нет
-        line = page.evaluate("(() => { const t = document.querySelector('#title').getBoundingClientRect(), b = document.querySelector('#toggle-left').getBoundingClientRect(), s = document.querySelector('.brand-word').getBoundingClientRect(); return [t.top + t.height / 2, b.top + b.height / 2, s.top + s.height / 2]; })()")
-        check(abs(line[0] - line[1]) <= 2 and abs(line[2] - line[1]) <= 3, f"шапка не на одной линии: {line}")
+        line = page.evaluate("(() => { const t = document.querySelector('#title').getBoundingClientRect(), b = document.querySelector('#toggle-left').getBoundingClientRect(), s = document.querySelector('.mode-switch').getBoundingClientRect(); return [t.top + t.height / 2, b.top + b.height / 2, s.top + s.height / 2]; })()")
+        check(abs(line[0] - line[1]) <= 2 and abs(line[2] - line[1]) <= 1, f"шапка не на одной линии: {line}")
         fade = page.evaluate("(() => { const f = document.querySelector('.chat-edge-fade-bottom'); const c = document.getElementById('composer'); return [getComputedStyle(f).opacity, f.getBoundingClientRect().height, c.getBoundingClientRect().height]; })()")
         # у конца ленты затухания нет и текст ему не мешает, с прокруткой оно вырастает на всю высоту поля
         check(fade[0] == "0", f"затухание закрывает текст у конца ленты: {fade}")
@@ -1004,10 +1025,10 @@ def scenario_long_chat_list():
         page.wait_for_timeout(400)
         check(page.evaluate("document.querySelector('.side-top').classList.contains('is-scrolled')"), "затемнение под шапкой не появилось при прокрутке")
         check(page.locator("#new-chat").is_visible() and page.locator("#connection-badge").is_visible(), "нижний блок меню не виден")
-        # «Code» переключает режим сразу, без анимации меню
-        page.click("#scope-toggle")
+        # «Код» переключает режим сразу, без анимации меню
+        page.click("#mode-code")
         page.wait_for_timeout(200)
-        check(page.evaluate("document.querySelector('#scope-toggle').getAttribute('aria-pressed')") == "true", "«Code» не включил разработку")
+        check(page.evaluate("document.querySelector('#mode-code').getAttribute('aria-checked')") == "true", "«Код» не включил разработку")
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
@@ -1030,8 +1051,12 @@ def scenario_tiles_library_media_auth():
     with browser_page(cloud, viewport=(1200, 800)) as page:
         page.route("**/files/file_*/content", lambda route: route.fulfill(status=200, content_type="image/png", body=pixel))
         page.wait_for_timeout(1500)
-        check(page.locator("#left .side-tiles > .side-tile").count() == 3 and page.locator("#side-more").count() == 0, "в режиме чата три плитки и нет «Ещё»")
-        check(page.locator(".mode-badge").inner_text() == "Чат", "подпись режима в чате")
+        check(page.locator("#left .side-tiles > .side-tile").count() == 2 and page.locator("#side-more").count() == 0, "в режиме чата две плитки и нет «Ещё»")
+
+        def mode():
+            return page.evaluate("document.querySelector('.mode-switch [aria-checked=true]').id")
+
+        check(mode() == "mode-chat", "в чате выбран «Чат»")
         # в списке чатов полосы нет, но он прокручивается
         before = page.evaluate("document.querySelector('.sidebar-scroll').scrollTop")
         page.mouse.move(150, 400)
@@ -1051,17 +1076,25 @@ def scenario_tiles_library_media_auth():
         src = page.evaluate("document.querySelector('.message-body img')?.getAttribute('src') ?? document.querySelector('.turn-message.assistant')?.innerHTML.slice(0, 700) ?? 'нет сообщения'")
         check("files/file_abc/content" in src and "dokky:media" not in src, f"картинка app/1 не подставилась: {src!r}")
         check(page.locator(".product-card").count() == 1 and "Товар один" in page.locator(".product-card").inner_text(), "карусель товаров не показана")
-        # плитка режима переключает разработку, «Ещё» есть только когда плитки не помещаются
-        page.click("#scope-toggle")
-        page.wait_for_timeout(400)
-        check(page.locator(".mode-badge").inner_text() == "Code" and page.locator("#side-more").count() == 1, "в разработке подпись Code и «Ещё»")
-        # плашка режима сама переключает режим
-        page.click(".mode-badge")
-        page.wait_for_timeout(400)
-        check(page.locator(".mode-badge").inner_text() == "Чат", "плашка режима не вернула в чат")
-        page.click(".mode-badge")
-        page.wait_for_timeout(400)
-        check(page.locator(".mode-badge").inner_text() == "Code", "плашка режима не включила разработку")
+        # переключатель в шапке меню; «Ещё» есть только когда плитки не помещаются
+        page.click("#mode-code")
+        page.wait_for_timeout(900)
+        check(mode() == "mode-code" and page.locator("#side-more").count() == 1, "в разработке выбран «Код» и есть «Ещё»")
+        # выбранная половина ничего не делает
+        page.click("#mode-code")
+        page.wait_for_timeout(300)
+        check(mode() == "mode-code", "нажатие на выбранный режим его сменило")
+        # капсулу можно перетащить
+        box = page.locator(".mode-switch").bounding_box()
+        page.mouse.move(box["x"] + 70, box["y"] + 15)
+        page.mouse.down()
+        page.mouse.move(box["x"] + 30, box["y"] + 15, steps=5)
+        page.mouse.up()
+        page.wait_for_timeout(900)
+        check(mode() == "mode-chat" and page.locator("#side-more").count() == 0, "перетаскивание капсулы не вернуло в чат")
+        page.click("#mode-code")
+        page.wait_for_timeout(900)
+        check(mode() == "mode-code", "переключатель не включил разработку")
         # полоса ширины горит только на самой ручке
         resizer = page.locator(".panel-resizer[data-side=left]")
         edge = resizer.bounding_box()
@@ -1090,7 +1123,7 @@ def scenario_par_login():
 
     def start(method, path, body, query):
         state["n"] += 1
-        return {"authorize_url": f"https://dokky.goshkow.com/oauth/authorize?client_id=dokky-app&request_uri=urn%3Aattempt%3A{state['n']}", "expires_in": 600}
+        return {"authorize_url": f"https://dokky.dev/oauth/authorize?client_id=dokky-app&request_uri=urn%3Aattempt%3A{state['n']}", "expires_in": 600}
 
     api.extra["/api/dokky/session"] = lambda m, p, b, q: api.session() if state["authed"] else {"authenticated": False, "internal_test": False}
     api.extra["/api/dokky/auth/start"] = start
@@ -1428,7 +1461,7 @@ def scenario_settings_overhaul():
         page.click(".plan-detail.active .plan-buy")
         page.wait_for_selector("dialog.payment-window[open] .payment-body[data-stage=waiting]", timeout=5000)
         check(mock.created and mock.created[0] == {"intent": "plan", "plan": "ultra", "return_app": "koddi"}, f"запрос ссылки: {mock.created}")
-        check(page.evaluate("window.__opened") == ["https://dokky.goshkow.com/pay/" + "A" * 43], "ссылка на оплату не открылась в браузере")
+        check(page.evaluate("window.__opened") == ["https://dokky.dev/pay/" + "A" * 43], "ссылка на оплату не открылась в браузере")
         mock.finish("paid")
         page.wait_for_selector("dialog.payment-window .payment-body[data-stage=paid]", timeout=9000)
         check("Ultra" in page.locator(".payment-body h2").inner_text(), "после оплаты нет итога")
@@ -1451,7 +1484,7 @@ def scenario_settings_overhaul():
         page.wait_for_selector("text=Не удалось загрузить планы", timeout=5000)
         page.click("text=Открыть сайт")
         page.wait_for_timeout(300)
-        check(page.evaluate("window.__opened") == ["https://dokky.goshkow.com/"], "сайт для оплаты не открылся")
+        check(page.evaluate("window.__opened") == ["https://dokky.dev/"], "сайт для оплаты не открылся")
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
@@ -1777,7 +1810,7 @@ def scenario_tasks_automations_skills_pages():
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
-SITE = "https://dokky.goshkow.com"
+SITE = "https://dokky.dev"
 # подменная страница сайта для режима чата: говорит по протоколу dokky/docs/APP_SURFACE.md и записывает команды
 SURFACE_PAGE = """<!doctype html><meta charset="utf-8"><body style="margin:0;background:#202020">
 <script>
@@ -1854,7 +1887,7 @@ def scenario_site_surface():
         check(page.locator("[data-settings-section=billing][aria-current=page]").count() == 1, "оплата со страницы - своя оплата приложения")
         page.click("button[aria-label='Закрыть настройки']")
         # режим кода: свой чат, а чаты других компьютеров - свёрнутым списком
-        page.click("#scope-toggle")
+        page.click("#mode-code")
         page.wait_for_timeout(700)
         check(page.locator(".site-surface").is_hidden() and page.locator("#composer").count() == 1, "в режиме кода свой чат")
         check(page.locator(".remote-chats").count() == 1 and page.locator(".remote-chats .chat-row").count() == 0, "список других компьютеров свёрнут")
@@ -1890,9 +1923,9 @@ def scenario_chat_without_project():
         page.wait_for_timeout(1200)
         # чат служебной папки (её нет среди проектов) и прежний чат без проекта - в «Недавнем»
         api.local_chats.append({"id": 51, "title": "Заметки в Документах", "mode": "development", "model": "dokky-code", "project_id": 99, "updated_at": "2026-10-12T09:00:00+00:00"})
-        page.click("#scope-toggle")
+        page.click("#mode-chat")
         page.wait_for_timeout(300)
-        page.click("#scope-toggle")
+        page.click("#mode-code")
         page.wait_for_timeout(700)
         recent = page.locator(".recent-chats .chat-item").all_inner_texts()
         check("Заметки в Документах" in recent and "Идеи для улучшения" in recent, f"чаты без проекта в «Недавнем»: {recent}")
@@ -2144,7 +2177,39 @@ def scenario_git_search_palette():
     check(not api.unexpected, f"лишние запросы: {api.unexpected}")
 
 
+def scenario_choose_existing_folder():
+    for existing in (False, True):
+        api = development_api()
+        changed = []
+
+        def update(method, path, body, query):
+            if method == "PATCH":
+                changed.append(body)
+            return {**api.local_chats[0], **(body or {})}
+
+        folder = {"id": 3, "name": "new-folder", "path": "C:/Projects/new-folder"}
+        api.extra["/api/chats/1"] = update
+        api.extra["/api/projects"] = lambda m, p, b, q: folder if m == "POST" else api.projects
+        with browser_page(api) as page:
+            if existing:
+                open_chat(page)
+            else:
+                page.wait_for_selector(".home-row:has-text('Создать проект')")
+            page.click("#workspace-selector")
+            page.click("dialog[open] [role=combobox]")
+            page.wait_for_selector("[role=listbox]:visible [role=option]")
+            options = page.locator("[role=listbox]:visible [role=option]").all_text_contents()
+            check(options[0] == "Новый проект…" and options[1].startswith("Без проекта") and "demo-app" in options, str(options))
+            page.click("[role=option]:has-text('Новый проект…')")
+            page.fill("dialog[open] input", folder["path"])
+            page.click("dialog[open] button:has-text('Открыть')")
+            page.wait_for_selector("#workspace-selector:has-text('new-folder')")
+            check(changed == ([{"project_id": 3}] if existing else []), str(changed))
+            check(not page.errors, str(page.errors))
+
+
 SCENARIOS = [
+    scenario_choose_existing_folder,
     scenario_git_search_palette,
     scenario_update_notice, scenario_update_busy_agent,
     scenario_boot_and_open, scenario_send_stream, scenario_repeated_sends_do_not_leak, scenario_requests_queue_plan, scenario_agent_questions_and_diff_layout, scenario_permission_modes, scenario_inspector, scenario_project_map, scenario_quality_card,

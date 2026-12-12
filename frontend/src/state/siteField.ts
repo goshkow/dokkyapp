@@ -5,7 +5,8 @@
  * Протокол - dokky/docs/APP_SURFACE.md, команды field-*.
  */
 import { exposeActions, isMirror, remote } from '../lib/mirror';
-import { composer } from './composer';
+import { CHAT_LIMIT } from '../lib/messageLimit';
+import { composer, draftFits } from './composer';
 import { notify } from './overlay';
 import { command, onSiteField, surface } from './surface';
 
@@ -25,7 +26,7 @@ function pushText(): void {
 /** Отправка из поля приложения: сначала свежий текст, потом кнопка страницы (сообщения фрейму идут по порядку). */
 export function sendToSite(): void {
   pushText();
-  if (surface.get().siteField?.disabled) return;
+  if (surface.get().siteField?.disabled || !draftFits(CHAT_LIMIT)) return;
   command('field-send');
 }
 

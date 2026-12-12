@@ -185,6 +185,26 @@ class RemoteAIClient:
 
             client.headers["Authorization"] = "Bearer " + await dokky.access_token()
 
+    async def _renew_token(self, client, identity) -> None:
+        """Токен не принят: берёт новый, если его ещё не обновил параллельный запрос того же аккаунта."""
+        from koddi.dokky.client import LEGACY_CLIENT_ID, DokkyError, dokky
+
+        async with dokky.lock:
+            if identity is not None:
+                from koddi.dokky.coding import check_owner
+
+                check_owner(identity)
+            value = dokky.store.load()
+            if not value:
+                raise DokkyError("Войдите с помощью Докки", 401, "invalid_token")
+            sent = client.headers.get("Authorization", "").removeprefix("Bearer ")
+            if value.get("access_token") == sent:
+                await dokky.tokens(
+                    {"grant_type": "refresh_token", "refresh_token": value["refresh_token"]},
+                    client_id=value.get("client_id") or LEGACY_CLIENT_ID,
+                )
+        await self.authorize(client)
+
     async def models(self) -> list[dict]:
         try:
             async with self._client() as client:
@@ -288,13 +308,15 @@ class RemoteAIClient:
                     body = unresolved["body"]
                     wire_tools = body.get("tools", [])
                     coding["tools"] = wire_tools
-                elif coding["messages"] and not coding["tools"] and wire_tools:
-                    raise RemoteAIError(
-                        "Набор инструментов этого диалога изменился. Создайте новый чат."
-                    )
                 else:
-                    # схемы и их порядок закреплены за сессией: при расхождении берутся закреплённые, ход не обрывается
-                    wire_tools = coding["tools"] or wire_tools
+                    # схемы нового хода выбирает оркестратор. После восстановления у старых чатов
+                    # бывает история без схем. API принимает их в том же session_id.
+                    if coding["tools"] == wire_tools:
+                        wire_tools = coding["tools"]
+                    # не подменяем имена новых функций внутри уже принятого system
+                    if (coding["messages"] and messages and messages[0].get("role") == "system"
+                            and messages[0] == coding["messages"][0]):
+                        wire_messages[0] = deepcopy(messages[0])
                     coding["tools"] = wire_tools
                     checkpoint = (options or {}).get("_context_checkpoint") is True
                     try:
@@ -344,7 +366,18 @@ class RemoteAIClient:
                 from koddi.dokky.coding import check_owner
 
                 check_owner(identity)
-            await self.authorize(client)
+            for attempt in range(DOKKY_RETRIES + 1):
+                try:
+                    await self.authorize(client)
+                    break
+                except RuntimeError as exc:
+                    if not getattr(exc, "retryable", False):
+                        raise
+                    if attempt >= DOKKY_RETRIES:
+                        raise RemoteAIError(UNAVAILABLE_TEXT, code="ai_unavailable") from exc
+                    delay = _backoff(attempt, float(exc.retry_after))
+                    yield _retrying(attempt, DOKKY_RETRIES, delay, exc.code)
+                    await asyncio.sleep(delay)
             if identity is not None:
                 check_owner(identity)
             request_key = str(uuid.uuid4())
@@ -366,6 +399,7 @@ class RemoteAIClient:
             recovered_history = False
             recovered_session = False
             encoded_body = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            refreshed = False
             retries = DOKKY_RETRIES
             while attempt < retries:
                 attempt += 1
@@ -707,6 +741,7 @@ class RemoteAIClient:
                         discard_pending(chat_id, request_key)
                         previous = coding["messages"]
                         coding = await recover(chat_id)
+                        coding["tools"] = wire_tools
                         recovered_history = True
                         try:
                             wire_messages = rebase_pending(previous, wire_messages, coding["messages"])
@@ -739,29 +774,22 @@ class RemoteAIClient:
                         recovered_session = True
                         attempt = -1
                         continue
-                    if exc.code == "invalid_token" and attempt == 0:
-                        from koddi.dokky.client import dokky, LEGACY_CLIENT_ID
-
-                        async with dokky.lock:
-                            if identity is not None:
-                                check_owner(identity)
-                            value = dokky.store.load()
-                            if not value:
-                                raise
-                            sent = client.headers.get("Authorization", "").removeprefix("Bearer ")
-                            # параллельный запрос мог уже обновить токен того же аккаунта
-                            if value.get("access_token") == sent:
-                                await dokky.tokens(
-                                    {
-                                        "grant_type": "refresh_token",
-                                        "refresh_token": value["refresh_token"],
-                                    },
-                                    client_id=value.get("client_id") or LEGACY_CLIENT_ID,
-                                )
-                        await self.authorize(client)
-                        if received:
-                            yield {"reset": True}
-                        continue
+                    if exc.code == "invalid_token":
+                        try:
+                            await self._renew_token(client, identity)
+                        except DokkyError as failure:
+                            # вход действительно закончился - дальше только войти снова; сбой связи пройдёт сам
+                            if not failure.retryable:
+                                raise exc if failure.code == "invalid_token" else failure
+                        else:
+                            if not refreshed:
+                                refreshed = True
+                                attempt -= 1
+                                if received:
+                                    yield {"reset": True}
+                                continue
+                        # новый токен сервер тоже не принял: так бывает при его перезапуске, ждём как при любом сбое
+                        exc.retryable = True
                     if exc.retryable and attempt >= retries:
                         # запрос остаётся ожидающим: «Повторить попытку» продолжит его с тем же ключом
                         raise RemoteAIError(UNAVAILABLE_TEXT, code="ai_unavailable", request_id=exc.details.get("request_id")) from exc

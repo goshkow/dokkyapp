@@ -37,9 +37,9 @@ def by_key(actions, key: str):
 def test_windows_shortcuts_run_the_same_page_commands_as_mac_menu(app):
     host = Host()
     actions = shortcuts.install(host)
-    for key in ("Ctrl+N", "Ctrl+,", "Ctrl+Alt+S", "Ctrl+=", "Ctrl+0", "Alt+Left", "Ctrl+3", "Ctrl+O", "F11"):
+    for key in ("Ctrl+N", "Ctrl+,", "Ctrl+Alt+S", "Alt+Left", "Ctrl+3", "Ctrl+O", "F11"):
         by_key(actions, key).trigger()
-    assert host.calls == ["new-chat", "settings", "toggle-left", "text-bigger", "text-reset", "back", "scope-development", "open-project", "fullscreen"]
+    assert host.calls == ["new-chat", "settings", "toggle-left", "back", "scope-development", "open-project", "fullscreen"]
     # сочетания висят на окне: работают и когда фокус внутри фрейма сайта
     assert all(item in host.actions() for item in actions)
 
@@ -47,3 +47,9 @@ def test_windows_shortcuts_run_the_same_page_commands_as_mac_menu(app):
 def test_no_shortcut_is_taken_twice(app):
     keys = [sequence.toString() for item in shortcuts.install(Host()) for sequence in item.shortcuts()]
     assert len(keys) == len(set(keys))
+
+
+def test_app_has_no_zoom_shortcuts(app):
+    """Интерфейс приложения не масштабируется как страница браузера: размер текста - только в настройках."""
+    keys = {sequence.toString() for item in shortcuts.install(Host()) for sequence in item.shortcuts()}
+    assert not keys & {QKeySequence(key).toString() for key in ("Ctrl+=", "Ctrl++", "Ctrl+-", "Ctrl+0")}

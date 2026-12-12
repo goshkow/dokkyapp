@@ -1,45 +1,46 @@
-import { Bug, Check, Flame, Lightbulb, Play, Search, Trash2, Wrench } from 'lucide-react';
+import { Bug, Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, Flame, Lightbulb, Play, Search, Trash2, Wrench } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { focusComposer, setText } from '../../state/composer';
 import { guarded } from '../../state/overlay';
 import {
-  applyProposal, decide, deleteProposal, GATE_LABELS, gateDetail, latestByGate, loadQuality, STAGE_LABELS, STATUS_LABELS,
+  applyProposal, decide, deleteProposal, GATE_LABELS, gateDetail, latestByGate, loadQuality, qualitySummary, STAGE_LABELS, STATUS_LABELS,
   toggleHeat, useQuality, type Finding, type GateRun,
 } from '../../state/quality';
 import { attachSkill, loadSkills, skillsStore } from '../../state/skills';
 import { useView } from '../../state/view';
 import { openFile } from '../../state/workspace';
+import { Disclosure } from '../ui/Disclosure';
 
 /* кнопки не гоняют проверки молча, а дают агенту задачу: он сам прогонит гейты, разберёт итог и исправит */
 interface QualityPrompt { label: string; title: string; icon: ReactNode; skills: string[]; text: string }
 const QUALITY_PROMPTS: QualityPrompt[] = [
   {
-    label: 'Проверить',
-    title: 'Агент прогонит гейты качества, линтер, типы и тесты, сделает ревью и исправит найденное',
+    label: 'Проверить качество',
+    title: 'Докки проверит код и тесты и исправит найденное. Задача появится в поле сообщения',
     icon: <Play aria-hidden="true" />,
     skills: ['Инженерное качество (UB-mode principles)', 'Ревью кода'],
     text: 'Проверь качество изменений в проекте. Прогони quality.run (сигналы, CRAP, дубли, слои) и qa.run (линтер, типы, тесты), '
       + 'сделай ревью изменений с опорой на карту проекта (project.map) и исправь найденное. В конце кратко: что нашёл, что исправил, что осталось.',
   },
   {
-    label: 'Мутации',
-    title: 'Агент проведёт мутационное тестирование и допишет тесты на выживших мутантов',
+    label: 'Проверить тесты',
+    title: 'Докки нарочно сломает код в копии проекта, посмотрит, заметят ли это тесты, и допишет недостающие',
     icon: <Bug aria-hidden="true" />,
     skills: ['Написание тестов', 'Инженерное качество (UB-mode principles)'],
     text: 'Проведи мутационное тестирование изменённого кода: quality.run с gates=["mutation"]. На каждого выжившего мутанта допиши тест, '
       + 'который его убивает, или объясни, почему мутант эквивалентный. Повтори прогон и покажи итог.',
   },
   {
-    label: 'Исследовать',
-    title: 'Агент изучит проект по карте и коду и опишет, как он устроен',
+    label: 'Изучить проект',
+    title: 'Докки изучит проект по карте и коду и опишет, как он устроен',
     icon: <Search aria-hidden="true" />,
     skills: [],
     text: 'Исследуй проект: начни с карты (project.map), затем прочитай ключевые файлы. Опиши архитектуру, модули и их связи, поток данных, '
       + 'как запускать и тестировать, слабые места. Сохрани важное заметками в карту проекта (project.map_update). Код не меняй.',
   },
   {
-    label: 'Улучшения',
-    title: 'Агент предложит улучшения с приоритетом, пользой и риском, ничего не меняя',
+    label: 'Предложить улучшения',
+    title: 'Докки предложит улучшения с приоритетом, пользой и риском, ничего не меняя',
     icon: <Lightbulb aria-hidden="true" />,
     skills: ['Безопасный рефакторинг'],
     text: 'Изучи проект по карте (project.map), отчётам качества и коду и предложи улучшения: архитектура, дубли, сложные места, '
@@ -60,7 +61,7 @@ async function askAgent(prompt: QualityPrompt): Promise<void> {
 
 type DecidableGate = 'dry' | 'mutation' | 'architecture';
 const DECIDABLE = new Set<string>(['dry', 'mutation', 'architecture']);
-const DECISION_LABELS = { review: 'на разборе', accepted: 'принято человеком', refactor: 'к исправлению' } as const;
+const DECISION_LABELS = { review: 'на разборе', accepted: 'принято', refactor: 'к исправлению' } as const;
 const FINDINGS_SHOWN = 6;
 const DECISION_KINDS: Record<string, string> = {
   approach: 'подход', tradeoff: 'компромисс', scope: 'объём', rollback: 'откат', premise: 'предпосылка',
@@ -75,10 +76,10 @@ function where(item: Finding): string {
 /** Что именно найдено: у мутанта - замена, у дубля - второе место, у слоя - запрещённый импорт. */
 function findingText(run: GateRun, item: Finding): string {
   const evidence = (item.evidence ?? {}) as Record<string, unknown>;
-  if (run.gate === 'mutation' && evidence.original !== undefined) return `${evidence.original} → ${evidence.replacement} (${item.kind})`;
+  if (run.gate === 'mutation' && evidence.original !== undefined) return `${evidence.original} → ${evidence.replacement}: ${item.kind === 'survived' ? 'тесты не заметили' : 'проверено'}`;
   if (run.gate === 'dry' && item.other?.path) return `похоже на ${item.other.path}:${item.other.line_start ?? ''} · ${item.value ?? ''}`;
   if (run.gate === 'architecture' && item.target) return `импорт ${item.target}`;
-  if (run.gate === 'crap') return `${item.symbol ?? ''} · CRAP ${item.value ?? '—'}`;
+  if (run.gate === 'crap') return `${item.symbol ?? ''} · сложность ${item.value ?? '-'}`;
   return String(evidence.line ?? item.kind ?? '');
 }
 
@@ -132,7 +133,7 @@ function GateRow({ run }: { run: GateRun }) {
               {findings.slice(0, FINDINGS_SHOWN).map((item, index) => <FindingRow key={`${item.key ?? ""}:${index}`} run={run} item={item} />)}
             </ul>
           )}
-          {findings.length > FINDINGS_SHOWN && <p className="muted">и ещё {findings.length - FINDINGS_SHOWN} - полный отчёт у агента (quality.run report)</p>}
+          {findings.length > FINDINGS_SHOWN && <p className="muted">и ещё {findings.length - FINDINGS_SHOWN} - полный список покажет Докки в чате</p>}
         </div>
       )}
     </li>
@@ -148,10 +149,10 @@ function Workflow() {
         {workflow.stage && <span className="quality-chip" data-tone="accent">{STAGE_LABELS[workflow.stage]}</span>}
         {workflow.red && (
           <span className="quality-chip" data-tone={workflow.red.verified ? 'danger' : 'muted'} title={workflow.red.why ?? ''}>
-            {workflow.red.verified ? 'red подтверждён' : 'red не подтверждён'}
+            {workflow.red.verified ? 'ошибка повторена тестом' : 'ошибка не повторена'}
           </span>
         )}
-        {workflow.green?.length ? <span className="quality-chip" data-tone="positive">green: {workflow.green.length}</span> : null}
+        {workflow.green?.length ? <span className="quality-chip" data-tone="positive">проверок прошло: {workflow.green.length}</span> : null}
       </div>
       {workflow.premise_required && <p className="quality-alert">Проверка {workflow.premise_required} упала на двух версиях кода - агент должен пересмотреть исходное допущение.</p>}
       {workflow.root_cause && <p className="muted">Причина: {workflow.root_cause}</p>}
@@ -172,7 +173,7 @@ function Proposals() {
   if (!proposals.length) return null;
   return (
     <section className="quality-section">
-      <h3>Разметка слоёв от агента</h3>
+      <h3>Предложенная структура модулей</h3>
       {proposals.map((item) => (
         <div key={item.id} className="quality-proposal">
           <span className="quality-chip" data-tone="warn">{item.label || label}</span>
@@ -205,37 +206,47 @@ export function QualityView({ active }: { active: boolean }) {
     if (active) void loadQuality();
   }, [active, projectId, chatId]);
 
+  const [more, setMore] = useState(false);
+  const summary = qualitySummary(runs);
+  const [check, ...others] = QUALITY_PROMPTS as [QualityPrompt, ...QualityPrompt[]];
+  const Mark = summary.tone === 'good' ? CircleCheck : summary.tone === 'bad' ? CircleAlert : CircleDashed;
+
   return (
     <div className="quality-card">
-      <div className="quality-actions">
-        {QUALITY_PROMPTS.map((item) => (
-          <button key={item.label} type="button" className="secondary" disabled={running} title={item.title} onClick={guarded(() => askAgent(item))}>
-            {item.icon}<span>{item.label}</span>
-          </button>
-        ))}
-        <button type="button" className="secondary quality-heat" aria-pressed={heatOn} aria-label="Подсветить на карте проекта файлы с долгом качества" title="Подсветить на карте проекта файлы с долгом качества" onClick={guarded(toggleHeat)}>
-          <Flame aria-hidden="true" />
-        </button>
-      </div>
-      {load === 'failed' && <p className="quality-alert">{error || 'Не удалось загрузить данные качества'}</p>}
-      {load === 'loading' && !runs.length && <p className="muted">Загрузка…</p>}
-      <Workflow />
-      {latest.length ? (
-        <ul className="quality-gates">{latest.map((run) => <GateRow key={run.id} run={run} />)}</ul>
-      ) : load === 'ready' ? (
-        <p className="muted">Гейты ещё не запускались. Докки прогоняет их сам после правок кода, или нажми «Проверить» - агент прогонит их в чате.</p>
-      ) : null}
-      <Proposals />
-      {decisions.length > 0 && (
-        <section className="quality-section">
-          <h3>Журнал решений</h3>
-          <ul className="quality-log">
-            {decisions.slice(0, 12).map((item) => (
-              <li key={item.id}><span className="quality-chip" data-tone="muted">{DECISION_KINDS[item.kind] ?? item.kind}</span><span>{item.summary}</span></li>
-            ))}
-          </ul>
-        </section>
+      {load === 'failed' ? <p className="quality-alert">{error || 'Не удалось загрузить данные качества'}</p> : (
+        <div className="quality-summary" data-tone={summary.tone} role="status">
+          <Mark aria-hidden="true" />
+          <span><strong>{summary.text}</strong><small>{summary.detail}</small></span>
+        </div>
       )}
+      <button type="button" className="quality-check" disabled={running} title={check.title} onClick={guarded(() => askAgent(check))}>{check.label}</button>
+      <Disclosure className="quality-more" open={more} onOpenChange={setMore} summary={<><span>Подробнее</span><ChevronDown aria-hidden="true" /></>}>
+        <div className="quality-details">
+          {latest.length > 0 && <ul className="quality-gates">{latest.map((run) => <GateRow key={run.id} run={run} />)}</ul>}
+          <Workflow />
+          <Proposals />
+          <div className="quality-actions">
+            {others.map((item) => (
+              <button key={item.label} type="button" className="secondary" disabled={running} title={item.title} onClick={guarded(() => askAgent(item))}>
+                {item.icon}<span>{item.label}</span>
+              </button>
+            ))}
+            <button type="button" className="secondary quality-heat" aria-pressed={heatOn} title="Подсветить на карте проекта файлы, которым нужно внимание" onClick={guarded(toggleHeat)}>
+              <Flame aria-hidden="true" /><span>Показать на карте</span>
+            </button>
+          </div>
+          {decisions.length > 0 && (
+            <section className="quality-section">
+              <h3>Решения агента</h3>
+              <ul className="quality-log">
+                {decisions.slice(0, 12).map((item) => (
+                  <li key={item.id}><span className="quality-chip" data-tone="muted">{DECISION_KINDS[item.kind] ?? item.kind}</span><span>{item.summary}</span></li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      </Disclosure>
     </div>
   );
 }

@@ -471,3 +471,39 @@ async def test_long_turn_stops_and_asks_whether_to_continue(chat, tmp_path, monk
     assert ending in seen[-1]
     assert client.count > before if answer else client.count == before
 
+
+
+@pytest.mark.asyncio
+async def test_pending_approval_closes_when_user_allows_everything(chat, tmp_path):
+    """Вопрос уже висит, человек переключает режим на «Разрешить всё»: ход продолжается без ответа на вопрос."""
+    from koddi.policy.grants import current_owner
+
+    owner = current_owner()
+    storage.set_setting("permission_profile:" + owner, "ask")
+    count = 0
+
+    def server(request):
+        nonlocal count
+        count += 1
+        if count == 1:
+            data = response({"content": "Файл"}, "stop")
+        elif count == 2:
+            data = response({"tool_calls": [tool("file.create", {"path": "a.txt", "content": "x"})]}, "tool_calls")
+        else:
+            assert json.loads(json.loads(request.content)["messages"][-1]["content"])["ok"]
+            data = response({"content": "Готово."}, "stop")
+        return httpx.Response(200, text=data + "data: [DONE]\n\n", headers={"content-type": "text/event-stream"})
+
+    client = RemoteAIClient({"base_url": "https://mock.example/v1"}, transport=httpx.MockTransport(server))
+    asked = []
+    run = AgentOrchestrator(client).run(
+        chat_id=chat, project_id=None, workspace=tmp_path, user_message="Создай a.txt", model="server-model",
+    )
+    async for event in run:
+        if "event: agent.input_required" in event:
+            asked.append(json.loads(event.split("data: ", 1)[1])["id"])
+            storage.set_setting("permission_profile:" + owner, "full")
+    assert len(asked) == 1
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "x"
+    with storage.db() as conn:
+        assert json.loads(conn.execute("SELECT response_json FROM agent_requests WHERE id=?", (asked[0],)).fetchone()[0]) == {"approved": True}

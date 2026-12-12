@@ -10,7 +10,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWebEngineCore import QWebEnginePage
 
 APP_NAME = "Докки"
-SITE = "https://dokky.goshkow.com"
+SITE = "https://dokky.dev"
 _translators: list[QTranslator] = []
 
 
@@ -36,10 +36,23 @@ def install_qt_translations(extra_dirs: list[Path] = ()) -> None:
             _translators.append(translator)
 
 
+def focused_view(host):
+    """Вид, где сейчас клавиатура: поле ввода в стекле - отдельная плитка, и правка в главной странице
+    до него не доходит (Cmd+V не вставлял картинку)."""
+    views = [host.view, *(getattr(tile, "view", None) for tile in getattr(host, "tiles", {}).values())]
+    try:
+        responder = host.view.web.window().firstResponder()
+    except AttributeError:
+        return host.view
+    for view in views:
+        web = getattr(view, "web", None)
+        if web is not None and responder is not None and responder.isDescendantOf_(web):
+            return view
+    return host.view
+
+
 def install(host) -> None:
     bar = host.menuBar()
-    page = host.view.page()
-
     def command(action: str):
         return lambda *_: host.menu_action(action)
 
@@ -56,7 +69,7 @@ def install(host) -> None:
     def page_action(menu, title, web_action, key):
         item = QAction(title, host)
         item.setShortcut(QKeySequence(key))
-        item.triggered.connect(lambda *_: page.triggerPageAction(web_action))
+        item.triggered.connect(lambda *_: focused_view(host).triggerPageAction(web_action))
         menu.addAction(item)
 
     Role = QAction.MenuRole
@@ -95,10 +108,6 @@ def install(host) -> None:
     view = bar.addMenu("Вид")
     add(view, "Главное меню", command("toggle-left"), "Ctrl+Alt+S")
     add(view, "Изменения и файлы", command("toggle-right"), "Ctrl+Alt+I")
-    view.addSeparator()
-    add(view, "Крупнее текст", command("text-bigger"), "Ctrl+=")
-    add(view, "Мельче текст", command("text-smaller"), "Ctrl+-")
-    add(view, "Обычный размер текста", command("text-reset"), "Ctrl+0")
     view.addSeparator()
     add(view, "Во весь экран", host.toggle_fullscreen, "Ctrl+Meta+F")
     if host.glass is not None:

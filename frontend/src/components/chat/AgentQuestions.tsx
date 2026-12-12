@@ -1,5 +1,6 @@
 import { Check, MessageCircleQuestion } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useScrollFade } from '../../lib/scrollFade';
 import { respondRequest } from '../../state/chatAgent';
 import type { AgentQuestion, AgentRequest } from '../../state/chatTypes';
 import { useData } from '../../state/data';
@@ -62,6 +63,8 @@ export function AgentQuestions({ request }: { request: AgentRequest }) {
   const [busy, setBusy] = useState(false);
   const stepNode = useRef<HTMLFieldSetElement>(null);
   const moved = useRef(false);
+  const list = useRef<HTMLDivElement>(null);
+  useScrollFade(list, current);
   const total = questions.length;
   const last = current >= total - 1;
   const item = questions[current] as AgentQuestion;
@@ -128,6 +131,7 @@ export function AgentQuestions({ request }: { request: AgentRequest }) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key >= '1' && event.key <= '9') {
       const number = Number(event.key) - 1;
+      list.current?.children[number]?.scrollIntoView?.({ block: 'nearest' });
       if (number < options.length) pick((options[number] as { label: string }).label);
       else if (number === options.length && options.length) pickOther();
       else return;
@@ -173,7 +177,7 @@ export function AgentQuestions({ request }: { request: AgentRequest }) {
             <p id={title} className="approval-question">{item.question}</p>
           </div>
           {options.length > 0 && (
-            <div className="question-options" role={multi ? 'group' : 'radiogroup'} aria-labelledby={title}>
+            <div ref={list} className="question-options fade-scroll" role={multi ? 'group' : 'radiogroup'} aria-labelledby={title}>
               {options.map((option, index) => {
                 const on = answer.selected.includes(option.label);
                 return (

@@ -131,6 +131,27 @@ def build(output: Path) -> dict:
             "backend/koddi/desktop/web-next/assets/fonts/OFL-Unbounded.txt",
         ),
         (
+            "openui",
+            "OpenUI (Thesys) 0.2.2",
+            "MIT",
+            "https://github.com/thesysdev/openui",
+            "frontend/public/dokky-ui/openui/LICENSE",
+        ),
+        (
+            "icons-lucide",
+            "Lucide Static (иконки блоков ответа)",
+            "ISC",
+            "https://lucide.dev/license",
+            "frontend/public/dokky-ui/icons/LICENSE",
+        ),
+        (
+            "icons-tabler",
+            "Tabler Icons (иконки блоков ответа)",
+            "MIT",
+            "https://tabler.io/icons",
+            "frontend/public/dokky-ui/icons/TABLER-LICENSE",
+        ),
+        (
             "dokky-notices",
             "Докки: сведения о сторонних компонентах",
             "См. уведомления",

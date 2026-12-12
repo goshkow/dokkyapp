@@ -9,19 +9,32 @@
 }
 .sidebar-panel { --footer-h: 46px; position: relative; padding: 0 12px; container: side-panel / inline-size; }
 
-/* шапка: знак, название шрифтом Unbounded и переключатель «Code» */
+/* шапка: знак, название шрифтом Unbounded и переключатель режима */
 .side-top { position: relative; z-index: 4; display: flex; align-items: center; flex: none; height: var(--controls-h); margin: 0 -4px; padding: 0 calc(var(--cluster-w) - 4px) 0 4px; container-type: inline-size; }
 .brand { display: flex; align-items: center; gap: 7px; min-width: 0; height: 30px; color: var(--text); font-family: Unbounded, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; line-height: 30px; white-space: nowrap; }
 .brand-mark { flex: none; display: block; width: 24px; height: 24px; object-fit: contain; }
 .brand-word { display: block; line-height: 30px; }
-.mode-badge { flex: none; height: 22px; min-height: 0; padding: 0 8px; border: 0; border-radius: 11px; cursor: pointer; transition: background 140ms ease, color 140ms ease; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--faint); font-family: Inter, system-ui, sans-serif; font-size: 11px; font-weight: 650; letter-spacing: 0.2px; line-height: 22px; }
-.mode-badge[data-active] { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
-.mode-badge:hover { background: color-mix(in srgb, var(--text) 14%, transparent); color: var(--text); }
-.mode-badge[data-active]:hover { background: color-mix(in srgb, var(--accent) 32%, transparent); color: var(--accent); }
-.mode-badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* узкое меню: сначала уходит знак, чтобы название и «Code» не наезжали на кнопки справа */
-@container (max-width: 140px) { .brand-mark { display: none; } }
-@container (max-width: 132px) { .mode-badge { display: none; } }
+/* переключатель «Чат / Код»: места значков и края капсулы каждый кадр пишет пружина в ModeSwitch.tsx */
+.mode-switch { position: relative; flex: none; width: 100px; height: 30px; margin-left: 1px; border-radius: 15px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); font-family: Inter, system-ui, sans-serif; letter-spacing: 0; touch-action: none; transition: scale 260ms var(--ease); }
+.mode-switch[data-pressed] { scale: 0.96; transition-duration: 110ms; }
+.mode-layer { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
+.mode-layer svg { position: absolute; top: 7px; left: 0; width: 16px; height: 16px; }
+.mode-layer .glyph-chat { transform: translateX(var(--chat-x)); }
+.mode-layer .glyph-code { transform: translateX(var(--code-x)); }
+.mode-capsule { background: var(--text); color: var(--bg); clip-path: inset(2px var(--cap-right) 2px var(--cap-left) round 13px); }
+.mode-capsule b { position: absolute; top: 0; left: 21px; font-size: 13px; font-weight: 600; line-height: 30px; transform-origin: 0 50%; }
+.mode-capsule b:nth-of-type(1) { opacity: var(--chat-label); transform: translateX(var(--chat-x)) scale(calc(0.86 + 0.14 * var(--chat-label))); }
+.mode-capsule b:nth-of-type(2) { opacity: var(--code-label); transform: translateX(var(--code-x)) scale(calc(0.86 + 0.14 * var(--code-label))); }
+/* нажимается вся половина, а не только значок */
+.mode-switch button { position: absolute; inset: 0 auto 0 0; width: 34px; min-height: 0; padding: 0; border: 0; border-radius: 15px; background: none; cursor: pointer; }
+.mode-switch button[aria-checked="true"] { width: 68px; cursor: default; }
+.mode-switch button + button { inset: 0 0 0 auto; }
+.mode-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (hover: hover) { .mode-switch:has(button[aria-checked="false"]:hover) { color: var(--text); } }
+@media (forced-colors: active) { .mode-switch { border: 1px solid ButtonText; } .mode-capsule { forced-color-adjust: none; background: Highlight; color: HighlightText; } }
+/* на Windows в строке стоят ещё кнопки меню и истории: слово уступает место переключателю, в самом узком меню уходит и знак */
+@container (max-width: 212px) { .brand-word { display: none; } }
+@container (max-width: 131px) { .brand-mark { display: none; } .mode-switch { margin-left: 2px; } }
 /* знак белый: на светлом меню он иначе сливается с фоном */
 html[data-theme="light"] .brand-mark { filter: invert(1); }
 /* затемнение под шапкой появляется, когда список прокручен */
@@ -66,41 +79,63 @@ html[data-theme="light"] .brand-mark { filter: invert(1); }
 .section-head .icon-btn svg { width: 15px; height: 15px; }
 .list-empty { display: block; padding: 6px 10px; font-size: var(--fs-13); color: var(--faint); }
 
-/* группы проектов */
+/* папки проектов */
 .project-head { display: flex; align-items: center; border-radius: 10px; }
 .project-head:hover { background: var(--hover); }
-.project-toggle { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding: 0 6px 0 9px; border-radius: 10px; font-size: var(--fs-15); text-align: left; }
-.project-toggle > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-toggle .project-missing { flex: none; color: var(--muted); font-size: 11px; }
-.project-missing-actions { display: flex; gap: 12px; padding: 2px 8px 6px 30px; }
-.project-missing-actions button { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
-.project-missing-actions button:hover { color: var(--text); text-decoration: underline; }
-.project-toggle svg { width: 16px; height: 16px; color: var(--muted); }
-.project-toggle .project-chevron { width: 12px; height: 12px; transition: transform 200ms var(--ease); }
-.project-group[data-open] .project-chevron { transform: rotate(90deg); }
+.project-toggle { display: flex; flex: 1; align-items: center; min-width: 0; min-height: 38px; padding: 0 6px 0 11px; border-radius: 10px; font-size: var(--fs-15); text-align: left; }
+.project-toggle .glyph-folder { flex: none; width: 17px; height: 17px; margin-right: 9px; stroke-width: 1.25; }
+/* длинное имя гаснет в своём правом поле, короткое до него не доходит */
+.project-name { flex: 0 1 auto; min-width: 0; padding-right: 22px; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+/* нажимается вся высота строки вокруг стрелки, а не сам значок */
+.project-chevron { display: grid; flex: none; align-self: stretch; place-items: center; width: 28px; margin-left: -23px; color: var(--muted); }
+.project-chevron svg { width: 14px; height: 14px; transition: transform 220ms var(--ease); }
+.project-chevron:hover { color: var(--text); }
+.project-group[data-open] .project-chevron svg { transform: rotate(90deg); }
+/* отметка свёрнутой папки стоит в той же колонке, что у чатов, и отъезжает, когда появляются кнопки */
+.project-toggle > .chat-state { margin-left: auto; transform: translateX(54px); transition: transform 180ms var(--ease); }
+.project-head:hover .chat-state, .project-head:has(:focus-visible) .chat-state { transform: none; }
+.project-toggle .project-missing { flex: none; margin-left: 8px; color: var(--muted); font-size: 11px; }
+.project-missing-actions { display: flex; gap: 12px; padding: 2px 11px 6px; }
+.project-missing-actions button, .project-start { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.project-start { min-height: 34px; padding: 0 11px; font-size: var(--fs-14); }
+.project-missing-actions button:hover, .project-start:hover { color: var(--text); }
+.project-missing-actions button:hover { text-decoration: underline; }
 .project-head .icon-btn { width: 26px; height: 26px; margin-right: 4px; opacity: 0; transition: opacity 120ms ease, background-color 150ms ease; }
-.project-head:hover .icon-btn, .project-head:focus-within .icon-btn { opacity: 1; }
-.project-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 260ms var(--ease); }
-.project-group[data-open] .project-body { grid-template-rows: 1fr; }
-.project-body-inner { min-height: 0; overflow: hidden; padding-left: 20px; }
+.project-head:hover .icon-btn, .project-head:has(:focus-visible) .icon-btn { opacity: 1; }
+.project-body { padding-left: 26px; }
+/* строка складывается сама по себе: свёрнутая папка прячет всё, кроме открытого чата */
+.chat-slot { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 260ms var(--ease), opacity 200ms ease; }
+.chat-slot[data-folded] { grid-template-rows: 0fr; opacity: 0; }
+.chat-slot > * { min-height: 0; overflow: hidden; }
 
-/* строка чата: слоты заголовка, времени и «…» фиксированы */
-.chat-list { display: grid; gap: 1px; }
-.chat-row { position: relative; display: flex; align-items: center; border-radius: 10px; transition: background-color 150ms ease; }
+/* строка чата: название занимает всю ширину, справа поверх него лежат отметка, время и «…».
+   ширина названия не меняется, сдвигается только место, где оно уходит в прозрачность */
+@property --cut { syntax: "<length>"; inherits: true; initial-value: 6px; }
+.chat-list { display: grid; }
+.chat-row { --cut: 6px; position: relative; display: flex; align-items: center; border-radius: 10px; transition: background-color 150ms ease, --cut 180ms ease; }
 .chat-row:hover, .chat-row[data-selected] { background: var(--hover); }
-.chat-item { flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 4px 11px; border-radius: 10px; font-size: var(--fs-15); text-align: left; color: var(--text); }
+.chat-item { flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 4px 0 4px 11px; border-radius: 10px; font-size: var(--fs-15); text-align: left; color: var(--text); }
 .chat-item[data-offline] > span { color: var(--muted); }
-.chat-item > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* состояние чата стоит на месте времени: строка не прыгает, когда агент начинает или заканчивает */
-.chat-row > .chat-state[data-slot="time"] { font-size: var(--fs-12); width: 2.4em; justify-items: end; }
-.chat-time { flex: none; min-width: 2.4em; text-align: right; font-size: var(--fs-12); color: var(--faint); font-variant-numeric: tabular-nums; }
+.chat-item > span { display: block; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--cut) - 26px), transparent calc(100% - var(--cut))); mask-image: linear-gradient(to right, #000 calc(100% - var(--cut) - 26px), transparent calc(100% - var(--cut))); }
+.chat-row > :is(.chat-state, .chat-pin, .chat-time) { position: absolute; top: 50%; right: 12px; translate: 0 -50%; pointer-events: none; transition: transform 180ms var(--ease), opacity 120ms ease; }
+.chat-row > .chat-state { pointer-events: auto; }
+.chat-pin { color: var(--faint); }
+.chat-state + .chat-pin, .chat-row:has(.chat-state) > .chat-pin { right: 32px; }
+.chat-time { font-size: var(--fs-12); color: var(--faint); font-variant-numeric: tabular-nums; }
+.chat-row:has(.chat-pin) > .chat-time { display: none; }
 /* узкое меню: название чата важнее времени */
 @container side-panel (max-width: 226px) { .chat-time { display: none; } }
-.chat-more { flex: 0 0 26px; width: 26px; height: 26px; margin: 0 4px 0 2px; border-radius: 6px; opacity: 0; transition: opacity 120ms ease, background-color 150ms ease; }
-.chat-row:hover .chat-more, .chat-row[data-selected] .chat-more, .chat-row:focus-within .chat-more { opacity: 1; }
+.chat-more { position: absolute; top: 50%; right: 4px; translate: 0 -50%; width: 26px; height: 26px; border-radius: 6px; opacity: 0; transition: opacity 120ms ease, background-color 150ms ease; }
+.chat-row:is(:hover, [data-selected], :has(:focus-visible)) > .chat-more { opacity: 1; }
+.chat-row:is(:hover, [data-selected], :has(:focus-visible)) > :is(.chat-state, .chat-pin) { transform: translateX(-22px); }
+.chat-row:has(.chat-state, .chat-pin) { --cut: 28px; }
+.chat-row:has(.chat-state):has(.chat-pin) { --cut: 48px; }
+.chat-row:is(:hover, [data-selected], :has(:focus-visible)) { --cut: 32px; }
+.chat-row:is(:hover, [data-selected], :has(:focus-visible)):has(.chat-state, .chat-pin) { --cut: 52px; }
+.chat-row:is(:hover, [data-selected], :has(:focus-visible)):has(.chat-state):has(.chat-pin) { --cut: 72px; }
 .chat-row[data-drop="before"]::before, .chat-row[data-drop="after"]::after { content: ""; position: absolute; left: 8px; right: 8px; height: 2px; border-radius: 2px; background: var(--accent); }
-.chat-row[data-drop="before"]::before { top: -1px; }
-.chat-row[data-drop="after"]::after { bottom: -1px; }
+.chat-row[data-drop="before"]::before { top: 0; }
+.chat-row[data-drop="after"]::after { bottom: 0; }
 .load-more { width: 100%; color: var(--muted); }
 
 /* низ: градиент поверх списка, аватар с именем и лимитом, круглая кнопка нового чата */
@@ -141,7 +176,8 @@ html[data-theme="light"] .plan-badge[data-plan="atlas"] { background-image: line
 /* цвет от сервера главнее зашитых: нового плана здесь нет, а каталог его уже знает */
 .plan-badge[data-plan][data-colored] { color: transparent; opacity: 1; -webkit-background-clip: text; background-clip: text; background-image: linear-gradient(120deg, var(--plan-a), var(--plan-b)); }
 html[data-theme="light"] .plan-badge[data-plan][data-colored] { background-image: linear-gradient(120deg, var(--plan-light-a), var(--plan-light-b)); }
-.new-chat { flex: none; display: grid; place-items: center; width: 42px; height: 42px; padding: 0; border-radius: 50%; background: var(--text); color: var(--bg); box-shadow: 0 6px 18px #0006; transition: scale 200ms var(--ease); }
+.new-chat { flex: none; display: grid; place-items: center; width: 42px; height: 42px; padding: 0; border-radius: 50%; background: var(--text); color: var(--bg); box-shadow: 0 2px 8px #0000002e; transition: scale 200ms var(--ease); }
+[data-theme="light"] .new-chat { box-shadow: 0 1px 5px #0000001a; }
 .side-bottom .new-chat svg { width: 20px; height: 20px; color: var(--bg); stroke: var(--bg); }
 .new-chat:active { scale: 0.94; }
 
@@ -158,7 +194,6 @@ html[data-theme="light"] .plan-badge[data-plan][data-colored] { background-image
 .limit-bar { grid-column: 1 / -1; display: block; height: 3px; border-radius: 2px; background: var(--field); overflow: hidden; }
 .limit-bar b { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width 300ms var(--ease); }
 .limit-row[data-low] .limit-bar b { background: var(--danger); }
-.chat-pin { flex: none; margin-right: 4px; color: var(--faint); }
 
 /* обновление: одна тихая строка над аватаром, нажатие делает следующий шаг (скачать, перезапустить) */
 .side-update { pointer-events: auto; display: flex; align-items: center; gap: 9px; width: 100%; height: 34px; margin-bottom: 8px; padding: 0 13px 0 9px; border-radius: 17px; background: var(--field); color: var(--text); font-size: var(--fs-13); text-align: left; animation: side-update-in 320ms var(--ease) both; transition: background-color 150ms ease, scale 200ms var(--ease); }
@@ -181,3 +216,13 @@ html[data-theme="light"] .plan-badge[data-plan][data-colored] { background-image
 @keyframes side-update-in { from { opacity: 0; translate: 0 6px; } }
 @media (prefers-reduced-motion: reduce) { .side-update, .side-update-spin { animation: none; } }
 .sidebar-scroll:has(+ .side-bottom .side-update) { padding-bottom: calc(var(--footer-h) + 18px + 14px + 40px + 42px); }
+
+/* буквы нового названия проявляются по очереди, цвет проходит тона свечения поля ввода: бегущая волна, как на сайте */
+.title-letter { animation: title-letter-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes title-letter-in {
+  0% { opacity: 0; color: #8f7fe0; filter: blur(3px); }
+  30% { opacity: 1; color: #8f7fe0; filter: blur(0); }
+  60% { color: var(--accent); }
+  100% { opacity: 1; color: inherit; filter: none; }
+}
+@media (prefers-reduced-motion: reduce) { .title-letter { animation: none; } }

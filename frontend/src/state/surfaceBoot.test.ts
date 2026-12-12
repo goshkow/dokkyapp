@@ -8,7 +8,7 @@ import { ui } from './ui';
 
 vi.mock('../lib/cache', async (original) => ({ ...(await original<typeof import('../lib/cache')>()), cacheGet: vi.fn(), cacheSet: vi.fn() }));
 
-const ORIGIN = 'https://dokky.goshkow.com';
+const ORIGIN = 'https://dokky.dev';
 const URL_ = `${ORIGIN}/app-surface`;
 const chat = (id: number, extra: Record<string, unknown> = {}) => ({
   id, group: 'recent', title: `Чат ${id}`, active: false, working: false, asking: false, unread: false, draft: false,

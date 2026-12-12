@@ -642,23 +642,28 @@ def create_backup(
             "SELECT id, backup_path FROM backups WHERE project_id IS ? AND path=? ORDER BY id DESC",
             (project_id, str(workspace)),
         ).fetchall()
-        for stale in rows[retention:]:
-            try:
-                path = _absolute(stale["backup_path"])
-                if path == backups_dir or not path.is_relative_to(backups_dir):
-                    continue
-                _no_links(path)
-                if path.is_dir():
-                    # удаляем только проверенный каталог внутри собственного хранилища backups
-                    for current, dirs, names in os.walk(path):
-                        for name in (*dirs, *names):
-                            _no_links(Path(current) / name)
-                    shutil.rmtree(path)
-                else:
-                    path.unlink(missing_ok=True)
-                conn.execute("DELETE FROM backups WHERE id=?", (stale["id"],))
-            except (OSError, ValueError):
+    removed = []
+    # удаление больших копий идёт вне транзакции: оно может занять десятки секунд
+    for stale in rows[retention:]:
+        try:
+            path = _absolute(stale["backup_path"])
+            if path == backups_dir or not path.is_relative_to(backups_dir):
                 continue
+            _no_links(path)
+            if path.is_dir():
+                # удаляем только проверенный каталог внутри собственного хранилища backups
+                for current, dirs, names in os.walk(path):
+                    for name in (*dirs, *names):
+                        _no_links(Path(current) / name)
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+            removed.append((stale["id"],))
+        except (OSError, ValueError):
+            continue
+    if removed:
+        with db() as conn:
+            conn.executemany("DELETE FROM backups WHERE id=?", removed)
     return {
         "ok": True,
         "id": backup_id,

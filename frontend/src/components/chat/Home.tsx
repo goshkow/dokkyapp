@@ -147,7 +147,7 @@ function Hints({ rows }: { rows: number }) {
   const start = development
     ? [
       <HomeRow key="open" icon={FolderOpen} title="Открыть проект" sub="Папка на этом компьютере" onClick={guarded(openFolder)} />,
-      <HomeRow key="new" icon={Plus} title="Новый проект" sub="Пустая папка для новой работы" onClick={guarded(createProject)} />,
+      <HomeRow key="new" icon={Plus} title="Создать проект" sub="Пустая папка для новой работы" onClick={guarded(createProject)} />,
       ...SECTIONS.map((item) => <HomeRow key={item.key} icon={item.icon} title={item.label} sub={item.sub} onClick={guarded(() => openPage(item.key))} />),
     ].slice(0, shown)
     : [<HomeRow key="library" icon={Images} title="Библиотека" sub="Ваши файлы и картинки" onClick={openLibrary} />];

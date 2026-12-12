@@ -44,6 +44,7 @@ export interface ActionSummary {
   detail: string;
   kind: 'file' | 'command' | 'other' | string;
   outside_project: string[];
+  reach?: string;
   dangerous: boolean;
   // на что распространится «Разрешить»: дальше такие действия в этом чате идут без вопросов
   scope?: string;
@@ -65,6 +66,10 @@ export interface QueueItem {
   version: number;
   status: 'queued' | 'running' | 'failed' | string;
   content: string;
+  mode?: string | null;
+  attachments?: { id: number; original_name: string; media_type: string }[];
+  attachment_ids?: number[] | null;
+  skill_ids?: (number | string)[] | null;
 }
 
 export interface QueueSnapshot {
