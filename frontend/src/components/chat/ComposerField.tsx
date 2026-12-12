@@ -156,6 +156,8 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
   // с набранным текстом кнопка остановки становится отправкой, остановить работу можно по Esc
   const steering = queueable && !recording && !transcribing && !stopping;
   const stopShown = showStop && !steering;
+  // как на сайте: пока отправлять нечего, кнопки нет и строка доходит до микрофона
+  const sendShown = ready || stopShown || stopping || recording || transcribing;
   const enterSends = settings.enter_sends !== false;
   const placeholder = transcribing ? 'Распознаю речь…' : site ? (sitePlaceholder || 'Спросить Докки') : running ? 'Докки работает' : search ? 'Что найти в интернете?' : development ? (narrow ? 'Опишите задачу' : 'Опишите задачу для проекта') : 'Спросить Докки';
   const open = menuOpen ?? menu;
@@ -340,6 +342,8 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
         type="button"
         className={`composer-icon${ready ? ' ready' : ''}${stopShown ? ' is-running' : ''}`}
         data-icon={stopShown ? 'stop' : 'send'}
+        data-shown={sendShown || undefined}
+        inert={!sendShown}
         title={sendTitle}
         aria-label={sendTitle.replace(/ \(.+\)$/, '')}
         disabled={stopping || transcribing || (site && siteClosed && !recording)}

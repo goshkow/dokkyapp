@@ -58,16 +58,23 @@ def data_dir() -> Path:
     else:
         base = os.getenv("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         path = Path(base) / APP_NAME
-    path.mkdir(parents=True, exist_ok=True)
+    # чаты, база и ключ сессии - только для владельца; папку, которую человек указал сам, не перенастраиваем
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not override and os.name != "nt":
+        try:
+            if path.stat().st_mode & 0o077:
+                path.chmod(0o700)
+        except OSError:
+            pass
     return path
 
 
 def legacy_data_dirs() -> list[Path]:
     target = data_dir().resolve()
     candidates = [
+        # текущую папку не смотрим: в чужом проекте может лежать готовая база с чужими разрешениями
         app_dir() / ".koddi-data",
         project_root() / ".koddi-data",
-        Path.cwd() / ".koddi-data",
     ]
     result: list[Path] = []
     for candidate in candidates:

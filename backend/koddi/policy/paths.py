@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import unicodedata
 from pathlib import Path, PureWindowsPath
 
 
@@ -65,6 +66,41 @@ def _glob_regex(pattern: str) -> str:
     return result
 
 
+def _plain(path: Path) -> str:
+    # macOS и Windows не различают регистр имён, macOS - ещё и запись букв вроде «й»
+    return unicodedata.normalize("NFC", path.as_posix()).casefold() + "/"
+
+
+def _private_folder(root: Path) -> str | None:
+    """Папка данных Докки, если она внутри рабочей папки (проектом открыт весь домашний каталог)."""
+    from koddi.config import data_dir
+
+    private = data_dir().resolve()
+    # рабочие копии и навыки в самой папке данных открывает Докки, это отдельные границы
+    return _plain(private) if private != root.resolve() and private.is_relative_to(root.resolve()) else None
+
+
+# значение такой переменной - не путь, а секрет: оно ушло бы в тексте вопроса или ошибки
+_SECRET_VARIABLE = re.compile(r"TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|PRIVATE|API_?KEY|ACCESS_?KEY|_KEY$|_DSN$|_URL$", re.IGNORECASE)
+_VARIABLE = re.compile(r"\$(\w+|\{[^}]*\})" + (r"|%([^%]+)%" if os.name == "nt" else ""))
+
+
+def _expand(value: str) -> str:
+    for match in _VARIABLE.finditer(value):
+        name = next(filter(None, match.groups())).strip("{}")
+        if name not in os.environ or not _SECRET_VARIABLE.search(name):
+            continue
+        # SSH_KEY или GOOGLE_APPLICATION_CREDENTIALS бывают и путём к файлу
+        folder = Path(os.environ[name])
+        try:
+            known = folder.is_absolute() and folder.exists()
+        except (OSError, ValueError):
+            known = False
+        if not known:
+            raise PathAccessError(f"variable {name} in the path looks like a secret; use an absolute path")
+    return os.path.expandvars(os.path.expanduser(value))
+
+
 class WorkspacePaths:
     """Одна граница доступа и для прямых файловых инструментов, и для обхода каталогов."""
 
@@ -72,6 +108,7 @@ class WorkspacePaths:
         self.root = Path(os.path.abspath(workspace))
         _check_root(self.root)
         self._rules: dict[Path, list[tuple[re.Pattern, bool, bool]]] = {}
+        self._private = _private_folder(self.root)
 
     def _load_rules(self, directory: Path) -> list[tuple[re.Pattern, bool, bool]]:
         if _is_reparse_point(directory):
@@ -134,10 +171,13 @@ class WorkspacePaths:
             current /= part
             if _is_reparse_point(current):
                 raise PathAccessError("workspace reparse points are not allowed")
+        resolved = candidate.resolve()
         try:
-            candidate.resolve().relative_to(self.root)
+            resolved.relative_to(self.root)
         except ValueError as exc:
             raise PathAccessError("path escapes workspace") from exc
+        if self._private and _plain(resolved).startswith(self._private):
+            raise PathAccessError("Dokky application data is not accessible to the agent")
         if check_ignore and relative.parts:
             ancestors = [self.root]
             current = self.root
@@ -191,7 +231,7 @@ def external_path(value: str) -> Path:
         raise PathAccessError("invalid path")
     if os.name != "nt" and (PureWindowsPath(value).drive or "\\" in value):
         raise PathAccessError("foreign platform path is not allowed")
-    candidate = Path(os.path.expandvars(os.path.expanduser(value)))
+    candidate = Path(_expand(value))
     if not candidate.is_absolute():
         raise PathAccessError("path escapes workspace; use an absolute path for files outside the project")
     resolved = candidate.resolve()

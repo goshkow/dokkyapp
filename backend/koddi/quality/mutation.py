@@ -270,16 +270,10 @@ def cleanup_stale_overlays(*, max_age: float = STALE_OVERLAY_SECONDS) -> int:
 
 
 def _tracked_files(root: Path) -> list[str] | None:
-    from koddi.tools.runner import HIDDEN_SUBPROCESS
+    from koddi.projects.gitconfig import read_text
 
-    try:
-        proc = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root,
-                              capture_output=True, timeout=60, check=False, creationflags=HIDDEN_SUBPROCESS)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return [item for item in proc.stdout.decode("utf-8", errors="replace").split("\0") if item]
+    output = read_text(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", timeout=60)
+    return None if output is None else [item for item in output.split("\0") if item]
 
 
 def _link_dir(source: Path, target: Path) -> bool:

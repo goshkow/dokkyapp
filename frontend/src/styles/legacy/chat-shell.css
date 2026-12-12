@@ -293,9 +293,3 @@ textarea,
 .card-inner .section {
   margin: 0 0 6px;
 }
-@media (max-width: 720px) {
-  .chat-page > .chat-header,
-  main:not(.chat-page) > .chat-header {
-    z-index: 3;
-  }
-}

@@ -1,5 +1,5 @@
 import { MessageBlocks, type Block } from './MessageBlocks';
-import { Check, ChevronLeft, ChevronRight, Copy, Pencil, Smartphone } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Smartphone } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { copyText } from '../../lib/clipboard';
 import { attachCitations } from '../../lib/citations';
@@ -8,12 +8,15 @@ import type { Message } from '../../lib/journal';
 import { chat, releaseFeed } from '../../state/chatCore';
 import { editMessage } from '../../state/chat';
 import { useSourcesMode } from '../../state/cloudPrefs';
-import { guarded } from '../../state/overlay';
+import { guarded, notify } from '../../state/overlay';
 import { PLACEHOLDER_TEXTS } from '../../state/composer';
+import { forkChat, togglePin } from '../../state/actions';
 import { useUi } from '../../state/ui';
+import { useView } from '../../state/view';
 import { hasReplay } from '../../state/stream';
 import { openSources } from '../../state/viewers';
 import type { Attachment } from '../../state/chatTypes';
+import { ActionGlyph } from '../ui/ActionGlyph';
 import { CloudSources, MessageAttachments, MessageProgress } from './CloudExtras';
 import { AssistantBody, UserBody } from './MessageBody';
 
@@ -24,6 +27,37 @@ interface Variant {
   ids: string[];
 }
 
+/** Форк и закрепление чата прямо из ответа. Форк есть только у чатов этого компьютера. */
+function ChatActions({ message }: { message: Message }) {
+  const development = useUi((state) => state.scope === 'development');
+  const current = useView((state) => state.chat);
+  const [busy, setBusy] = useState(false);
+  if (!current) return null;
+  const pinned = Boolean(current.pinned);
+  const label = pinned ? 'Открепить чат' : 'Закрепить чат';
+  const fork = async () => {
+    setBusy(true);
+    try {
+      await forkChat(current, message.id);
+    } catch (error) {
+      notify((error as Error).message || 'Не удалось сделать форк', true);
+    }
+    setBusy(false);
+  };
+  return (
+    <>
+      {development && (
+        <button type="button" className="action-button" title="Форк: продолжить отсюда в новом чате" aria-label="Форк чата с этого ответа" disabled={busy} onClick={() => void fork()}>
+          <ActionGlyph name="fork" />
+        </button>
+      )}
+      <button type="button" className={`action-button${pinned ? ' is-on' : ''}`} title={label} aria-label={label} aria-pressed={pinned} onClick={guarded(() => togglePin(current))}>
+        <ActionGlyph name="pin" />
+      </button>
+    </>
+  );
+}
+
 function Actions({ message, editable, variant }: { message: Message; editable: boolean; variant?: Variant }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -31,6 +65,7 @@ function Actions({ message, editable, variant }: { message: Message; editable: b
     const timer = window.setTimeout(() => setCopied(false), 1600);
     return () => window.clearTimeout(timer);
   }, [copied]);
+  const user = message.role === 'user';
   const select = (index: number) => {
     if (!variant) return;
     releaseFeed();
@@ -45,15 +80,15 @@ function Actions({ message, editable, variant }: { message: Message; editable: b
           <button type="button" className="icon-button" title="Следующий вариант" aria-label="Следующий вариант" disabled={variant.index === variant.ids.length - 1} onClick={() => select(variant.index + 1)}><ChevronRight aria-hidden="true" /></button>
         </span>
       )}
-      <button type="button" className="icon-button" data-copied={copied || undefined} title="Скопировать сообщение" aria-label={copied ? 'Скопировано' : 'Скопировать сообщение'} onClick={(event) => void copyText(message.content, event, 'Сообщение скопировано').then(setCopied)}>
-        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-        {message.role !== 'user' && <span className="copy-label">{copied ? 'Скопировано' : 'Скопировать'}</span>}
+      <button type="button" className={`action-button${copied ? ' is-done' : ''}`} title={user ? 'Скопировать сообщение' : 'Скопировать ответ'} aria-label={copied ? 'Скопировано' : user ? 'Скопировать сообщение' : 'Скопировать ответ'} onClick={(event) => void copyText(message.content, event, 'Сообщение скопировано').then(setCopied)}>
+        <ActionGlyph name={copied ? 'done' : 'copy'} />
       </button>
-      {message.role === 'user' && editable && (
-        <button type="button" className="icon-button" title="Изменить сообщение" aria-label="Изменить сообщение" onClick={guarded(() => editMessage(message))}>
-          <Pencil aria-hidden="true" />
+      {user && editable && (
+        <button type="button" className="action-button" title="Изменить сообщение" aria-label="Изменить сообщение" onClick={guarded(() => editMessage(message))}>
+          <ActionGlyph name="edit" />
         </button>
       )}
+      {!user && <ChatActions message={message} />}
     </div>
   );
 }

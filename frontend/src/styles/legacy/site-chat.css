@@ -343,18 +343,6 @@ main.chat-page {
     top: 12px;
   }
 }
-@media (max-width: 720px) {
-  .chat-page > .chat-header {
-    height: 62px;
-    padding: 0 12px;
-  }
-  main.chat-page {
-    --feed-top: 80px;
-  }
-  #composer {
-    padding: 0 12px max(12px, env(safe-area-inset-bottom));
-  }
-}
 .local-work .journal-history .message-body,
 .local-work .journal-history .journal-commentary {
   font-size: var(--fs-14);

@@ -67,7 +67,13 @@ def normalize_action(action: dict[str, Any]) -> dict[str, Any]:
         tool = str(action.get("tool") or legacy.get(str(action.get("type")), ""))
         if not tool:
             raise AutomationError("Не указана проверка")
-        value: dict[str, Any] = {"kind": "tool", "tool": tool, "arguments": action.get("arguments") or {}}
+        arguments = action.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            raise AutomationError("Параметры действия должны быть объектом")
+        # команда остаётся командой, как её ни назови: иначе она обходит проверку на опасные
+        if tool == "shell.run" and _dangerous(str(arguments.get("command") or "")):
+            raise AutomationError("Команда выглядит опасной (удаление, форматирование, выключение). Такие команды в автоматизациях не запускаются: выполните её вручную")
+        value: dict[str, Any] = {"kind": "tool", "tool": tool, "arguments": arguments}
         if action.get("project_id") is not None:
             value["project_id"] = _project(action.get("project_id"))["id"]
         if action.get("workspace"):
@@ -217,7 +223,7 @@ def _execute(automation_id: int, cancelled: threading.Event) -> dict:
 
         # команду человек сам записал в автоматизацию (или подтвердил, когда её создал агент): отдельного вопроса при запуске нет;
         # опасные команды отсекаются при создании и ещё раз здесь
-        if kind == "command" and _dangerous(arguments["command"]):
+        if tool_name == "shell.run" and _dangerous(str(arguments.get("command") or "")):
             raise ValueError("Опасная команда не запускается автоматически")
         result = ToolRunner(Path(workspace) if workspace else None, action.get("project_id"), cancel_event=cancelled).run(tool_name, arguments, approved=kind == "command")
         status = "cancelled" if cancelled.is_set() else "completed" if result.get("ok") else "failed"

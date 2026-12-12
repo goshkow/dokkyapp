@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from koddi.projects.gitconfig import read_text
 from koddi.storage.db import db
 
 
@@ -103,30 +104,10 @@ def project_status(path: Path) -> dict:
     if not (path / ".git").exists():
         return status
     try:
-        branch = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=path,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            timeout=10,
-            check=False,
-            creationflags=HIDDEN_SUBPROCESS,
-        )
-        dirty = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "status", "--porcelain"],
-            cwd=path,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            timeout=10,
-            check=False,
-            creationflags=HIDDEN_SUBPROCESS,
-        )
-        status["git_branch"] = branch.stdout.strip() if branch.returncode == 0 else None
-        status["dirty_files"] = len([line for line in dirty.stdout.splitlines() if line.strip()])
+        branch = read_text(path, "rev-parse", "--abbrev-ref", "HEAD", timeout=10)
+        dirty = read_text(path, "status", "--porcelain", timeout=10) or ""
+        status["git_branch"] = branch.strip() if branch is not None else None
+        status["dirty_files"] = len([line for line in dirty.splitlines() if line.strip()])
     except Exception:
         pass
     return status

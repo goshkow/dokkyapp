@@ -82,8 +82,31 @@ def _hardware() -> dict:
         return {"os": system, "version": platform.mac_ver()[0] or platform.version(), "cpu": platform.processor() or platform.machine()}
 
 
+def _fixed_disks(kernel) -> list[dict]:
+    mask = kernel.GetLogicalDrives()
+    disks = []
+    for index in range(26):
+        if not mask & (1 << index):
+            continue
+        drive = chr(ord("A") + index) + ":"
+        root = drive + "\\"
+        if kernel.GetDriveTypeW(root) != 3:  # DRIVE_FIXED
+            continue
+        try:
+            usage = shutil.disk_usage(root)
+        except OSError:
+            continue
+        disks.append({"drive": drive, "total_gb": round(usage.total / GIB), "free_gb": round(usage.free / GIB)})
+    return disks
+
+
 def computer_info() -> dict:
     result = {"ok": True, **_hardware(), "architecture": platform.machine(), "logical_cpus": os.cpu_count()}
+    if os.name == "nt":
+        import ctypes
+
+        # свободное место меняется между вопросами, поэтому не кэшируем его вместе с железом
+        result["disks"] = _fixed_disks(ctypes.windll.kernel32)
     try:
         disk = shutil.disk_usage(Path.home())
         result.update(disk_total_gb=round(disk.total / GIB), disk_free_gb=round(disk.free / GIB))

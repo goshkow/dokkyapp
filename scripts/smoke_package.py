@@ -48,6 +48,20 @@ def isolated_env(output, profile, port, debug_port):
     return env
 
 
+def wait_main_page(context, port, deadline):
+    # WebEngine иногда отдаёт окно меню первым, а главное ещё загружается
+    url = f"http://127.0.0.1:{port}/ui/"
+    while time.monotonic() < deadline:
+        pages = context.pages
+        for page in pages:
+            if page.url.split("#", 1)[0] == url:
+                return page
+        if not pages:
+            raise RuntimeError("WebEngine не открыл ни одной страницы")
+        pages[0].wait_for_timeout(100)
+    raise RuntimeError("WebEngine не открыл главную страницу Докки")
+
+
 def check_default_ui(exe, output, workspace):
     """Основной интерфейс поставки (React): страница загрузилась, кнопки окна на месте, ошибок нет, выход штатный."""
     port, debug_port = free_port(), free_port()
@@ -66,7 +80,7 @@ def check_default_ui(exe, output, workspace):
                 browser = playwright.chromium.connect_over_cdp(
                     f"http://127.0.0.1:{debug_port}", timeout=30000, no_defaults=True
                 )
-                page = browser.contexts[0].pages[0]
+                page = wait_main_page(browser.contexts[0], port, time.monotonic() + 60)
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 deadline = time.monotonic() + 60

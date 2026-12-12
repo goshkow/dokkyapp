@@ -5,7 +5,7 @@
 import { del } from '../lib/api';
 import { exposeActions, remote } from '../lib/mirror';
 import type { Chat, Project, AppSettings } from '../lib/types';
-import { deleteChat as realDeleteChat, renameChat as realRenameChat, switchScope as realSwitchScope, togglePin as realTogglePin } from './actions';
+import { deleteChat as realDeleteChat, forkChat as realForkChat, renameChat as realRenameChat, switchScope as realSwitchScope, togglePin as realTogglePin } from './actions';
 import { loadCloud as realLoadCloud, loadLocal as realLoadLocal, saveSettings, setProjectOpen as realSetProjectOpen } from './data';
 import { openLibrary as realOpenLibrary } from './library';
 import { loadLimits as realLoadLimits } from './limits';
@@ -54,6 +54,7 @@ const table = {
   deleteChat: realDeleteChat,
   renameChat: realRenameChat,
   togglePin: realTogglePin,
+  forkChat: realForkChat,
   removeProject: realRemoveProject,
   relocateProject: realRelocateProject,
   setProjectOpen: realSetProjectOpen,
@@ -88,6 +89,7 @@ export const switchScope = remote('switchScope', realSwitchScope);
 export const deleteChat = remote('deleteChat', realDeleteChat);
 export const renameChat = remote('renameChat', realRenameChat);
 export const togglePin = remote('togglePin', realTogglePin);
+export const forkChat = remote('forkChat', realForkChat);
 export const removeProject = remote('removeProject', realRemoveProject);
 export const relocateProject = remote('relocateProject', realRelocateProject);
 export const setProjectOpen = remote('setProjectOpen', realSetProjectOpen);

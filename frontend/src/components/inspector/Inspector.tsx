@@ -35,6 +35,7 @@ import { sharedOnPhone, useRemote } from '../../state/remoteControl';
 import { QualityView } from './QualityCard';
 import { latestByGate, useQuality } from '../../state/quality';
 import { useCardOrder, type CardName } from './cardOrder';
+import { usePanelFold } from './panelFold';
 
 function Card({ id, name, icon: Icon, title, meta, focus, open: wanted, dragging = false, children }: {
   id: string; name: string; icon: LucideIcon; title: string; meta?: ReactNode; focus: boolean; open: boolean; dragging?: boolean; children: ReactNode;
@@ -241,6 +242,9 @@ const CARDS: Record<CardName, { title: string; icon: LucideIcon }> = {
   plan: { title: 'План', icon: ListChecks },
 };
 
+/** Доля высоты панели, ниже которой показывается «Настроить панель». */
+const SETUP_ZONE = 0.6;
+
 export function Inspector() {
   const focus = useWorkspace((s) => s.focus);
   const overview = useWorkspace((s) => s.overview);
@@ -266,7 +270,6 @@ export function Inspector() {
   const onPhone = useRemote((s) => s.status);
   // карта полезна, когда по ней ходит агент: событие остаётся в ленте чата
   const mapped = useChat((s) => s.messages.some((message) => message.metadata?.events?.some((item) => String(item.data?.name ?? '').startsWith('project.map'))));
-  const [setup, setSetup] = useState(false);
   const used: Record<CardName, boolean> = {
     environment: chatId != null && sharedOnPhone(onPhone, chatId),
     context: (contextPercent ?? 0) >= 50,
@@ -280,6 +283,9 @@ export function Inspector() {
   const visible = (name: CardName) => cardVisible(cardShow(shown, name), used[name], focus === name);
   const reorder = useCardOrder((name) => !visible(name));
   const listed = reorder.order.filter(visible);
+  const { setup, toggle: setSetup } = usePanelFold(reorder.box);
+  // кнопка настройки нужна редко: она видна, только пока курсор в нижней части панели
+  const [nearEnd, setNearEnd] = useState(false);
 
   // у другого проекта свой набор файлов
   useEffect(() => {
@@ -359,11 +365,17 @@ export function Inspector() {
         className={`inspector-cards${reorder.dragging ? ' reordering' : ''}`}
         data-focus={focus}
         {...reorder.handlers}
+        onPointerMove={(event) => {
+          reorder.handlers.onPointerMove(event);
+          const { top, height } = event.currentTarget.getBoundingClientRect();
+          setNearEnd(event.clientY > top + height * SETUP_ZONE);
+        }}
+        onPointerLeave={() => setNearEnd(false)}
       >
         {setup ? <PanelSetup order={reorder.order} titles={CARDS} onDone={() => setSetup(false)} /> : listed.map((name) => cards[name])}
         {!setup && !listed.length && <p className="panel-empty">Блоки появятся здесь, когда понадобятся</p>}
         {!setup && !focus && (
-          <button type="button" className="panel-setup-open" onClick={() => setSetup(true)}><SlidersHorizontal aria-hidden="true" /><span>Настроить панель</span></button>
+          <button type="button" className="panel-setup-open" data-near={nearEnd || undefined} onClick={() => setSetup(true)}><SlidersHorizontal aria-hidden="true" /><span>Настроить панель</span></button>
         )}
       </div>
     </>

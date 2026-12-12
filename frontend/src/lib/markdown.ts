@@ -1,7 +1,7 @@
 import { fillCard, isFileTarget } from './answerTargets';
 import DOMPurify from 'dompurify';
 import { codeLanguage, highlightCode } from './codeLang';
-import { marked } from 'marked';
+import { marked, Marked } from 'marked';
 import { renderMath } from './math';
 import { renderView, VIEW_LANGUAGE, VIEW_PENDING, viewPrepare } from './dokkyView';
 import { dokkyUiAttach, dokkyUiPlace, dokkyUiPrepare } from './dokkyUi';
@@ -22,6 +22,22 @@ export interface MarkdownHooks {
 }
 
 export const markdownHooks: MarkdownHooks = {};
+
+const projectMarkdown = new Marked({
+  tokenizer: {
+    link(src) {
+      // в [C:\](C:/) обратная черта экранирует скобку Markdown
+      const root = /^\[([a-z]):\\\]\(\1:\/\)/i.exec(src);
+      if (!root) return false;
+      const text = root[1] + ':\\';
+      return { type: 'link', raw: root[0], href: root[1] + ':/', title: null, text, tokens: [{ type: 'text', raw: text, text }] };
+    },
+  },
+  walkTokens(token) {
+    // DOMPurify принимает букву диска за схему URL. Сохраняем путь без расширения списка разрешённых схем
+    if (token.type === 'link' && /^[a-z]:[\\/]/i.test(token.href)) token.href = token.href.replace(':', '%3A');
+  },
+});
 
 export const COPY_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 
@@ -68,7 +84,9 @@ export function renderMarkdown(target: HTMLElement, source: string, highlight = 
   const text = views
     ? dokkyUiPrepare(owner, viewPrepare(String(source ?? ''), Boolean(options.streaming)), Boolean(options.streaming))
     : String(source ?? '');
-  const parsed = marked.parse(rich ? richPrepare(text, { streaming: options.streaming }) : text, { gfm: true, breaks: false, async: false }) as string;
+  const project = markdownHooks.hasProject?.();
+  const parser = project ? projectMarkdown : marked;
+  const parsed = parser.parse(rich ? richPrepare(text, { streaming: options.streaming }) : text, { gfm: true, breaks: false, async: false }) as string;
   const fragment = DOMPurify.sanitize(rich ? richChecklist(parsed) : parsed, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ['style', 'iframe', 'form', 'input'],
@@ -92,9 +110,14 @@ export function renderMarkdown(target: HTMLElement, source: string, highlight = 
       fillCard(link, card);
       href = card;
     }
-    if (markdownHooks.hasProject?.() && isFileTarget(href)) {
+    if (project && /^[\\/]{2}/.test(href)) {
+      link.removeAttribute('href');
+      return;
+    }
+    if (project && isFileTarget(href)) {
       let path = href;
       try { if (!card) path = decodeURIComponent(href); } catch { link.removeAttribute('href'); return; }
+      if (/^[\\/]{2}/.test(path)) { link.removeAttribute('href'); return; }
       // меню по правой кнопке собирает ContextMenu по этому пути
       link.dataset.target = path;
       link.removeAttribute('href');

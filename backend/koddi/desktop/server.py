@@ -21,7 +21,8 @@ def start_api_server(port: int | None = None, *, private: bool = False) -> None:
     uvicorn.Server(
         uvicorn.Config(
             app,
-            host="127.0.0.1" if private else settings.host,
+            # API управляет компьютером: в сеть он не выходит, какой бы адрес ни стоял в настройках
+            host="127.0.0.1",
             port=port or settings.port,
             log_level="warning",
             access_log=False,

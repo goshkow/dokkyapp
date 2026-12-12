@@ -99,17 +99,6 @@
 
 .settings-window .plan-badge { font-weight: 650; }
 
-@media (max-width: 760px) {
-  .settings-layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-  .settings-nav { border-right: 0; border-bottom: 1px solid var(--line-soft); padding: 10px; }
-  .settings-nav nav { flex-direction: row; overflow-x: auto; }
-  .settings-group { flex-direction: row; margin: 0; }
-  .settings-group-title { display: none; }
-  #settings-body { padding: 4px 16px 24px; }
-  .pref-row { flex-wrap: wrap; gap: 10px; }
-  .pref-control { max-width: none; }
-}
-
 .pref-license { padding: 12px 16px; border-bottom: 1px solid var(--border, #8884); overflow-wrap: anywhere; }
 .pref-license summary { cursor: pointer; }
 .pref-license .pref-button { margin: 8px 8px 0 0; }
@@ -325,14 +314,6 @@ html[data-motion="reduced"] .settings-window .plan-detail { animation: none; }
 .billing-usage { padding: 16px; border: 0; border-radius: 17px; background: var(--panel); }
 
 .settings-search:focus-within { border-color: var(--line); }
-
-@media (max-width: 760px) {
-  .settings-layout { grid-template-columns: 1fr; }
-  .settings-nav nav { gap: 2px; }
-  .settings-group { flex: none; }
-  .settings-nav nav button { flex: none; white-space: nowrap; }
-  .help-tiles { grid-template-columns: 1fr; }
-}
 
 /* со стеклом модалка остаётся непрозрачной: нативной плитки под ней нет, просвечивало бы приложение */
 html.glass .settings-window { background: var(--panel); }

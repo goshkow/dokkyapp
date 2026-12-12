@@ -166,7 +166,15 @@ def _scripts(root: Path, hooks: list[dict]) -> list[Path]:
                 continue
             if resolved.is_file():
                 found[resolved.as_posix()] = resolved
-    return [found[key] for key in sorted(found)][:20]
+    return [found[key] for key in sorted(found)]
+
+
+def _file_digest(path: Path) -> bytes:
+    value = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            value.update(block)
+    return value.digest()
 
 
 def digest(kind: str, data: bytes, root: Path, parsed: dict) -> str:
@@ -177,10 +185,11 @@ def digest(kind: str, data: bytes, root: Path, parsed: dict) -> str:
     base = root.resolve()
     for script in _scripts(root, parsed.get("hooks") or []):
         try:
-            content = script.read_bytes() if script.stat().st_size <= MAX_BYTES else b"<too large>"
+            # большой файл хешируем целиком: иначе его подмена после подтверждения осталась бы незамеченной
+            content = _file_digest(script)
         except OSError:
-            content = b"<unreadable>"
-        total.update(b"\0" + script.relative_to(base).as_posix().encode() + b"\0" + hashlib.sha256(content).digest())
+            content = hashlib.sha256(b"<unreadable>").digest()
+        total.update(b"\0" + script.relative_to(base).as_posix().encode() + b"\0" + content)
     return total.hexdigest()
 
 

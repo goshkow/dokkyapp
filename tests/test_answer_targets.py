@@ -11,7 +11,16 @@ def test_project_targets(tmp_path):
     root.mkdir()
     outside = tmp_path / "secret.txt"
     outside.write_text("test")
-    (root / "out").symlink_to(outside)
+    if targets.sys.platform == "win32":
+        # junction не требует права на создание симлинков
+        import _winapi
+
+        folder = tmp_path / "outside"
+        folder.mkdir()
+        _winapi.CreateJunction(str(folder), str(root / "out"))
+        assert (root / "out").resolve(strict=True) == folder
+    else:
+        (root / "out").symlink_to(outside)
     (root / "app.exe").touch()
     assert resolve_target(root, ".") == root
     for name in ["../secret.txt", "out", "file:stream", "https://a.ru/x", "missing", "\0", "\\\\host\\share", "//host/share"]:
@@ -45,11 +54,34 @@ def test_programs_start_only_after_confirmation(tmp_path, monkeypatch):
         open_target(tmp_path, "run.command", "delete")
 
 
+def test_only_available_fixed_disks_are_reported(monkeypatch):
+    from types import SimpleNamespace
+    from koddi.tools.computer_info import GIB, _fixed_disks
+
+    class Kernel:
+        def GetLogicalDrives(self):
+            return 0b111100
+
+        def GetDriveTypeW(self, root):
+            return {"C:\\": 3, "D:\\": 3, "E:\\": 4, "F:\\": 3}[root]
+
+    def usage(root):
+        assert root != "E:\\"
+        if root == "D:\\":
+            raise OSError
+        return SimpleNamespace(total=100 * GIB, free=5 * GIB)
+
+    monkeypatch.setattr("shutil.disk_usage", usage)
+    assert _fixed_disks(Kernel()) == [
+        {"drive": drive, "total_gb": 100, "free_gb": 5} for drive in ("C:", "F:")
+    ]
+
+
 def test_machine_info_has_no_identifiers():
     info = computer_info()
     assert info["os"] and info["architecture"]
     assert set(info) <= {"ok", "os", "version", "architecture", "cpu", "logical_cpus", "physical_cores", "memory_gb", "model", "gpu",
-                         "displays", "disk_total_gb", "disk_free_gb"}
+                         "displays", "disks", "disk_total_gb", "disk_free_gb"}
     import getpass
     import platform
 

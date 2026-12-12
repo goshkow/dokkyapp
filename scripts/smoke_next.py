@@ -990,11 +990,8 @@ def scenario_motion_rules():
         page.wait_for_timeout(600)
         check(page.evaluate("(() => { const f = document.querySelector('#feed'); return f.scrollHeight - f.scrollTop - f.clientHeight <= 2; })()"), "чат открылся не на конце переписки")
         # журнал: высота растёт плавно, без паузы и скачка
-        page.click("text=Работал")
-        heights = []
-        for _ in range(10):
-            heights.append(page.evaluate("document.querySelector('.journal-completed').getBoundingClientRect().height"))
-            page.wait_for_timeout(25)
+        # кадры снимает сама страница: запросы снаружи на занятой машине опаздывают к концу анимации
+        heights = page.evaluate("""async () => { const out = []; let stop = false; const box = document.querySelector('.journal-completed'); const loop = () => { out.push(box.getBoundingClientRect().height); if (!stop) requestAnimationFrame(loop); }; requestAnimationFrame(loop); [...document.querySelectorAll('summary, button, [role=button]')].find(node => node.textContent.includes('Работал')).click(); await new Promise(r => setTimeout(r, 700)); stop = true; return out; }""")
         check(len({round(h) for h in heights}) > 3 and heights[-1] > heights[0], f"журнал раскрывается не плавно: {heights}")
         page.wait_for_timeout(500)
         # время чата читается как UTC
@@ -1890,15 +1887,31 @@ def scenario_site_surface():
         page.click("#mode-code")
         page.wait_for_timeout(700)
         check(page.locator(".site-surface").is_hidden() and page.locator("#composer").count() == 1, "в режиме кода свой чат")
-        check(page.locator(".remote-chats").count() == 1 and page.locator(".remote-chats .chat-row").count() == 0, "список других компьютеров свёрнут")
-        page.click(".remote-chats .section-toggle")
-        remote = page.locator(".remote-chats .chat-row .chat-item").all_inner_texts()
+        others = "section[aria-label='Чаты других компьютеров']"
+        check(page.locator(others).count() == 1 and page.locator(f"{others}[data-open]").count() == 0, "список других компьютеров свёрнут")
+        page.click(f"{others} .section-toggle")
+        page.wait_for_timeout(400)
+        remote = page.locator(f"{others} .chat-row .chat-item").all_inner_texts()
         check(remote == ["Сборка на работе"], f"только чужие компьютеры: {remote}")
-        check("Рабочий ПК" in page.locator(".remote-chats .chat-host").inner_text(), "имя компьютера")
-        page.click(".remote-chats >> text=Сборка на работе")
+        check("Рабочий ПК" in page.locator(f"{others} .chat-host").inner_text(), "имя компьютера")
+        page.hover(f"{others} .chat-row")
+        page.wait_for_timeout(400)
+        check(page.locator(f"{others} .chat-host").evaluate("node => getComputedStyle(node).opacity") == "0", "имя компьютера не видно под кнопкой меню")
+        page.click(f"{others} >> text=Сборка на работе")
         page.wait_for_timeout(200)
         check(page.locator(".site-surface").is_visible() and page.locator("#composer").count() == 0, "чат другого компьютера открывается страницей сайта")
         check([item["args"] for item in commands("open-chat")][-1] == {"id": 13}, "открыт чат другого компьютера")
+        # облако: проекты сайта своим разделом, чат и сам раздел открывает страница сайта
+        cloud = "section[aria-label='Облачные проекты']"
+        page.click(f"{cloud} .section-toggle")
+        page.wait_for_timeout(400)
+        check(page.locator(f"{cloud} .project-name").all_inner_texts() == ["Сайт"], "облачный проект в меню")
+        page.click(f"{cloud} >> text=Облачный сайт")
+        page.wait_for_timeout(200)
+        check([item["args"] for item in commands("open-chat")][-1] == {"id": 10} and page.locator(".site-surface").is_visible(), "облачный чат открыт страницей сайта")
+        page.click("button[aria-label='Новый проект или чат в облаке']")
+        page.wait_for_timeout(200)
+        check(commands("open-section")[-1]["args"] == {"key": "cloud"}, "плюс открывает раздел облака")
         page.click("text=demo-app")
         page.wait_for_timeout(400)
         check(page.locator(".site-surface").is_hidden(), "переход к своему чату закрывает чужой")

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -66,8 +67,9 @@ XY_RE = re.compile(r"^-?\d{1,6},-?\d{1,6}$")
 
 def normalize_app(name: str) -> str:
     """Имя или bundle id без регистра, расширения .app и знаков: для сверки со SENSITIVE_APPS."""
-    text = str(name).casefold().strip()
-    if text.endswith(".app") or text.endswith(".exe"):
+    # путь к приложению - то же приложение: /System/Applications/Utilities/Terminal.app
+    text = re.split(r"[/\\]", unicodedata.normalize("NFC", str(name)).casefold().strip().rstrip("/\\"))[-1]
+    if text.endswith((".app", ".exe", ".lnk")):
         text = text[:-4]
     return re.sub(r"[^0-9a-zа-яё]+", "", text)
 
@@ -88,7 +90,7 @@ SENSITIVE_APPS = frozenset(
         "Keeper", "RoboForm", "Proton Pass", "Passwords", "com.apple.Passwords",
         # система, ключи, администрирование
         "System Settings", "System Preferences", "com.apple.systempreferences", "Keychain Access",
-        "com.apple.keychainaccess", "Настройки", "Параметры", "SystemSettings", "ImmersiveControlPanel",
+        "com.apple.keychainaccess", "Связка ключей", "Пароли", "Настройки", "Параметры", "SystemSettings", "ImmersiveControlPanel",
         "Панель управления", "Task Manager", "Taskmgr", "Диспетчер задач", "regedit", "mmc",
         "Редактор реестра", "secpol", "gpedit", "Activity Monitor", "com.apple.ActivityMonitor",
         "Disk Utility", "com.apple.DiskUtility", "Console", "com.apple.Console",
@@ -101,6 +103,30 @@ SENSITIVE_APPS = frozenset(
         "Dokky", "DokkyApp", "Докки", "koddi",
     )
 )
+
+
+# в них можно выполнить команду, но это рабочие программы: вопрос один на приложение, как раньше, с пометкой
+_COMMAND_APPS = frozenset(
+    normalize_app(item)
+    for item in (
+        "Терминал", "Терминал Windows", "Rio", "Wave", "Windows PowerShell", "PowerShell 7", "PowerShell ISE",
+        "powershell_ise", "Git Bash", "wt", "wsl", "Script Editor", "com.apple.ScriptEditor2", "Редактор скриптов",
+        "Automator", "com.apple.Automator", "osascript", "wscript", "cscript", "mshta",
+        "Shortcuts", "com.apple.shortcuts", "Быстрые команды", "Команды",
+        "Spotlight", "com.apple.Spotlight", "Raycast", "com.raycast.macos", "Alfred", "com.runningwithcrayons.Alfred",
+        # редакторы со встроенным терминалом
+        "Visual Studio Code", "VS Code", "Code", "com.microsoft.VSCode", "VSCodium", "com.vscodium", "Cursor",
+        "com.todesktop.230313mzl4w4u92", "Windsurf", "com.exafunction.windsurf", "Zed", "dev.zed.Zed", "Xcode",
+        "com.apple.dt.Xcode", "IntelliJ IDEA", "com.jetbrains.intellij", "idea", "idea64", "PyCharm",
+        "com.jetbrains.pycharm", "pycharm64", "WebStorm", "com.jetbrains.WebStorm", "webstorm64", "PhpStorm", "GoLand",
+        "CLion", "Rider", "RubyMine", "RustRover", "Android Studio", "com.google.android.studio", "studio64",
+        "Visual Studio", "devenv",
+    )
+)
+
+
+def runs_commands(name: str | None) -> bool:
+    return bool(name) and normalize_app(name) in _COMMAND_APPS
 
 
 def sensitive_app(name: str | None) -> bool:

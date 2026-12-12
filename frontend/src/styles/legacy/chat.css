@@ -1036,84 +1036,6 @@ textarea {
     max-width: 85px;
   }
 }
-@media (max-width: 720px) {
-  .chat-header {
-    padding: 0 12px;
-    height: 58px;
-  }
-  main {
-    grid-template-rows: 58px minmax(0, 1fr) auto;
-  }
-  .header-start {
-    flex: 0;
-  }
-  #segmented-mode {
-    margin: auto;
-  }
-  #composer {
-    padding: 0 12px max(10px, env(safe-area-inset-bottom));
-  }
-  .composer-toolbar {
-    flex-wrap: wrap;
-    gap: 2px;
-  }
-  .agent-controls select {
-    max-width: 105px;
-  }
-  #mode {
-    max-width: 90px;
-  }
-  #prompt {
-    font-size: var(--fs-15);
-  }
-  .empty h1 {
-    font-size: var(--fs-22);
-  }
-  .empty .actions {
-    gap: 8px;
-  }
-  .empty .actions button {
-    font-size: var(--fs-12);
-  }
-  .message-body {
-    font-size: var(--fs-14);
-  }
-  .feed {
-    padding: 20px 17px 30px;
-  }
-  .page-heading {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 14px;
-  }
-  .page-heading h1 {
-    font-size: var(--fs-22);
-  }
-  .project-row {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-  .project-row .actions {
-    margin-left: 52px;
-  }
-  .table-head,
-  .table-row {
-    grid-template-columns: minmax(0, 1fr) 85px !important;
-  }
-  .table-head span:nth-child(2),
-  .table-row span:nth-child(2) {
-    display: none;
-  }
-  .log-row time {
-    display: none;
-  }
-  .chat-row .icon-button {
-    opacity: 1;
-  }
-  .web-search-form {
-    flex-wrap: wrap;
-  }
-}
 .cloud-extras {
   display: flex;
   flex-wrap: wrap;
@@ -1306,12 +1228,6 @@ textarea {
     transform: scaleX(1);
     opacity: 0.7;
   }}
-@media (max-width: 720px) {
-  .feed {
-    padding-left: 17px;
-    padding-right: 17px;
-  }
-}
 main.chat-page {
   grid-template-rows: minmax(0, 1fr);
   --feed-top: 84px;
@@ -1435,18 +1351,9 @@ main:not(.chat-page) .chat-edge-fade {
 .file-preview h3 {
   font-size: var(--fs-15);
 }
-@media (max-width: 720px) {
-  .chat-page > .chat-header {
-    height: 58px;
-  }
-  .chat-page > #feed {
-    padding-left: 17px;
-    padding-right: 17px;
-  }
-  .workspace-selector span {
+@media (max-width: 720px) { .workspace-selector span {
     max-width: 70px;
-  }
-}
+  } }
 [data-motion="reduced"] *,
 [data-motion="reduced"] *::before,
 [data-motion="reduced"] *::after {

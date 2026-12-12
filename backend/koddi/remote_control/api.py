@@ -84,9 +84,13 @@ async def events(host_id: str, key: str, items: list[dict]) -> dict:
 
 
 async def command_file(host_id: str, command_id: str, index: int) -> bytes:
-    """Файл сообщения с телефона."""
+    """Файл сообщения с телефона; больше предела вложений в память не берём, что бы ни прислал сервер."""
+    from koddi.attachments.service import MAX_ATTACHMENT_BYTES
+
     try:
-        response = await dokky.request("GET", _path("hosts", host_id, "commands", command_id, "attachments", str(index)))
+        response = await dokky.request(
+            "GET", _path("hosts", host_id, "commands", command_id, "attachments", str(index)), max_bytes=MAX_ATTACHMENT_BYTES,
+        )
     except DokkyError as exc:
         raise RemoteFailure(exc.status, exc.code, str(exc), float(exc.retry_after or 0)) from exc
     return response.content

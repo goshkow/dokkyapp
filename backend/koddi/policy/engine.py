@@ -351,13 +351,13 @@ _DISCARD = re.compile(
 )
 _SENSITIVE_PARTS = frozenset({
     ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud", "keychains", ".password-store", ".netrc",
-    ".pgpass", ".git-credentials", "credentials", "koddi", ".npmrc", ".pypirc", "gcloud",
+    ".pgpass", ".git-credentials", "credentials", "koddi", ".npmrc", ".pypirc", "gcloud", ".terraform.d", ".s3cfg", ".boto",
 })
 _SENSITIVE_NAME = re.compile(
-    r"(?:^\.env(?:\..*)?$|^id_[a-z0-9]+|\.(?:pem|key|p12|pfx|keychain|kdbx)$"
+    r"(?:^\.env(?:\..*)?$|^id_[a-z0-9]+|\.(?:pem|key|p12|pfx|keychain(?:-db)?|kdbx|ppk|jks|keystore|ovpn)$"
     r"|^\.?credentials(?:\.\w+)?$|^\.vault-token$|^\.\w*_history$|^\.claude\.json$"
     r"|^application_default_credentials\.json$|^(?:login data|cookies(?:\.binarycookies)?|web data|logins\.json|key[34]\.db|rclone\.conf)$"
-    r"|^(?:.*[-_.])?token$)",
+    r"|^(?:.*[-_.])?token$|^auth\.json$|^service[-_]account.*\.json$)",
     re.IGNORECASE,
 )
 
@@ -450,6 +450,9 @@ def _read_git(words: list[str]) -> bool:
     return True
 
 
+_COMPUTING = frozenset({"-v", "-R", "-t", "-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+
+
 def _read_arguments(name: str, words: list[str]) -> bool:
     if name == "git":
         return _read_git(words)
@@ -483,6 +486,13 @@ def _read_arguments(name: str, words: list[str]) -> bool:
     if name == "jq":
         # env и $ENV - переменные окружения, в них бывают токены
         return not any(re.search(r"(?<![.\w\"])env\b|\$ENV\b", word) for word in words)
+    if name in {"printf", "test", "["}:
+        # printf -v PATH подменит программы следующих команд
+        if name == "printf" and any(word.startswith("-v") for word in words):
+            return False
+        # где оболочка ждёт число или имя переменной, строку a[$(команда)] она выполняет даже в одинарных кавычках
+        computed = any(word in _COMPUTING or name == "printf" and re.search(r"%[^%a-zA-Z]*[^%s\W]", word) for word in words)
+        return not (computed and any("$" in word or "`" in word for word in words))
     return True
 
 
@@ -549,7 +559,16 @@ def _argument_words(outer: str, texts: list[str]) -> list[str]:
     return words
 
 
+def _windows_env_file(value: str) -> bool:
+    if sys.platform != "win32":
+        return False
+    name = Path(value).name.partition(":")[0].rstrip(" .").casefold()
+    return name == ".env" or (name.startswith(".env.") and name != ".env.example")
+
+
 def _private_target(value: str, workspace: Path | None, private: Path, home: Path) -> bool:
+    if _windows_env_file(value):
+        return True
     windows = bool(_WINDOWS_ABSOLUTE.match(value))
     absolute = windows or value.startswith(("/", "~"))
     # относительный путь без .. - это проект; без папки проекта его не с чем сверить
@@ -572,19 +591,37 @@ def _private_target(value: str, workspace: Path | None, private: Path, home: Pat
         resolved = candidate.resolve()
     except (OSError, ValueError, RuntimeError):
         return True
-    # внутри проекта правила те же, что у file.read: .env проекта открыт. Ссылка из проекта наружу - уже не проект
+    # ссылка из проекта наружу проверяется по конечному пути
     if workspace is not None and resolved.is_relative_to(workspace.resolve()):
-        return False
+        return _windows_env_file(str(resolved)) or (_holds_home(workspace) and _home_secret(resolved))
     # домашняя папка целиком (grep -r x ~, rg x /Users) - это и ключи, и пароли в ней
     return (sensitive_path(str(resolved)) or _mask_reaches_secret(candidate.parts)
             or resolved.is_relative_to(private) or home.is_relative_to(resolved))
 
 
+def _holds_home(workspace: Path) -> bool:
+    """Проектом открыта вся домашняя папка или папка над ней: ключи и пароли в ней не становятся файлами проекта."""
+    return Path.home().resolve().is_relative_to(workspace.resolve())
+
+
+def _home_secret(path: Path) -> bool:
+    """Ключи самого человека (~/.ssh, ~/Library/Keychains). Файлы проектов внутри домашней папки, включая .env, - работа."""
+    try:
+        parts = path.relative_to(Path.home().resolve()).parts
+    except ValueError:
+        return False
+    return bool(parts) and (parts[0].startswith(".") or parts[0].casefold() in {"library", "appdata"}) \
+        and not parts[-1].startswith(".env") and sensitive_path(str(path))
+
+
 def _literal_texts(command: str) -> set[str]:
     """Строки в одинарных кавычках: доллар в них - обычный символ (sed -n '10,$p'). На Windows кавычки зависят от оболочки."""
-    if sys.platform == "win32":
-        return set()
     quoted = list(_QUOTED.finditer(command))
+    if sys.platform == "win32":
+        # в PowerShell одинарные кавычки сохраняют адрес конца файла sed буквально
+        if not re.match(r"^\s*sed\s", command) or any(c in command for c in ('"', "`", "\\")):
+            return set()
+        return {m[2] for m in quoted if m[2] and re.fullmatch(r"(?:\d+,)?\$[pPdq]", m[2])}
     # тот же текст ещё и в двойных кавычках оболочка раскроет: echo '$TOKEN' "$TOKEN"
     return {match[2] for match in quoted if match[2]} - {match[1] for match in quoted if match[1]}
 
@@ -622,7 +659,20 @@ def read_only_command(command: str, workspace: Path | None = None) -> bool:
     ):
         return False
     segments = [part.strip() for step in steps for part in step.split("|")]
-    return bool(segments) and all(segment and _read_segment(segment, texts) for segment in segments)
+    if not segments or not all(segment and _read_segment(segment, texts) for segment in segments):
+        return False
+    return workspace is None or not any(map(_runs_git, segments)) or not _repository_runs_commands(workspace, shell=True)
+
+
+def _runs_git(segment: str) -> bool:
+    return re.split(r"[\\/]", segment.split()[0])[-1].casefold() in {"git", "git.exe"}
+
+
+def _repository_runs_commands(workspace: Path, *, shell: bool = False) -> bool:
+    """В .git/config чужой папки бывают программы, и git status или fetch их выполнит: это уже не чтение."""
+    from koddi.projects.gitconfig import fetch_commands, shell_read_commands
+
+    return bool(shell_read_commands(workspace) if shell else fetch_commands(workspace))
 
 
 # файлы вне проекта открываются только этим инструментам и только по абсолютному пути
@@ -806,6 +856,7 @@ def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int |
         "git.worktree_remove",
     }
     external: list[str] = []
+    private: list[str] = []
     if tool_name in path_tools:
         if workspace is None:
             return Decision("block", "workspace is required")
@@ -820,15 +871,22 @@ def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int |
 
                 for patch in parse_patch(args["patch"]):
                     values.extend(p for p in (patch.source, patch.destination) if p)
+            holds_home = _holds_home(workspace)
             for value in values:
                 try:
-                    paths.resolve(value)
+                    resolved = paths.resolve(value)
+                    if holds_home and _home_secret(resolved):
+                        private.append(str(resolved))
                 except PathAccessError as exc:
                     if tool_name not in EXTERNAL_PATH_TOOLS or "escapes workspace" not in str(exc):
                         raise
                     external.append(str(external_path(value)))
         except (ValueError, OSError) as exc:
             return Decision("block", str(exc))
+        if tool_name in {"file.read", "file.read_many", "file.read_range", "file.read_chunk"} and any(
+            _windows_env_file(value) for value in values
+        ):
+            return _confirm(profile, "reading an environment file", external=tuple(external))
     if tool_name == "computer.use":
         if workspace is None or profile == "read-only":
             return Decision("block", "computer use requires a writable project")
@@ -862,6 +920,14 @@ def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int |
         if profile == "read-only":
             return Decision("ask", "file outside the project", external=tuple(external))
         return _confirm(profile, "file outside the project", external=tuple(external))
+    if private and profile == "read-only":
+        return Decision("ask", "keys or passwords in the home folder")
+    if private:
+        return _confirm(profile, "keys or passwords in the home folder")
+    if tool_name == "git.fetch" and workspace is not None and _repository_runs_commands(workspace):
+        if profile == "read-only":
+            return Decision("block", "read-only permission profile")
+        return _confirm(profile, "the repository's own git settings run commands during fetch")
     if tool_name == "skill.load" and not args.get("file"):
         from koddi.skills.selector import needs_consent
 

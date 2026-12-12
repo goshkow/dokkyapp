@@ -488,8 +488,10 @@ def _substitute(value: Any, root: str) -> Any:
 
 def mcp_servers(owner: str) -> dict[str, dict]:
     """MCP-серверы разрешённых плагинов в формате настроек MCP Докки; вызовы инструментов идут через политику."""
+    items = approved(owner)
+    names = [f"plugin.{item['name']}.{name}" for item in items for name in item["manifest"].get("mcp", {})]
     servers = {}
-    for item in approved(owner):
+    for item in items:
         root = str(_plugin_dir(item, owner))
         for name, server in item["manifest"].get("mcp", {}).items():
             config = _substitute(server, root)
@@ -497,7 +499,10 @@ def mcp_servers(owner: str) -> dict[str, dict]:
                 config["cwd"] = root
             if config.get("command") and isinstance(config.get("env") or {}, dict):
                 config["env"] = {**(config.get("env") or {}), "PYTHONDONTWRITEBYTECODE": "1"}
-            servers[f"plugin.{item['name']}.{name}"] = config
+            # точки есть и в именах: плагин «a» с сервером «b.c» и плагин «a.b» с «c» не должны подменять друг друга,
+            # а разрешение, выданное одному, не должно достаться другому: при совпадении имя с номером получают оба
+            key = f"plugin.{item['name']}.{name}"
+            servers[key if names.count(key) == 1 else f"{key}#{item['id']}"] = config
     return servers
 
 

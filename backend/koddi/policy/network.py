@@ -98,6 +98,14 @@ def _check_address(value: str, *, allow_private: bool) -> str:
     return str(address)
 
 
+def _is_private(value: str) -> bool:
+    try:
+        _check_address(value, allow_private=False)
+    except NetworkAccessError:
+        return True
+    return False
+
+
 async def _lookup(host: str, port: int) -> list:
     # зависший системный DNS не должен удерживать asyncio.run при закрытии цикла
     if not _DNS_SLOTS.acquire(blocking=False):
@@ -258,6 +266,8 @@ async def fetch_response(
                     remaining_bytes -= len(body)
                     response = httpx.Response(
                         raw.status, headers=raw.headers, content=body, request=request,
+                        # с какого адреса ответ пришёл на самом деле: повторный запрос DNS может дать другой
+                        extensions={"dokky_private": _is_private(addresses[0])},
                     )
             if response.status_code not in REDIRECT_STATUSES or "location" not in response.headers:
                 return response

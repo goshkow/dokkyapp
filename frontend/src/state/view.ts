@@ -80,10 +80,14 @@ let chatLoadFailed: () => boolean = () => false;
 /** Чат не загрузился: повторный клик по нему - единственный способ попробовать ещё раз. Ответ даёт state/chat.ts. */
 export const setChatLoadFailed = (fn: () => boolean): void => { chatLoadFailed = fn; };
 
+let reopened: () => void = () => undefined;
+/** Нажали на уже открытый чат: поверх него могла лежать страница сайта, её пора убрать. */
+export function onReopen(fn: () => void): void { reopened = fn; }
+
 export function openChat(chat: Chat): void {
   const open = view.get();
   // уже открытый чат заново не грузится: не мигает лента и не копится история «назад»
-  if (open.page === 'chat' && open.chat?.id === chat.id && open.chat.project_id === chat.project_id && !chatLoadFailed()) return;
+  if (open.page === 'chat' && open.chat?.id === chat.id && open.chat.project_id === chat.project_id && !chatLoadFailed()) { reopened(); return; }
   const project = data.get().projects.find((item) => item.id === chat.project_id) ?? null;
   rememberProject(project);
   view.set((state) => ({ page: 'chat', chat, project, version: state.version + 1 }));

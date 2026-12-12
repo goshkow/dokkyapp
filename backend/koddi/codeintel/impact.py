@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -19,19 +17,12 @@ MAX_TESTS = 30
 
 def changed_files(root: Path, *, limit: int = 200) -> list[str]:
     """Изменённые и новые файлы рабочей копии git (без игнорируемых и закрытых правилами проекта)."""
-    from koddi.tools.runner import HIDDEN_SUBPROCESS
+    from koddi.projects.gitconfig import read_text
 
-    try:
-        proc = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd=root, capture_output=True,
-            timeout=15, check=False, creationflags=HIDDEN_SUBPROCESS,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-        )
-    except (OSError, subprocess.SubprocessError):
+    output = read_text(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if output is None:
         return []
-    if proc.returncode != 0:
-        return []
-    entries = proc.stdout.decode("utf-8", errors="replace").split("\0")
+    entries = output.split("\0")
     access = WorkspacePaths(root)
     result: list[str] = []
     index = 0

@@ -18,6 +18,8 @@ from koddi.policy.review import REVIEW_PROMPT, review_request
     ("networksetup -setwebproxy Wi-Fi 127.0.0.1 8080", "network"),
     ("cd /tmp && sudo networksetup -setsocksfirewallproxy Wi-Fi 127.0.0.1 1080", "network"),
     ("netsh winhttp set proxy 127.0.0.1:8080", "network"),
+    ("setx /M DOKKY_TEST 1", "environment"),
+    (r"Set-ItemProperty HKLM:\Software\DokkyTest -Name Test -Value 1", "system"),
     ("reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\" /v ProxyEnable /d 1 /f", "network"),
     ("echo '127.0.0.1 x' | sudo tee -a /etc/hosts", "network"),
     ("setx HTTP_PROXY http://127.0.0.1:8080", "environment"),
@@ -90,6 +92,15 @@ async def test_wide_action_is_checked_against_the_request_once(tmp_path, monkeyp
     storage.init_db()
     with storage.db() as conn:
         chat = conn.execute("INSERT INTO chats(title,mode,model) VALUES ('Прокси','development','m')").lastrowid
+    from koddi.tools import ToolRunner
+
+    executed = []
+
+    def record_command(self, args):
+        executed.append(args["command"])
+        return {"ok": True, "returncode": 1}
+
+    monkeypatch.setattr(ToolRunner, "shell_run", record_command)
     answers = []
 
     class Client:
@@ -100,7 +111,6 @@ async def test_wide_action_is_checked_against_the_request_once(tmp_path, monkeyp
             if last["role"] == "tool":
                 answers.append(json.loads(last["content"]))
             if len(answers) < 2:
-                # процесса с таким именем нет: повтор команды ничего не заденет
                 yield {"tool_call": {"id": f"c{len(answers)}", "name": "shell.run",
                                      "arguments": json.dumps({"command": "pkill -x dokky-no-such-process"})}}
             else:
@@ -111,4 +121,5 @@ async def test_wide_action_is_checked_against_the_request_once(tmp_path, monkeyp
     assert "turn.completed" in events[-1]
     assert answers[0]["scope_check"] is True and answers[0]["user_request"] == "Останови только мой сервер"
     # повтор того же вызова - осознанный выбор: он доходит до исполнения
+    assert executed == ["pkill -x dokky-no-such-process"]
     assert "scope_check" not in answers[1] and answers[1]["returncode"] == 1

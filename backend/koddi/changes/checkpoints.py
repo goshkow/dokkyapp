@@ -8,9 +8,7 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -23,17 +21,10 @@ MAX_PREVIEW_CHARS = 40000
 
 def capture(root: Path) -> dict[str, Any]:
     """HEAD, ветка и изменённые/неотслеживаемые файлы пользователя до правок хода (без содержимого)."""
-    from koddi.tools.runner import HIDDEN_SUBPROCESS
-
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    from koddi.projects.gitconfig import read_text
 
     def git(*args: str) -> str | None:
-        try:
-            proc = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=root, capture_output=True, timeout=15, check=False,
-                                  creationflags=HIDDEN_SUBPROCESS, env=env)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else None
+        return read_text(root, *args)
 
     head = git("rev-parse", "HEAD")
     if head is None:

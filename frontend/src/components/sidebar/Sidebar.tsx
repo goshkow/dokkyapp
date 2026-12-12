@@ -7,7 +7,7 @@ import { AccountRow } from './AccountRow';
 import { ChatLists } from './ChatLists';
 import { ModeSwitch } from './ModeSwitch';
 import { Nav } from './Nav';
-import { OtherComputerChats, SurfaceChatLists } from './SurfaceChats';
+import { SurfaceChatLists } from './SurfaceChats';
 
 /** Остаток почти закончился: кнопка под плитками, как на сайте, ведёт к сбросу использования. */
 function ResetButton() {
@@ -38,7 +38,6 @@ export function Sidebar() {
         <Nav />
         <ResetButton />
         {site && !development ? <SurfaceChatLists /> : <ChatLists />}
-        {site && development && <OtherComputerChats />}
       </div>
       <AccountRow />
     </>

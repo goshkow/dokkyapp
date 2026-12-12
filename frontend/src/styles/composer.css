@@ -203,6 +203,11 @@ html[data-theme="light"] .agent-working #composer[data-product-scope="developmen
 #composer.recording .voice-wave i { background: var(--danger); }
 #composer.recording #attach, #composer.transcribing #attach { color: var(--text); }
 #composer.transcribing #send { opacity: 0.5; }
+/* без текста и вложений кнопка сжимается, а место рядом с микрофоном отдаёт строке ввода */
+#send { --send-space: 40px; transform-origin: right center; transition: opacity 160ms ease, scale 220ms var(--ease), margin-inline-start 220ms var(--ease), background-color 250ms ease, color 250ms ease, filter 200ms ease; }
+#composer #send:not([data-shown]) { margin-inline-start: calc(-1 * var(--send-space)); opacity: 0; scale: 0; pointer-events: none; }
+html:not(.glass) #send { --send-space: 34px; }
+@media (prefers-reduced-motion: reduce) { #send { transition: none; } }
 .composer-length { flex: none; align-self: center; padding: 0 4px; color: var(--muted); font-size: var(--fs-12); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .composer-length[data-over] { color: var(--danger); }
 .voice-timer { flex: none; min-width: 38px; color: var(--muted); font-size: var(--fs-12); font-variant-numeric: tabular-nums; }

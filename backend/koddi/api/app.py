@@ -185,6 +185,11 @@ class ChatUpdateIn(BaseModel):
     model: str | None = None
     mode: str | None = None
     project_id: int | None = None
+    pinned: bool | None = None
+
+
+class ForkIn(BaseModel):
+    message_id: int | None = Field(default=None, ge=1)
 
 
 # продолжение после сбоя сервера или лимита: модель видит просьбу, человек - короткую подпись
@@ -1533,7 +1538,22 @@ def create_app() -> FastAPI:
                 return None
             return "question" if chat_id in asking else "working"
 
-        return [{**dict(row), "activity": activity(row["id"])} for row in rows if owns(row["owner_id"], owner)]
+        return [{**chat_row(row), "activity": activity(row["id"])} for row in rows if owns(row["owner_id"], owner)]
+
+    def chat_row(row) -> dict:
+        return {**dict(row), "pinned": bool(row["pinned"])}
+
+    async def open_session(chat_id: int) -> None:
+        """Новому чату сразу нужна сессия Докки; без неё он не остаётся в списке пустышкой."""
+        if remote_config().get("provider") != "dokky":
+            return
+        from koddi.dokky.client import DokkyError
+        from koddi.dokky.coding import ensure
+
+        try:
+            await ensure(chat_id)
+        except DokkyError as exc:
+            raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
 
     @app.post("/api/chats")
     async def chats_post(payload: ChatIn) -> dict:
@@ -1547,18 +1567,28 @@ def create_app() -> FastAPI:
             )
             chat_id = int(cur.lastrowid)
             row = conn.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
-        if remote_config().get("provider") == "dokky":
-            from koddi.dokky.coding import ensure
-            from koddi.dokky.client import DokkyError
-
-            try:
-                await ensure(chat_id)
-            except DokkyError as exc:
-                with db() as conn:
-                    conn.execute("DELETE FROM chats WHERE id=?", (chat_id,))
-                raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
+        try:
+            await open_session(chat_id)
+        except HTTPException:
+            with db() as conn:
+                conn.execute("DELETE FROM chats WHERE id=?", (chat_id,))
+            raise
         remote_control.chat_created(chat_id)
-        return dict(row)
+        return chat_row(row)
+
+    @app.post("/api/chats/{chat_id}/fork")
+    async def chat_fork(chat_id: int, payload: ForkIn) -> dict:
+        from koddi.agents.fork import discard, fork
+
+        await guard_developer()
+        row = await asyncio.to_thread(fork, chat_id, payload.message_id)
+        try:
+            await open_session(row["id"])
+        except HTTPException:
+            await asyncio.to_thread(discard, row["id"])
+            raise
+        remote_control.chat_created(row["id"])
+        return chat_row(row)
 
     @app.get("/api/chats/{chat_id}/coding-session")
     async def coding_session_get(chat_id: int):
@@ -1705,14 +1735,18 @@ def create_app() -> FastAPI:
             )
             if project_id is not None and not get_project(project_id):
                 raise HTTPException(404, "Проект не найден")
-            conn.execute(
-                "UPDATE chats SET title=?, mode=?, model=?, project_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                (title, mode, model, project_id, chat_id),
-            )
+            if payload.pinned is not None:
+                conn.execute("UPDATE chats SET pinned=? WHERE id=?", (payload.pinned, chat_id))
+            # закрепление не трогает время чата: он не должен подниматься в «Недавнем»
+            if payload.model_fields_set - {"pinned"}:
+                conn.execute(
+                    "UPDATE chats SET title=?, mode=?, model=?, project_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (title, mode, model, project_id, chat_id),
+                )
             row = conn.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
         if title != existing["title"]:
             remote_control.chat_renamed(chat_id, title)
-        return dict(row)
+        return chat_row(row)
 
     @app.post("/api/chats/{chat_id}/seen")
     def chat_seen(chat_id: int) -> dict:

@@ -27,12 +27,14 @@ def _fail(error: str, **extra: Any) -> dict[str, Any]:
 
 def _git_plain(root: Path, *args: str, timeout: int) -> subprocess.CompletedProcess:
     """git без GIT_LITERAL_PATHSPECS: с ним `stash -u` молча не прячет неотслеживаемые файлы, хотя сообщает об успехе."""
-    from koddi.projects.gitsafe import SAFE_CONFIG, git_env
+    from koddi.projects.gitconfig import command
+    from koddi.projects.gitsafe import git_env
     from koddi.tools.runner import HIDDEN_SUBPROCESS
 
     env = {key: value for key, value in git_env().items() if key != "GIT_LITERAL_PATHSPECS"}
-    return subprocess.run(["git", *SAFE_CONFIG, *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
-                          stdin=subprocess.DEVNULL, errors="replace", timeout=timeout, check=False, env=env,
+    argv, extra = command(root, args)
+    return subprocess.run(argv, cwd=root, capture_output=True, text=True, encoding="utf-8",
+                          stdin=subprocess.DEVNULL, errors="replace", timeout=timeout, check=False, env={**env, **extra},
                           creationflags=HIDDEN_SUBPROCESS)
 
 
@@ -144,7 +146,11 @@ def fetch(root: Path, remote: str | None = None) -> dict[str, Any]:
     target, error = _pick_remote(root, remote, current_branch(root))
     if error or not target:
         return _fail(error or "Не удалось выбрать remote")
-    result = _run(root, "fetch", "--prune", target, timeout=NETWORK_TIMEOUT)
+    from koddi.projects.gitconfig import submodule_commands
+
+    # подмодули обновляются как обычно, кроме тех, чьи настройки запустили бы чужую команду
+    skip = ("--no-recurse-submodules",) if submodule_commands(root, network=True) else ()
+    result = _run(root, "fetch", "--prune", *skip, target, timeout=NETWORK_TIMEOUT)
     if isinstance(result, dict):
         return result
     if result.returncode != 0:

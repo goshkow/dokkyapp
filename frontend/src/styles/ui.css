@@ -447,7 +447,9 @@ span.quality-where { color: var(--muted); }
 .quality-details { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
 
 /* настройка правой панели */
-.panel-setup-open { align-self: center; display: inline-flex; align-items: center; gap: 6px; min-height: 30px; margin-top: 2px; padding: 0 12px; border-radius: 999px; color: var(--faint); font-size: var(--fs-12); }
+.panel-setup-open { align-self: center; display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 30px; margin-top: auto; padding: 0 12px; border-radius: 999px; color: var(--faint); font-size: var(--fs-12); opacity: 0; transition: opacity 180ms ease, color 150ms ease, background-color 150ms ease; }
+.panel-setup-open:is([data-near], :focus-visible) { opacity: 1; }
+@media (hover: none) { .panel-setup-open { opacity: 1; } }
 .panel-setup-open svg { width: 14px; height: 14px; }
 .panel-setup-open:hover, .panel-setup-open:focus-visible { color: var(--text); background: var(--hover); }
 .panel-empty { margin: 24px 12px 4px; color: var(--muted); text-align: center; font-size: var(--fs-12); line-height: 1.45; }

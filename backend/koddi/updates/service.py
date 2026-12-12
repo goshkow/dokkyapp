@@ -559,7 +559,7 @@ class Updater:
         """Перед запуском ещё раз проверяем то, что запустим: файл мог смениться после загрузки."""
         entry = self.state.get("available") or {}
         if prepared["method"] == "bundle":
-            if _run(["/usr/bin/codesign", "--verify", "--deep", "--strict", *_REQUIREMENT, prepared["stage"]]).returncode != 0:
+            if not _signed_like_current(Path(prepared["stage"])):
                 self.prepared = None
                 raise UpdateError("Подготовленная версия изменилась. Скачайте обновление заново", "bad_signature")
         elif prepared["method"] == "portable":
@@ -588,8 +588,30 @@ class Updater:
             raise UpdateError("Не удалось запустить установку: нет доступа к папке программы", "launch_failed") from exc
 
 
-# подпись пока ad-hoc, без Team ID: требуем хотя бы свой идентификатор подписи
-_REQUIREMENT = (f'-R=identifier "{BUNDLE_ID}"',)
+def _requirement(bundle: Path | None) -> str:
+    """Чем должна быть подписана новая версия: тем же сертификатом, что и установленная.
+
+    Один идентификатор ничего не доказывает - его ставит любая ad-hoc подпись. Требование берём у работающей копии,
+    поэтому подменённый сервер или зеркало без ключа владельца обновление не подсунет.
+    """
+    own = f'identifier "{BUNDLE_ID}"'
+    if bundle is None:
+        return own
+    result = _run(["/usr/bin/codesign", "-d", "-r-", str(bundle)], timeout=60)
+    match = re.search(r"^(?:# )?designated => (.+)$", f"{result.stdout or ''}\n{result.stderr or ''}", re.M)
+    if result.returncode != 0 or not match:
+        raise UpdateError("Не удалось прочитать подпись установленной Докки. Скачайте установщик на сайте", "bad_signature")
+    text = match.group(1).strip()
+    # у ad-hoc сборки требование - отпечаток самой сборки: новой версии ему не соответствовать
+    return f"({text}) and {own}" if re.search(r"\b(?:certificate|anchor)\b", text) else own
+
+
+def _signed_like_current(candidate: Path) -> bool:
+    try:
+        requirement = "-R=" + _requirement(macos_bundle())
+        return _run(["/usr/bin/codesign", "--verify", "--deep", "--strict", requirement, str(candidate)]).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 def _quit_signal() -> Path:
@@ -632,7 +654,7 @@ def _prepare_bundle(dmg: Path, version: str) -> Path:
                 break
         if source is None:
             raise UpdateError("В образе нет Докки нужной версии", "bad_image")
-        if _run(["/usr/bin/codesign", "--verify", "--deep", "--strict", *_REQUIREMENT, str(source)]).returncode != 0:
+        if not _signed_like_current(source):
             raise UpdateError("Подпись новой версии не прошла проверку", "bad_signature")
         stage = bundle.parent / f".Dokky-update-{version}.app"
         if stage.exists():
@@ -641,7 +663,7 @@ def _prepare_bundle(dmg: Path, version: str) -> Path:
             shutil.rmtree(stage, ignore_errors=True)
             raise UpdateError("Не удалось подготовить новую версию: проверьте место на диске", "copy_failed")
         _run(["/usr/bin/xattr", "-dr", "com.apple.quarantine", str(stage)])
-        if _run(["/usr/bin/codesign", "--verify", "--deep", "--strict", *_REQUIREMENT, str(stage)]).returncode != 0:
+        if not _signed_like_current(stage):
             shutil.rmtree(stage, ignore_errors=True)
             raise UpdateError("Новая версия повредилась при копировании", "bad_signature")
         return stage

@@ -1,12 +1,14 @@
-import { ChevronRight, Ellipsis } from 'lucide-react';
-import { memo, useRef, useState, type RefObject } from 'react';
-import { readText, writeText } from '../../lib/storage';
+import { ChevronRight, Ellipsis, Plus } from 'lucide-react';
+import { memo, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { applyOrder, useOrder } from '../../lib/order';
+import { inOrder, useReorder } from '../../lib/reorder';
+import { readJson, readText, writeJson, writeText } from '../../lib/storage';
 import {
-  chatModeChats, openSurfaceChat, otherComputerChats, surfaceChatAction, surfaceEnableMultiChat, surfaceLoadMore, useSurface,
+  chatModeChats, cloudAvailable, cloudOpen, cloudProjects, openCloud, openSurfaceChat, otherComputerChats, surfaceChatAction, surfaceEnableMultiChat, surfaceLoadMore, useSurface,
   type SurfaceChat,
 } from '../../state/surface';
 import { useSidebarQuery } from '../../state/sidebarQuery';
-import { actionIcon } from '../ui/DokkyIcons';
+import { actionIcon, FolderGlyph } from '../ui/DokkyIcons';
 import { Popover } from '../ui/Popover';
 import { Sentinel } from '../ui/Sentinel';
 import { ChatState } from './ChatState';
@@ -18,7 +20,7 @@ interface MenuState {
 }
 
 /** Строка чата сайта: значок типа чата (облако, компьютер и новые типы) и состояние берутся со страницы сайта. */
-const SurfaceRow = memo(function SurfaceRow({ chat, selected, host, onMenu }: { chat: SurfaceChat; selected: boolean; host?: boolean; onMenu: (state: MenuState) => void }) {
+const SurfaceRow = memo(function SurfaceRow({ chat, selected, host, plain, onMenu }: { chat: SurfaceChat; selected: boolean; host?: boolean; plain?: boolean; onMenu: (state: MenuState) => void }) {
   const more = useRef<HTMLButtonElement>(null);
   const kinds = chat.kinds.join(' ');
   return (
@@ -35,13 +37,13 @@ const SurfaceRow = memo(function SurfaceRow({ chat, selected, host, onMenu }: { 
     >
       <button type="button" className="chat-item" data-offline={(chat.remote && !chat.remote.online) || undefined} title={chat.title} onClick={() => { void openSurfaceChat(chat.id); }}>
         <span>
-          {chat.icon && <SurfaceIcon icon={chat.icon} fallback={null} />}
+          {chat.icon && !plain && <SurfaceIcon icon={chat.icon} fallback={null} />}
           {chat.title}
         </span>
       </button>
       {host && chat.remote && (
-        <span className="chat-host" data-offline={!chat.remote.online || undefined} title={chat.remote.online ? 'Компьютер в сети' : 'Компьютер не в сети'}>
-          {chat.remote.host_name}
+        <span className="chat-host" data-offline={!chat.remote.online || undefined} title={`${chat.remote.host_name}: ${chat.remote.online ? 'в сети' : 'не в сети'}`}>
+          <span>{chat.remote.host_name}</span>
         </span>
       )}
       <ChatState mark={chat.asking ? 'question' : chat.working ? 'working' : chat.unread ? 'done' : null} />
@@ -121,45 +123,126 @@ export function SurfaceChatLists() {
   );
 }
 
-const OPEN_KEY = 'koddi-other-computers-open';
+/** Раздел меню, который сворачивается. Раскрытие помнится между запусками. */
+function FoldSection({ id, title, label, action, children }: { id: string; title: string; label: string; action?: ReactNode; children: ReactNode }) {
+  const key = `koddi-${id}-open`;
+  const [open, setOpen] = useState(() => readText(key) === '1');
+  const searching = useSidebarQuery().trim() !== '';
+  const shown = open || searching;
+  const toggle = () => {
+    setOpen(!open);
+    writeText(key, open ? '0' : '1');
+  };
+  return (
+    <section className="fold-section" data-open={shown || undefined} aria-label={label}>
+      <div className="section-head">
+        <h2 className="section-title">
+          <button type="button" className="section-toggle" aria-expanded={shown} onClick={toggle}>
+            <span>{title}</span>
+            <ChevronRight aria-hidden="true" />
+          </button>
+        </h2>
+        {action}
+      </div>
+      <div className="fold-body" inert={!shown}><div>{children}</div></div>
+    </section>
+  );
+}
 
-/** Режим кода: чаты удалённого доступа с других компьютеров, свёрнутым списком под «Недавним». Этот компьютер не показывается. */
-export function OtherComputerChats() {
+/** Чаты удалённого доступа с других компьютеров, этот компьютер не показывается. */
+export function useOtherComputers(): SurfaceChat[] {
   const all = useSurface((state) => state.chats);
   const hostId = useSurface((state) => state.hostId);
   const hostName = useSurface((state) => state.hostName);
-  const remoteChat = useSurface((state) => state.remoteChat);
   const query = useSidebarQuery().trim().toLowerCase();
-  const [open, setOpen] = useState(() => readText(OPEN_KEY) === '1');
+  return useMemo(() => otherComputerChats(all, hostId, hostName).filter(matches(query)), [all, hostId, hostName, query]);
+}
+
+/** Режим кода: чаты других компьютеров открываются страницей сайта поверх своего чата. */
+export function OtherComputerChats({ chats }: { chats: SurfaceChat[] }) {
+  const remoteChat = useSurface((state) => state.remoteChat);
   const [menu, setMenu] = useState<MenuState | null>(null);
-  const chats = otherComputerChats(all, hostId, hostName).filter(matches(query));
-  if (!chats.length) return null;
-  const toggle = () => {
-    setOpen(!open);
-    writeText(OPEN_KEY, open ? '0' : '1');
+  return (
+    <FoldSection id="other-computers" title="Другие компьютеры" label="Чаты других компьютеров">
+      <div className="chat-list">
+        {chats.map((chat) => <SurfaceRow key={chat.id} chat={chat} selected={chat.id === remoteChat} host onMenu={setMenu} />)}
+      </div>
+      <ActionsMenu menu={menu} onClose={() => setMenu(null)} />
+    </FoldSection>
+  );
+}
+
+/** Облако в режиме кода: есть у аккаунта и что в нём лежит. */
+export function useCloud() {
+  const all = useSurface((state) => state.chats);
+  const available = useSurface(cloudAvailable);
+  const query = useSidebarQuery().trim().toLowerCase();
+  const projects = useMemo(() => cloudProjects(all)
+    .map(({ id, chats }) => ({ id, chats: id.toLowerCase().includes(query) ? chats : chats.filter(matches(query)) }))
+    .filter(({ chats }) => chats.length), [all, query]);
+  return { projects, shown: query ? projects.length > 0 : available || projects.length > 0 };
+}
+
+const CLOSED_KEY = 'koddi-cloud-closed';
+
+/**
+ * Облачные проекты сайта: в их чатах Докки пишет и запускает код на сервере. Чат и раздел с файлами, просмотром сайта
+ * и скачиванием открывает страница сайта поверх своего чата, поэтому здесь доступно всё то же, что на сайте.
+ */
+export function CloudChats({ projects }: { projects: ReturnType<typeof useCloud>['projects'] }) {
+  const over = useSurface((state) => state.cloud || state.remoteChat !== null);
+  const section = useSurface(cloudOpen);
+  const hasMore = useSurface((state) => state.hasMore);
+  const searching = useSidebarQuery().trim() !== '';
+  const [closed, setClosed] = useState(() => readJson<string[]>(CLOSED_KEY, []));
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const order = useOrder('cloud')[1];
+  const sorted = applyOrder(projects, 'cloud');
+  const reorder = useReorder<string>({ stored: sorted.map(({ id }) => id), item: '.project-group', attr: 'reorder', handle: '.project-head', save: order, disabled: searching });
+  const toggle = (id: string) => {
+    const next = closed.includes(id) ? closed.filter((item) => item !== id) : [...closed, id];
+    setClosed(next);
+    writeJson(CLOSED_KEY, next);
   };
   return (
-    <section className="remote-chats" data-open={open || undefined} aria-label="Чаты других компьютеров">
-      <h2 className="section-title">
-        <button type="button" className="section-toggle" aria-expanded={open} onClick={toggle}>
-          <ChevronRight aria-hidden="true" />
-          <span>Другие компьютеры</span>
+    <FoldSection
+      id="cloud"
+      title="Облако"
+      label="Облачные проекты"
+      action={(
+        <button type="button" className="icon-btn" title="Новый проект или чат в облаке" aria-label="Новый проект или чат в облаке" onClick={() => void openCloud()}>
+          <Plus aria-hidden="true" />
         </button>
-      </h2>
-      {open && (
-        <div className="chat-list">
-          {chats.map((chat) => (
-            <SurfaceRow
-              key={chat.id}
-              chat={chat}
-              selected={chat.id === remoteChat}
-              host
-              onMenu={setMenu}
-            />
-          ))}
-        </div>
+      )}
+    >
+      {!projects.length && <span className="list-empty">Проектов пока нет</span>}
+      <div ref={reorder.box} className="reorder-box" {...reorder.handlers}>
+        {inOrder(sorted, reorder.order).map(({ id, chats }) => {
+          const open = searching || !closed.includes(id);
+          return (
+            <div key={id} className={`project-group${reorder.dragging === id ? ' dragging' : ''}`} data-open={open || undefined} data-reorder={id}>
+              <div className="project-head">
+                <button type="button" className="project-toggle" aria-expanded={open} title={id} onClick={() => toggle(id)}>
+                  <FolderGlyph open={open} />
+                  <span className="project-name">{id}</span>
+                  <span className="project-chevron"><ChevronRight aria-hidden="true" /></span>
+                </button>
+              </div>
+              <div className="project-body">
+                {chats.map((chat) => (
+                  <div key={chat.id} className="chat-slot" data-folded={!open || undefined} inert={!open}>
+                    <SurfaceRow chat={chat} selected={over && !section && chat.active} plain onMenu={setMenu} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {hasMore && !searching && projects.length > 0 && (
+        <button type="button" className="project-start" onClick={() => void surfaceLoadMore()}>Показать более ранние</button>
       )}
       <ActionsMenu menu={menu} onClose={() => setMenu(null)} />
-    </section>
+    </FoldSection>
   );
 }

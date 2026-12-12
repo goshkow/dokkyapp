@@ -16,16 +16,12 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from koddi.projects.gitconfig import SAFE_CONFIG, UnsafeRepository, command
 from koddi.storage.db import db
 
 MAX_SUBJECT = 100
 MAX_BODY = 4000
 FORBIDDEN_PATHS = {".", "./", "*", "-A", "--all", "-u", "--update", ":/", ":"}
-
-
-# core.fsmonitor - команда из .git/config, которую git запускает даже на status/diff: git, который зовёт сама Докки,
-# её не исполняет (встроенный fsmonitor просто не используется, git сканирует дерево сам)
-SAFE_CONFIG = ("-c", "core.fsmonitor=false")
 
 
 def git_env() -> dict[str, str]:
@@ -39,8 +35,14 @@ def _git(root: Path, *args: str, timeout: int = 60) -> subprocess.CompletedProce
 
     # git пишет UTF-8, а text=True без кодировки на Windows читает в ANSI-кодовой странице
     # stdin закрыт и своя сессия без терминала: git и ssh не должны ждать ввода пароля, которого никто не увидит
-    return subprocess.run(["git", *SAFE_CONFIG, *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
-                          stdin=subprocess.DEVNULL, start_new_session=True, errors="replace", timeout=timeout, check=False, env=git_env(),
+    try:
+        argv, env = command(root, args)
+    except UnsafeRepository as exc:
+        # для вызывающих это обычная неудача git: панель и инструменты покажут причину
+        return subprocess.CompletedProcess(["git", *args], 128, "", str(exc))
+    return subprocess.run(argv, cwd=root, capture_output=True, text=True, encoding="utf-8",
+                          stdin=subprocess.DEVNULL, start_new_session=True, errors="replace", timeout=timeout, check=False,
+                          env={**git_env(), **env},
                           creationflags=HIDDEN_SUBPROCESS)
 
 

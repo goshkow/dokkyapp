@@ -47,6 +47,13 @@ _MOBILE_AGENTS = {
 }
 # наружу из браузера ходит только петля; всё остальное режется самим Chromium даже при редиректах
 _HOST_RULES = "MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1 , EXCLUDE *.localhost"
+# действия, которые на своей странице идут без вопроса
+_ACTIVE = frozenset({"click", "type", "press", "hover", "select", "eval"})
+# страница из файла проекта видит его файлы, как и раньше, но не ключи и пароли: иначе чужой HTML их отправит
+_PAGE_SECRETS = re.compile(
+    r"(?:^|/)(?:\.(?:git|ssh|aws|gnupg|kube|docker)/|\.env(?!\.(?:example|sample|template)$)(?:\.[^/]*)?$|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*$"
+    r"|\.(?:netrc|npmrc|pypirc|pgpass|git-credentials)$|[^/]*\.(?:pem|key|p12|pfx|keychain|keychain-db|kdbx|ppk|jks|keystore)$)",
+    re.IGNORECASE)
 _MAX_BROWSER_REQUESTS = 300
 _MAX_BROWSER_BYTES = 20 * 1024 * 1024
 _BROWSER_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="koddi-browser")
@@ -192,6 +199,49 @@ def is_loopback_url(url: str) -> bool:
         return False
 
 
+def _is_own_page(meta: dict[str, Any], url: str) -> bool:
+    """Страница своего сервера или файл проекта - по тому, что открыто сейчас, а не с чего сессия началась."""
+    if meta.get("native"):
+        return is_loopback_url(url)
+    return bool(meta.get("file")) and url.lower().startswith("file:")
+
+
+def _remember_url(meta: dict[str, Any], url: str) -> None:
+    # упавший dev-сервер - всё та же страница: вернуться на неё можно без вопроса
+    if not url.startswith(("chrome-error:", "about:")):
+        meta["url"] = url
+
+
+def _own_port(url: str) -> bool:
+    """Порт самой Докки: через него страница управляла бы приложением. Имя хоста проверяют там, где оно уже разрешено."""
+    from koddi.config import settings
+    from koddi.desktop.transport import desktop_access
+
+    try:
+        parts = urlsplit(url)
+        port = parts.port or (443 if parts.scheme in {"https", "wss"} else 80)
+        own = urlsplit(desktop_access.origin).port if desktop_access.origin else settings.port
+    except ValueError:
+        return True
+    return port == own
+
+
+def _initiator(request: Any) -> str:
+    """Адрес документа, который делает запрос; у пустых и встроенных рамок - адрес их родителя."""
+    try:
+        frame = request.frame
+        while frame is not None:
+            url = str(frame.url or "")
+            if url.startswith("blob:"):
+                url = url[5:]
+            if url.lower().startswith(("http:", "https:", "file:")):
+                return url
+            frame = frame.parent_frame
+    except Exception:  # noqa: BLE001 - рамка ещё не создана или уже закрыта: доверять такому запросу нельзя
+        return "unknown:"
+    return ""
+
+
 def local_preview_allowed(project_id: int | None, workspace: Path | None) -> bool:
     """Страницы на localhost открываются без отдельного разрешения, если это сервер самого агента или проект это разрешает."""
     if workspace is None:
@@ -239,7 +289,7 @@ def _info(session_id: int) -> dict[str, Any]:
         "project_id": meta.get("project_id"),
         "url": meta.get("url") or getattr(page, "url", ""),
         "title": meta.get("title", ""),
-        "local": bool(meta.get("local")),
+        "local": _is_own_page(meta, str(meta.get("url") or "")),
         "device": meta.get("device", "desktop"),
     }
 
@@ -305,8 +355,11 @@ def _load(page: Any, go: Callable[..., Any], url: str, meta: dict) -> dict:
     from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeout
 
     started = time.monotonic()
+    source = ""
     for _ in range(DEFAULT_LIMITS.max_redirects + 1):
         meta.pop("redirect", None)
+        # переход начал агент или человек; у продолжения редиректа инициатор - сайт, который его прислал
+        meta["going"] = source
         try:
             go(wait_until="commit", timeout=_COMMIT_MS)
             break
@@ -321,13 +374,15 @@ def _load(page: Any, go: Callable[..., Any], url: str, meta: dict) -> dict:
             if not target:
                 raise
             # новый переход снова идёт через проверку адреса и DNS pin в route_request
-            url = str(validate_url(target))
+            source, url = url, str(validate_url(target))
             try:
                 # отменённый переход сначала уводит на страницу ошибки Chrome, иначе она перебьёт наш
                 page.wait_for_url(lambda current: current.startswith("chrome-error:"), timeout=2000)
             except PlaywrightError:
                 pass
             go = lambda target=url, **kw: page.goto(target, **kw)  # noqa: E731
+        finally:
+            meta.pop("going", None)
     else:
         raise NetworkAccessError("слишком много редиректов")
     try:
@@ -352,6 +407,7 @@ def browser_open(
     workspace: Path | None = None,
     replace: bool = False,
     device: str = "desktop",
+    host_allowed: Callable[[str], bool] | None = None,
 ) -> dict:
     if not isinstance(allow_private, bool) or not isinstance(local_preview, bool):
         raise NetworkAccessError("network options must be explicit booleans")
@@ -380,7 +436,7 @@ def browser_open(
     events: dict[str, list[dict[str, Any]]] = {"console": [], "network": []}
     meta = {
         "project_id": project_id, "url": target_url, "title": "", "native": native, "file": file_mode,
-        "local": native or file_mode, "allow_private": allow_private,
+        "allow_private": allow_private,
         "workspace": str(workspace) if workspace is not None else None,
         "seq": 0, "shots": 0, "by_request": {},
     }
@@ -392,10 +448,65 @@ def browser_open(
         path = _workspace_file(route.request.url, workspace)
         if not path.is_file() or path.stat().st_size > _MAX_FILE_BYTES:
             raise NetworkAccessError("file is not available")
+        if _PAGE_SECRETS.search(path.relative_to(Path(workspace).resolve()).as_posix()):
+            raise NetworkAccessError("a page cannot read keys and passwords of the project")
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         if path.suffix.lower() in {".js", ".mjs"}:
             mime = "text/javascript"
         route.fulfill(status=200, headers={"content-type": mime, "access-control-allow-origin": "*"}, body=path.read_bytes())
+
+    # откуда на самом деле пришла страница хоста; раз ответив из интернета, внутренним он уже не станет (DNS rebinding)
+    private_hosts: dict[str, bool] = {}
+    # свои серверы, которые открыл агент или сама страница проекта: внешний вход (OAuth) возвращает человека на них
+    own_origins: set[str] = set()
+
+    def origin_of(url: str) -> str:
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.netloc}".lower()
+
+    def remember_host(url: str, response: Any) -> None:
+        host = urlsplit(url).hostname or ""
+        private = bool(getattr(response, "extensions", {}).get("dokky_private"))
+        private_hosts[host] = private and private_hosts.get(host, True)
+
+    def returns_home(request: Any) -> bool:
+        """Переход всей вкладки на сервер проекта, который уже открывали: так заканчивается вход через внешний сайт."""
+        try:
+            return (request.is_navigation_request() and request.frame == page.main_frame
+                    and origin_of(request.url) in own_origins)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def asked_by(request: Any) -> str:
+        """Кто просит: "" - агент или человек открыл адрес сам, иначе адрес страницы."""
+        going = meta.get("going")
+        if going is not None and request.is_navigation_request():
+            try:
+                if request.frame == page.main_frame:
+                    return going
+            except Exception:  # noqa: BLE001
+                return going
+        source = _initiator(request)
+        if not source:
+            try:
+                own = request.frame.page == page
+            except Exception:  # noqa: BLE001
+                own = False
+            # пустое окно, которое открыл сайт, не считается страницей агента
+            return "" if own else "unknown:"
+        return source
+
+    def check_initiator(request: Any) -> bool:
+        """Доступна ли странице внутренняя сеть: своей - как решил человек для проекта, чужому сайту - нет."""
+        source = asked_by(request)
+        if not source:
+            return allow_private
+        if source.lower().startswith("file:"):
+            return allow_private
+        return allow_private and (
+            is_loopback_url(source) or private_hosts.get(urlsplit(source).hostname or "", False)
+            or bool(host_allowed and host_allowed(source))
+        )
 
     def route_request(route: Any) -> None:
         request = route.request
@@ -406,7 +517,15 @@ def browser_open(
             if file_mode and request.url.lower().startswith("file:"):
                 serve_file(route)
                 return
+            if is_loopback_url(request.url) and _own_port(request.url):
+                raise NetworkAccessError("this port belongs to Dokky itself")
             if native and is_loopback_url(request.url):
+                source = asked_by(request)
+                approved = allow_private and bool(host_allowed and source.startswith("http") and host_allowed(source))
+                if source and not is_loopback_url(source) and not returns_home(request) and not approved:
+                    raise NetworkAccessError("a website cannot reach servers on this computer")
+                if len(own_origins) < 20 and (not source or is_loopback_url(source)):
+                    own_origins.add(origin_of(request.url))
                 # свой сервер на этом компьютере: обычный запрос браузера, с cookie и потоками; за пределы петли не выпускается
                 route.continue_()
                 return
@@ -424,9 +543,11 @@ def browser_open(
                 if redirects > DEFAULT_LIMITS.max_redirects:
                     raise NetworkAccessError("redirect limit exceeded")
                 previous = previous.redirected_from
+            # localhost. , 0.0.0.0 и имена, ведущие на этот компьютер: на порт Докки - только как на публичный адрес
+            private = check_initiator(request) and not _own_port(request.url)
             headers = request.all_headers()
             pending = _ROUTE_THREAD.submit(lambda: asyncio.run(fetch_response(
-                request.url, allow_private=allow_private, method=request.method,
+                request.url, allow_private=private, method=request.method,
                 headers=headers, content=request.post_data_buffer,
                 follow_redirects=False, limits=replace_limits(remaining_bytes, remaining_seconds),
             )))
@@ -434,6 +555,8 @@ def browser_open(
             while not pending.done():
                 page.wait_for_timeout(5)
             response = pending.result()
+            if request.is_navigation_request():
+                remember_host(request.url, response)
             if response.status_code in REDIRECT_STATUSES:
                 # продолжение редиректа Playwright сам не маршрутизирует; переход по Location делает _load
                 location = response.headers.get("location")
@@ -463,7 +586,7 @@ def browser_open(
 
     def route_socket(socket: Any) -> None:
         # HMR у dev-сервера на своём localhost работает; всё остальное закрыто
-        if native and is_loopback_url(socket.url):
+        if native and is_loopback_url(socket.url) and is_loopback_url(page.url) and not _own_port(socket.url):
             socket.connect_to_server()
         else:
             socket.close()
@@ -524,6 +647,7 @@ def browser_open(
     def on_navigated(frame: Any) -> None:
         if frame == frame.page.main_frame:
             budget["requests"] = budget["bytes"] = 0
+            _remember_url(meta, frame.url)
 
     try:
         if not native:
@@ -557,7 +681,7 @@ def browser_open(
         _SESSION_EVENTS[session_id] = events
         _META[session_id] = meta
         _notify("browser.session", {"action": "opened", **_info(session_id)})
-        return {"ok": True, "session_id": session_id, "url": page.url, "title": title, "local": meta["local"],
+        return {"ok": True, "session_id": session_id, "url": page.url, "title": title, "local": _is_own_page(meta, page.url),
                 "device": device, "viewport": viewport, **loaded}
     except BaseException as exc:
         forget_page()
@@ -624,7 +748,8 @@ def _outcome(session_id: int, page: Any, since: int, **extra: Any) -> dict:
         title = ""
     meta = _META.get(session_id)
     if meta is not None:
-        meta["url"], meta["title"] = page.url, title
+        _remember_url(meta, page.url)
+        meta["title"] = title
     result = {"ok": True, "session_id": session_id, "url": page.url, "title": title, **extra}
     if problems:
         result["new_console_problems"] = problems
@@ -683,7 +808,7 @@ def _dom_html(page: Any, payload: dict) -> dict:
 
 @browser_thread
 def browser_event(session_id: int | None, action: str, payload: dict | None = None) -> dict:
-    payload = payload or {}
+    payload = dict(payload or {})
     session_id = _resolve_id(session_id)
     page = _PAGES.get(session_id) if session_id else None
     if page is None:
@@ -691,7 +816,13 @@ def browser_event(session_id: int | None, action: str, payload: dict | None = No
     events = _SESSION_EVENTS.get(session_id, {})
     meta = _META.get(session_id, {})
     since = meta.get("seq", 0)
+    own_only = payload.pop("own_page_only", False) is True
     try:
+        here = str(page.evaluate("location.href")) if own_only and action in _ACTIVE else ""
+        if here and not here.startswith("chrome-error:") and not _is_own_page(meta, here):
+            # действие пропустили без вопроса, потому что страница была своей; пока оно шло, она ушла на чужой сайт
+            meta["url"] = page.url
+            raise NetworkAccessError("the page has moved to another site: take a new browser.snapshot and repeat the action")
         return _perform(session_id, page, events, meta, action, payload, since)
     except NetworkAccessError as exc:
         return {"ok": False, "error": str(exc), "session_id": session_id}
@@ -871,7 +1002,8 @@ def browser_frame(session_id: int, quality: int = 55, *, raw: bool = False) -> d
         size = page.viewport_size or dict(_VIEWPORT)
         meta = _META.get(session_id)
         if meta is not None:
-            meta["url"], meta["title"] = page.url, title
+            _remember_url(meta, page.url)
+            meta["title"] = title
         return {
             "ok": True, "session_id": session_id, "url": page.url, "title": title,
             "width": size["width"], "height": size["height"], "device": meta_of(session_id).get("device", "desktop"),

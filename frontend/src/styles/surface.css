@@ -53,9 +53,16 @@ html[data-motion="reduced"] :is(.chat-row, .project-toggle) .chat-question-dot::
 .surface-multi-off { display: grid; gap: 8px; margin: 4px 8px 8px; padding: 12px; border-radius: 12px; background: var(--hover); color: var(--muted); font-size: var(--fs-13); }
 .surface-multi-off b { color: var(--text); }
 
-/* чаты других компьютеров в режиме кода: свёрнутый список под «Недавним» */
-.remote-chats .section-toggle { display: flex; align-items: center; gap: 4px; width: 100%; background: none; color: inherit; text-align: left; }
-.remote-chats .section-toggle svg { width: 13px; height: 13px; transition: transform 160ms var(--ease); }
-.remote-chats[data-open] .section-toggle svg { transform: rotate(90deg); }
-.remote-chats .chat-host { flex: none; max-width: 40%; overflow: hidden; color: var(--faint); font-size: var(--fs-12); text-overflow: ellipsis; white-space: nowrap; }
-.remote-chats .chat-host[data-offline] { opacity: 0.6; }
+/* сворачиваемые разделы режима кода: другие компьютеры и облако */
+.section-toggle { display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.section-toggle svg { width: 13px; height: 13px; transition: transform 220ms var(--ease); }
+.fold-section[data-open] .section-toggle svg { transform: rotate(90deg); }
+.section-toggle:hover { color: var(--text); }
+.fold-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 260ms var(--ease), opacity 200ms ease; }
+.fold-body > * { min-height: 0; overflow: hidden; }
+.fold-section[data-open] .fold-body { grid-template-rows: 1fr; opacity: 1; }
+/* название компьютера: не длиннее своей доли строки, длинное гаснет у края. С появлением «…» оно уходит и отдаёт место названию чата */
+.chat-host { flex: 0 1 auto; min-width: 0; max-width: 42%; margin-right: -4px; padding-right: 18px; overflow: hidden; color: var(--faint); font-size: var(--fs-12); white-space: nowrap; pointer-events: none; transition: max-width 180ms var(--ease), padding 180ms var(--ease), opacity 120ms ease; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent calc(100% - 4px)); mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent calc(100% - 4px)); }
+.chat-host[data-offline] > span { opacity: 0.6; }
+.chat-row:has(.chat-state) > .chat-host { margin-right: 18px; }
+.chat-row:is(:hover, [data-selected], :has(:focus-visible)) > .chat-host { max-width: 0; margin-right: 0; padding-right: 0; opacity: 0; }

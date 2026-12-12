@@ -148,6 +148,20 @@ class CredentialStore:
         self.path.unlink(missing_ok=True)
 
 
+async def _send(client, max_bytes: int | None, method: str, url: str, **kwargs) -> httpx.Response:
+    """Запрос целиком; с max_bytes тело читается частями и обрывается на пределе."""
+    if max_bytes is None:
+        return await client.request(method, url, **kwargs)
+    async with client.stream(method, url, **kwargs) as response:
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) > max_bytes:
+                raise DokkyError("Файл слишком большой", 413, "file_too_large")
+        response._content = bytes(body)
+        return response
+
+
 class _PooledClient:
     """Общий клиент с пулом соединений: работает и в `async with`, и напрямую (`send`, `build_request`).
 
@@ -482,7 +496,8 @@ class DokkyClient:
             return value["access_token"]
 
     async def request(
-        self, method: str, path: str, *, json=None, params=None, key=None, files=None, data=None
+        self, method: str, path: str, *, json=None, params=None, key=None, files=None, data=None,
+        max_bytes: int | None = None,
     ) -> httpx.Response:
         if not path.startswith("/") or ".." in path or "?" in path:
             raise ValueError("Invalid Dokky API path")
@@ -494,8 +509,8 @@ class DokkyClient:
             headers["Idempotency-Key"] = key
         try:
             async with self.http() as client:
-                response = await client.request(
-                    method, API + path, headers=headers, json=json, params=params, files=files, data=data
+                response = await _send(
+                    client, max_bytes, method, API + path, headers=headers, json=json, params=params, files=files, data=data
                 )
         except httpx.TransportError as exc:
             raise DokkyError(
@@ -521,8 +536,8 @@ class DokkyClient:
             headers["Authorization"] = "Bearer " + value["access_token"]
             try:
                 async with self.http() as client:
-                    response = await client.request(
-                        method, API + path, headers=headers, json=json, params=params, files=files, data=data
+                    response = await _send(
+                        client, max_bytes, method, API + path, headers=headers, json=json, params=params, files=files, data=data
                     )
             except httpx.TransportError as exc:
                 raise DokkyError(

@@ -80,9 +80,32 @@
 /* новый этап появляется проявлением, а не рывком */
 .journal-segment, .journal-stage, .journal-commentary { animation: status-swap 0.22s ease both; }
 
-/* как на сайте: у ответа подпись «Скопировать», стрелка журнала смотрит вниз и переворачивается при раскрытии */
-.message-actions .copy-label { margin-left: 6px; font-size: var(--fs-12); }
-.message-actions .icon-button:has(.copy-label) { display: inline-flex; align-items: center; }
+/* ряд под ответом как на сайте: двухтонные знаки без подложек, круг проявляется при наведении */
+.message-actions { --action-size: 32px; --action-icon: 20px; align-items: center; gap: 2px; padding: 0; margin: 6px 0 0 -6px; opacity: 1; }
+.action-button {
+  position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: var(--action-size); height: var(--action-size);
+  padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer;
+  transition: color .18s ease, background-color .18s ease, opacity .18s ease, scale .18s var(--ease);
+}
+.action-button:hover { background: var(--hover); color: var(--text); }
+.action-button:active { scale: .94; }
+.action-button:disabled { opacity: .5; cursor: default; }
+.message-actions .action-glyph { flex: none; width: var(--action-icon); height: var(--action-icon); overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.action-glyph .tone { fill: currentColor; fill-opacity: .2; transition: fill-opacity .2s ease; }
+.action-button.is-on { color: var(--text); }
+.action-button.is-on .tone { fill-opacity: .9; }
+.action-button.is-done { color: var(--success, #34c759); }
+.action-glyph .draw { stroke-width: 2.2; stroke-dasharray: 1; animation: action-draw .38s .04s ease-out backwards; }
+@keyframes action-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .action-glyph .draw { animation: none; } }
+/* под своим сообщением кнопки видны только при наведении и места в ленте не занимают: они лежат в промежутке до ответа */
+.message.user { position: relative; }
+.turn-message.user:has(.message-actions) { margin-bottom: 28px; }
+.feed > .turn-message.user { content-visibility: visible; }
+.message.user .message-actions { --action-size: 26px; --action-icon: 17px; position: absolute; top: 100%; right: 4px; margin: 0; padding-top: 1px; opacity: 0; transition: opacity .16s ease; }
+.turn-message.user:hover .message-actions, .message.user .message-actions:focus-within { opacity: 1; }
+@media (hover: none) { .message.user .message-actions { opacity: 1; } }
+/* стрелка журнала смотрит вниз и переворачивается при раскрытии */
 .local-work .activity > summary > svg { transform: translateY(-1px); }
 .local-work .activity[open] > summary > svg { transform: translateY(-1px) rotate(180deg); }
 

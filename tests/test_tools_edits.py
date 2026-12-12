@@ -1,4 +1,5 @@
 import hashlib
+import sys
 
 import pytest
 
@@ -74,7 +75,11 @@ def test_everything_inside_the_project_is_open_but_not_outside(runner, tmp_path)
     (tmp_path / "private.txt").write_text("private")
     (tmp_path / ".env").write_text("MODE=dev")
     assert runner.run("file.read", {"path": "private.txt"})["ok"] is True
-    assert runner.run("file.read", {"path": ".env"})["ok"] is True
+    env = runner.run("file.read", {"path": ".env"})
+    if sys.platform == "win32":
+        assert env["approval_required"] and "MODE=dev" not in str(env)
+        env = runner.run("file.read", {"path": ".env"}, approved=True)
+    assert env["ok"] is True
     assert runner.run("file.read", {"path": ".gitignore"})["ok"] is True
     assert runner.run("file.create", {"path": "../escape.txt", "content": "bad"})["ok"] is False
 

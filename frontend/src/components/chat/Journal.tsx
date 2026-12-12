@@ -304,7 +304,8 @@ export const Journal = memo(function Journal({ message, turnId }: { message: Mes
   const finished = metadata.status === 'failed' || metadata.status === 'cancelled';
   const reason = metadata.status === 'failed' && typeof metadata.turn?.summary === 'string' ? metadata.turn.summary.trim() : '';
   const total = journalDuration(metadata.turn);
-  const hidden = !(visible.length || completed || finished || reason);
+  // модель ответила сразу, без действий и пояснений: раскрывать нечего, и строка «Работал N секунд» не нужна
+  const hidden = !(visible.length || finished || reason);
   const activeKey = [...blocks].reverse().find((block) => block.type === 'segment')?.key;
 
   const timeline: ReactNode = (

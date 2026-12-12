@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { isWindows } from '../../lib/platform';
 import { moveMenuFocus } from '../../lib/menuKeys';
 import { OUTSIDE_POINTER } from '../../lib/mirror';
 import { nativePopupPossible, openNativePopup } from '../../lib/nativePopup';
@@ -27,8 +28,8 @@ export function Popover({ open, anchor, onClose, className = '', role = 'menu', 
   const [mounted, setMounted] = useState(open);
   const [state, setState] = useState<'open' | 'closed'>(open ? 'open' : 'closed');
   const node = useRef<HTMLDivElement>(null);
-  // подсказка не забирает клавиатуру и остаётся на странице; остальное - отдельным окном, если приложение его умеет
-  const [windowed, setWindowed] = useState(() => role !== 'tooltip' && nativePopupPossible());
+  // мост буфера требует доверенный щелчок, а отдельное окно пересылает синтетический MouseEvent
+  const [windowed, setWindowed] = useState(() => role !== 'tooltip' && !(refocusFirst && isWindows()) && nativePopupPossible());
   const anchorKey = anchor && !('current' in anchor) ? `${anchor.x}:${anchor.y}` : '';
   const closeRef = useRef(onClose);
   closeRef.current = onClose;

@@ -104,11 +104,6 @@ dialog.payment-window::backdrop { background: #0008; }
 .locked-text strong { font-size: var(--fs-14); }
 .locked-text span { color: var(--muted); font-size: var(--fs-13); line-height: 1.4; }
 .locked-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
-@media (max-width: 720px) {
-  .locked-composer { flex-direction: column; align-items: stretch; }
-  .locked-actions .pref-button { flex: 1; }
-}
-
 /* подсказка про остаток использования над полем ввода */
 .usage-notice { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; padding: 10px 12px 10px 14px; border: 1px solid color-mix(in srgb, #ffb073 45%, var(--line-soft)); border-radius: 16px; background: color-mix(in srgb, #ffb073 10%, var(--field)); }
 .usage-notice[data-tone="danger"] { border-color: color-mix(in srgb, var(--danger) 50%, var(--line-soft)); background: color-mix(in srgb, var(--danger) 10%, var(--field)); }
@@ -120,8 +115,6 @@ dialog.payment-window::backdrop { background: #0008; }
 .usage-notice-actions { display: flex; flex-wrap: wrap; gap: 6px; flex: none; }
 .usage-notice-actions .pref-button { min-height: 32px; padding: 0 14px; }
 .usage-notice-close { flex: none; width: 28px; height: 28px; }
-@media (max-width: 720px) { .usage-notice { flex-wrap: wrap; } .usage-notice-actions { order: 3; width: 100%; } }
-
 .side-reset { display: block; box-sizing: border-box; width: calc(100% - 20px); margin: 8px 10px 0; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: color-mix(in srgb, var(--accent) 85%, var(--text)); font-size: var(--fs-12); font-weight: 600; transition: background-color 150ms ease; }
 .side-reset:hover { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 

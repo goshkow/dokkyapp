@@ -2,7 +2,7 @@ import { RecoveryBanner } from './RecoveryBanner';
 import { ArrowDown, ChevronRight, Folder, ListTodo, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { watchComposerBar } from '../../state/composerBar';
-import { useSurface } from '../../state/surface';
+import { surfaceShown, useSurface } from '../../state/surface';
 import { useNativeTiles } from '../../lib/glass';
 import { PERMISSION_OPTIONS } from '../../lib/permissions';
 import { useFeedUi } from '../../state/feedUi';
@@ -52,7 +52,7 @@ export function Composer() {
   const native = useNativeTiles();
   const bar = useRef<HTMLElement>(null);
   // страница сайта поверх занимает те же плитки своими пилюлями
-  const siteOver = useSurface((state) => state.status !== 'off' && (!development || state.remoteChat !== null));
+  const siteOver = useSurface((state) => surfaceShown(state, scope));
   const barGlass = native && !siteOver;
   const menu = useFieldHost((s) => s.menu);
   const expanded = useFieldHost((s) => s.expanded);

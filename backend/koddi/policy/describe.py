@@ -87,6 +87,48 @@ def _lines(text: str) -> int:
     return text.count("\n") + 1 if text else 0
 
 
+def _batch_step(item: Any) -> str:
+    item = item if isinstance(item, dict) else {}
+    rest = ", ".join(_short(value, 60) for key, value in item.items() if key != "command" and value not in (None, ""))
+    return f"- {_short(item.get('command', ''), 40)}" + (f": {rest}" if rest else "")
+
+
+def _automation_detail(args: dict[str, Any]) -> str:
+    """Что и когда будет запускаться: потом это идёт без вопросов, поэтому команда и задание показываются целиком."""
+    action = args.get("action") if isinstance(args.get("action"), dict) else {}
+    schedule = str(args.get("schedule") or "manual")
+    try:
+        from koddi.automations.schedule import describe
+
+        schedule = describe(schedule)
+    except Exception:  # noqa: BLE001 - кривое расписание отклонит сам инструмент
+        pass
+    if action.get("command"):
+        body = f"команда: {action['command']}"
+    elif action.get("prompt"):
+        body = f"задание агенту: {action['prompt']}"
+    else:
+        body = f"действие: {action.get('tool') or action.get('type') or ''}"
+        given = action.get("arguments")
+        if isinstance(given, dict):
+            body += "".join(f"\n{key}: {_short(value, 400)}" for key, value in given.items())
+    place = f"папка: {action['workspace']}" if action.get("workspace") else f"проект: {_project_name(action.get('project_id'))}"
+    return f"когда: {schedule}\n{place}\n{body}"
+
+
+def _project_name(project_id: Any) -> str:
+    if type(project_id) is not int:
+        return "не выбран"
+    try:
+        from koddi.storage.db import db
+
+        with db() as conn:
+            row = conn.execute("SELECT name FROM projects WHERE id=?", (project_id,)).fetchone()
+    except Exception:  # noqa: BLE001 - описание не должно падать
+        row = None
+    return str(row["name"]) if row else f"№{project_id}"
+
+
 def describe_action(name: str, args: dict[str, Any] | None, *, external: list[str] | None = None,
                     dangerous: bool = False) -> dict[str, Any]:
     args = args if isinstance(args, dict) else {}
@@ -180,15 +222,33 @@ def describe_action(name: str, args: dict[str, Any] | None, *, external: list[st
         title = f"Работать с приложением {app}" if app else title
         target = app or str(args.get("ref") or args.get("window_id") or "")
         parts = [f"действие: {command}"] if command else []
+        for key, label in (("ref", "элемент"), ("value", "значение"), ("x", "x"), ("y", "y")):
+            if args.get(key) not in (None, ""):
+                parts.append(f"{label}: {_short(args[key], 120)}")
+        options = args.get("options") if isinstance(args.get("options"), dict) else {}
+        if options.get("arg"):
+            # с аргументами запуска обычное приложение может открыть что угодно
+            parts.append(f"аргументы запуска: {_short(options['arg'], 400)}")
+        if options.get("cwd"):
+            parts.append(f"папка запуска: {_short(options['cwd'], 200)}")
         if args.get("text"):
             parts.append(f"текст: «{_short(args['text'], 120)}»")
         if args.get("combo"):
             parts.append(f"клавиши: {args['combo']}")
         if command == "batch":
-            parts.append(f"шагов: {len(args.get('items') or [])}")
+            items = args.get("items") if isinstance(args.get("items"), list) else []
+            parts.append(f"шагов: {len(items)}")
+            parts += [_batch_step(item) for item in items[:20]]
         detail = "\n".join(parts)
     elif name == "mcp.tool_call":
         target = f"{args.get('server', '')} / {args.get('name', '')}"
+        sent = args.get("arguments")
+        if isinstance(sent, dict):
+            detail = "\n".join(f"{key}: {_short(value, 200)}" for key, value in list(sent.items())[:12])
+    elif name == "automation.create":
+        target = str(args.get("name", ""))
+        detail = _automation_detail(args)
+        kind = "command"
     elif name == "memory.set":
         detail = _short(args.get("content") or args.get("value") or "", 300)
     else:

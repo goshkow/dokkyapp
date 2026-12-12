@@ -59,11 +59,6 @@ html.glass .welcome-rig { --mascot-ink: var(--glass-base, var(--bg)); }
 .m-prop-lid { fill: var(--mascot-ink); stroke: currentColor; stroke-width: 3.2; stroke-linejoin: round; }
 .welcome-rig .dokky-mascot { opacity: .92; }
 
-@media (max-width: 720px) {
-  .home-hints { grid-template-columns: minmax(0, 1fr); }
-  .home-hints.only-start .home-sections { grid-template-columns: minmax(0, 1fr); }
-  .home-hints .home-column:nth-child(2):not(:first-child) { display: none; }
-}
 @media (max-height: 640px) {
   .home-stage { padding-bottom: 16px; }
   .home-brand { margin-bottom: 10px; }

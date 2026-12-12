@@ -15,7 +15,6 @@ import os
 import posixpath
 import re
 import stat
-import subprocess
 import threading
 import time
 import unicodedata
@@ -438,14 +437,9 @@ def _fingerprint(root: Path | None) -> str:
     """Коммит HEAD рабочей копии: по нему видно, к какой версии кода относится знание."""
     if root is None:
         return ""
-    from koddi.tools.runner import HIDDEN_SUBPROCESS
+    from koddi.projects.gitconfig import read_text
 
-    try:
-        proc = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=root, capture_output=True, text=True,
-                              timeout=5, check=False, creationflags=HIDDEN_SUBPROCESS)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return proc.stdout.strip() if proc.returncode == 0 else ""
+    return (read_text(root, "rev-parse", "--short=12", "HEAD", timeout=5) or "").strip()
 
 
 def save_note(

@@ -17,6 +17,30 @@ it('отличает файлы от сайтов и якорей', () => {
   for (const href of ['https://a.ru', 'mailto:a@b.c', '#top', '/api/x', '//host/a', 'javascript:alert(1)']) expect(isFileTarget(href)).toBe(false);
 });
 
+it('передаёт пути Windows только обработчику файлов, включая корень диска', () => {
+  for (const [source, path] of [
+    ['[папка](C:/Проект%20Докки,%20проверка)', 'C:/Проект Докки, проверка'],
+    ['[файл](<C:/Тест 1, файл.txt>)', 'C:/Тест 1, файл.txt'],
+    ['[exe](C:/Windows/notepad.exe)', 'C:/Windows/notepad.exe'],
+    ['[C:\\](C:/)', 'C:/'],
+    ['[диск](C:/)', 'C:/'],
+  ] as const) {
+    const link = draw(source).querySelector('a')!;
+    expect(link.dataset.target).toBe(path);
+    expect(link.hasAttribute('href')).toBe(false);
+    link.click();
+    expect(open).toHaveBeenLastCalledWith(path);
+  }
+  expect(draw('\x60[C:\\](C:/)\x60').querySelector('code')?.textContent).toBe('[C:\\](C:/)');
+});
+
+it('не отдаёт сетевые пути браузеру или обработчику файлов', () => {
+  for (const href of ['//server/share', '%5C%5Cserver%5Cshare', '/%5Cserver/share']) {
+    const box = draw('[сеть](' + href + ')');
+    expect(box.querySelector('[href],[data-target]')).toBeNull();
+  }
+});
+
 it('знает вид и имя цели', () => {
   expect(targetKind('a/Отчёт.docx').label).toBe('Документ');
   expect(targetKind('dist/App.exe').label).toBe('Программа');

@@ -4,6 +4,7 @@ koddi-backend без проверки Host/Origin, .git под разрешен�
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 
 import pytest
@@ -206,13 +207,34 @@ def test_shell_reads_cannot_hide_private_paths(project):
         assert not read_only_command(command, project), command
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell")
+@pytest.mark.parametrize(("profile", "expected"), [("ask", "ask"), ("trusted", "review"), ("full", "allow")])
+def test_windows_env_reads_follow_permissions(tmp_path, monkeypatch, profile, expected):
+    from koddi.policy.engine import decide
+
+    monkeypatch.setattr("koddi.policy.grants.permission_profile", lambda *_: profile)
+    (tmp_path / ".env").touch()
+    for command in ("Get-Content .env", r"gc .\.ENV", 'Get-Content "config/.env.local"', "Get-ChildItem Env:", "$env:ИМЯ"):
+        assert decide("shell.run", {"command": command}, tmp_path).action == expected, command
+    for tool, args in [
+        ("file.read", {"path": ".env"}),
+        ("file.read_range", {"path": "config/.env.local"}),
+        ("file.read_many", {"paths": ["README.md", ".ENV"]}),
+    ]:
+        assert decide(tool, args, tmp_path).action == expected, tool
+    for command in ("Get-Location", "Get-ChildItem", "Get-Content README.md", "Get-Content .env.example"):
+        assert decide("shell.run", {"command": command}, tmp_path).action == "allow", command
+
+
 def test_project_reads_with_workspace_stay_read_only(project):
-    for command in ("cat .env", "cat *", 'grep "env:" ci.yml', "git status", "cat /etc/hosts", "which python3"):
+    assert read_only_command("cat .env", project) == (sys.platform != "win32")
+    for command in ("cat *", 'grep "env:" ci.yml', "git status", "cat /etc/hosts", "which python3"):
         assert read_only_command(command, project), command
 
 
 # «чтение», которое на деле запускает программу, пишет в файл или отдаёт секрет: флаг или путь спрятан от разбора
 @pytest.mark.parametrize("command", [
+    'sed -n "10,$p" a.py', 'sed -n \'10,$p\' "$env:TOKEN"', "Get-Content $env:ИМЯ",
     "sed -n '1e id' a", "sed 's/a/b/w out' a", "sed -n 's/x/id/e' a", "sed '1r /etc/passwd' a", "sed -ni p a",
     "sed p a -i", "sed -f script a",
     "git grep -O'sh -c id' x", "git grep --open-files-in-pager=id x", "git diff --outp=x", "git diff '--output=x'",

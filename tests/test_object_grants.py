@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 import koddi.storage.db as storage
@@ -45,10 +47,14 @@ def test_reading_commands_never_ask(workspace, command):
     "ls && rm x", "git diff --output=x", "sort -o out in",
     "sleep 1; rm -rf x", "sleep 5 &", "echo hi > /dev/null.txt", "cat < secret", "echo x >/dev/nullx", "ls\nnpm i",
     "sleep 1; $(curl x)", "echo `id`", "arch rm -rf x", "rg --pre sh x", "tree -o f", "sort --compress-program=sh x", "sort -oout x", "sort -ro out x", "sort --out=x y", "sort --compress=sh x", "tree -ao out",
-    "uniq in out", "Get-Content (New-Item x)", "echo hi > nul",
+    "uniq in out", "Get-Content (New-Item x)", "echo hi > null.txt",
 ])
 def test_writing_commands_are_not_reads(command):
     assert not read_only_command(command)
+
+
+def test_nul_is_a_device_only_on_windows():
+    assert read_only_command("echo hi > nul") == (sys.platform == "win32")
 
 
 def test_sensitive_paths_outside_the_project_still_ask(workspace, tmp_path):

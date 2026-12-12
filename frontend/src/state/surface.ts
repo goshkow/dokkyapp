@@ -13,7 +13,7 @@ import { data, isReady, setCloudBlocksStart } from './data';
 import { openBilling } from './settingsUi';
 import { ui } from './ui';
 import type { Project } from '../lib/types';
-import { newChat, view } from './view';
+import { newChat, onReopen, view } from './view';
 
 const PROTOCOL = 1;
 /** Событие окна: Esc со страницы сайта, которому там нечего закрывать. */
@@ -115,6 +115,8 @@ export interface SurfaceState {
   epoch: number;
   /** Чат другого компьютера, открытый из режима кода: фрейм показывается поверх. */
   remoteChat: number | null;
+  /** Из режима кода открыт раздел «Облако» сайта: фрейм показывается поверх. */
+  cloud: boolean;
   /** На странице сайта открыта новость: остальное окно затемняет приложение. */
   overlay: boolean;
   /** Что страница умеет сверх первой версии протокола (из hello). */
@@ -126,16 +128,16 @@ export interface SurfaceState {
 
 export const surface = createStore<SurfaceState>({
   status: 'off', checking: false, url: '', origin: '', hostId: '', hostName: '', sections: [], chats: [], hasMore: false, multiChat: true,
-  product: 'chat', epoch: 0, remoteChat: null, overlay: false, features: [], field: false, siteField: null,
+  product: 'chat', epoch: 0, remoteChat: null, cloud: false, overlay: false, features: [], field: false, siteField: null,
 });
 export const useSurface = <S,>(selector: (state: SurfaceState) => S): S => useStore(surface, selector);
 if (isMirror) mirrorStore('surface', surface);
 else exposeStore('surface', surface);
 setCloudBlocksStart(() => surface.get().status === 'off');
 
-/** Фрейм сайта виден: режим чата (или открыт чат другого компьютера), страница сайта поддерживается. */
+/** Фрейм сайта виден: режим чата, а в режиме кода - открытый чат другого компьютера или облако. */
 export const surfaceShown = (state: SurfaceState = surface.get(), scope = ui.get().scope): boolean =>
-  state.status !== 'off' && (scope !== 'development' || state.remoteChat !== null);
+  state.status !== 'off' && (scope !== 'development' || state.remoteChat !== null || state.cloud);
 /** В режиме чата разделы, чаты и новый чат принадлежат сайту. */
 export const surfaceOwnsChat = (scope = ui.get().scope): boolean => scope !== 'development' && surface.get().status !== 'off';
 
@@ -219,8 +221,9 @@ async function sendSession(first = false): Promise<void> {
     if (first) {
       sendTheme();
       layoutProvider();
-      const { remoteChat } = surface.get();
+      const { remoteChat, cloud } = surface.get();
       if (remoteChat !== null) command('open-chat', { id: remoteChat });
+      else if (cloud) command('open-section', { key: CLOUD });
     }
     renewTimer = window.setTimeout(() => void sendSession(), Math.max(60_000, value.expires_in * 1000 - RENEW_BEFORE_MS));
   } catch {
@@ -505,7 +508,7 @@ function closeFrame(): void {
   frameBase = '';
   frameOwner = '';
   window.clearTimeout(cacheTimer);
-  surface.set({ status: 'off', checking: false, url: '', origin: '', hostId: '', hostName: '', sections: [], chats: [], remoteChat: null });
+  surface.set({ status: 'off', checking: false, url: '', origin: '', hostId: '', hostName: '', sections: [], chats: [], remoteChat: null, cloud: false });
 }
 
 /** Есть ли на сервере страница для режима чата; вызывается после входа и при смене аккаунта. */
@@ -596,13 +599,24 @@ export function startChat(project: Project | null = null): void {
   else newChat(project);
 }
 
+const CLOUD = 'cloud';
+/** На странице сайта открыт раздел облака. */
+export const cloudOpen = (state: SurfaceState = surface.get()): boolean => state.sections.some((section) => section.key === CLOUD && section.active);
+/** Облако доступно этому аккаунту: сайт показывает раздел в своём меню. */
+export const cloudAvailable = (state: SurfaceState): boolean => state.sections.some((section) => section.key === CLOUD);
+
 /* действия меню: в плитке macOS вызываются у главного вида */
 function realOpenSurfaceChat(id: number): void {
-  if (ui.get().scope === 'development') surface.set({ remoteChat: id });
+  if (ui.get().scope === 'development') surface.set({ remoteChat: id, cloud: false });
   const { chats, sections, product } = surface.get();
   // чат уже открыт: страница загрузила бы его заново, а лента мигнула бы. Из раздела сайта и из поиска в него всё же возвращаемся
   if (product === 'chat' && chats.some((chat) => chat.id === id && chat.active) && !sections.some((section) => section.active)) return;
   command('open-chat', { id });
+}
+/** Раздел «Облако» сайта из режима кода: проекты, файлы, сайты и новая задача. */
+function realOpenCloud(): void {
+  if (ui.get().scope === 'development') surface.set({ cloud: true, remoteChat: null });
+  if (!cloudOpen()) command('open-section', { key: CLOUD });
 }
 function realSurfaceNewChat(): void { command('new-chat'); }
 function realOpenSection(key: string): void { command('open-section', { key }); }
@@ -615,6 +629,7 @@ function realPressTab(id: string): void { command('product-tab', { id }); }
 function realPressOutside(): void { command('outside-press', {}); }
 
 export const openSurfaceChat = remote('openSurfaceChat', realOpenSurfaceChat);
+export const openCloud = remote('openCloud', realOpenCloud);
 export const surfaceNewChat = remote('surfaceNewChat', realSurfaceNewChat);
 export const openSection = remote('openSection', realOpenSection);
 export const surfaceChatAction = remote('surfaceChatAction', realChatAction);
@@ -626,6 +641,7 @@ export const pressOutsideSurface = remote('pressOutsideSurface', realPressOutsid
 export const openSurfaceWorkspace = remote('openSurfaceWorkspace', realOpenWorkspace);
 export const surfaceActions = {
   openSurfaceChat: realOpenSurfaceChat,
+  openCloud: realOpenCloud,
   surfaceNewChat: realSurfaceNewChat,
   openSection: realOpenSection,
   surfaceChatAction: realChatAction,
@@ -644,12 +660,25 @@ export const otherComputerChats = (chats: SurfaceChat[], hostId: string, hostNam
   chats.filter((chat) => chat.remote && chat.remote.host_id !== hostId
     && !(hostName && !chat.remote.online && chat.remote.host_name === hostName));
 
+/** Облачные чаты по проектам: проекты и чаты в том же порядке, что на сайте. */
+export function cloudProjects(chats: SurfaceChat[]): { id: string; chats: SurfaceChat[] }[] {
+  const groups = new Map<string, SurfaceChat[]>();
+  for (const chat of chats) {
+    if (chat.remote || !chat.kinds.includes(CLOUD)) continue;
+    const name = chat.workspace || 'Без проекта';
+    groups.set(name, [...(groups.get(name) ?? []), chat]);
+  }
+  return [...groups].map(([id, items]) => ({ id, chats: items }));
+}
+
 if (!isMirror) {
-  // переход в приложении (свой чат, страница, другой режим) закрывает чат другого компьютера
+  const closeOver = () => { const { remoteChat, cloud } = surface.get(); if (remoteChat !== null || cloud) surface.set({ remoteChat: null, cloud: false }); };
+  // переход в приложении (свой чат, страница, другой режим) закрывает чат другого компьютера и облако
+  onReopen(closeOver);
   let version = view.get().version;
   view.subscribe(() => {
     const next = view.get().version;
-    if (next !== version && surface.get().remoteChat !== null) surface.set({ remoteChat: null });
+    if (next !== version) closeOver();
     version = next;
   });
   let theme = ui.get().theme;
@@ -659,7 +688,7 @@ if (!isMirror) {
     if (state.theme !== theme) { theme = state.theme; sendTheme(); }
     if (state.scope !== scope) {
       scope = state.scope;
-      if (scope !== 'development' && surface.get().remoteChat !== null) surface.set({ remoteChat: null });
+      if (scope !== 'development') closeOver();
     }
   });
   // вход, выход и смена аккаунта

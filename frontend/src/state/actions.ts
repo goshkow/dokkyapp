@@ -18,11 +18,21 @@ export async function refreshLists(): Promise<void> {
   else await loadLocal(false);
 }
 
-/** Закрепление чата Докки (в локальном режиме закрепления нет). */
+/** Закрепление: у чатов сайта сервер сверяет версию, у чатов этого компьютера её нет. */
 export async function togglePin(chat: Chat): Promise<void> {
-  const updated = await patch<Chat>(chatApiPath(chat.id), { pinned: !chat.pinned, expected_version: chat.version });
+  const updated = await patch<Chat>(chatApiPath(chat.id), { pinned: !chat.pinned, ...(cloudScope() ? { expected_version: chat.version } : {}) });
   if (view.get().chat?.id === chat.id) view.set({ chat: updated });
   await refreshLists();
+}
+
+/** Форк: новый чат с той же перепиской до ответа включительно (без ответа - вся), исходный чат не меняется. */
+export async function forkChat(chat: Chat, messageId?: Chat['id']): Promise<void> {
+  const version = view.get().version;
+  const copy = await post<Chat>(`/api/chats/${chat.id}/fork`, messageId == null ? {} : { message_id: Number(messageId) });
+  await loadLocal(false);
+  // пока форк создавался, человек мог уйти в другой чат: уводить его обратно не нужно
+  if (view.get().version === version) openChat(copy);
+  notify('Форк готов: продолжайте в новом чате');
 }
 
 export async function renameChat(chat: Chat): Promise<void> {

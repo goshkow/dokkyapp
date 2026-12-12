@@ -35,7 +35,9 @@ from koddi.browser import (
     browser_open,
     file_url_for,
     is_loopback_url,
+    latest_session_id,
     local_preview_allowed,
+    session_info,
 )
 from koddi.changes import latest_change_set
 from koddi.config import settings
@@ -407,6 +409,15 @@ class ToolRunner:
         if self.workspace is not None:
             scopes.grant_kind(current_owner(), self._root_chat(), "edits", self.workspace.resolve().as_posix().casefold())
 
+    def _page_host_allowed(self):
+        """Куда может ходить страница из файла проекта: сайты, разрешённые в этом чате, или всё при «Разрешить всё»."""
+        from koddi.policy.grants import current_owner, fetch_host_allowed, permission_profile
+
+        full = permission_profile(self.project_id) == "full"
+        chat_id = self._root_chat()
+        owner = current_owner()
+        return lambda url: full or (current_owner() == owner and fetch_host_allowed(chat_id, url))
+
     def fetch_host_approved(self, args: dict[str, Any]) -> bool:
         from koddi.policy.grants import fetch_host_allowed
 
@@ -436,7 +447,8 @@ class ToolRunner:
 
             # одно «да» человека или автопроверки на объект (файл, команду, сайт) покрывает такие же действия в этом чате
             objects = scopes.action_scopes(name, args, self.workspace, dangerous=decision.dangerous,
-                                           chat_id=self._turn_chat() if name == "computer.use" else None)
+                                           chat_id=self._turn_chat() if name == "computer.use" else None,
+                                           narrow=decision.action == "review")
             edits = None if decision.external else scopes.project_edits(name, args, self.workspace)
             owner, chat = current_owner(), self._root_chat()
             if approved:
@@ -589,15 +601,17 @@ class ToolRunner:
     def _dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name in {'attachment.read', 'attachment.view'}:
             from koddi.attachments.recognize import view_attachments
+            from koddi.agents.fork import forked_attachment
             from koddi.attachments.service import read_attachment
 
             with db() as conn:
                 turn = conn.execute('SELECT chat_id FROM turns WHERE id=?', (self.turn_id,)).fetchone()
             if not turn:
                 raise ToolError('attachment access requires an active chat')
+            chat_id = turn['chat_id']
             if name == 'attachment.view':
-                return view_attachments(args['attachment_ids'], turn['chat_id'])
-            return read_attachment(args['attachment_id'], turn['chat_id'])
+                return view_attachments([forked_attachment(chat_id, item) for item in args['attachment_ids']], chat_id)
+            return read_attachment(forked_attachment(chat_id, args['attachment_id']), chat_id)
         if name == "chat.search":
             from koddi.agents.chat_search import search_chats
 
@@ -1772,12 +1786,14 @@ class ToolRunner:
         return {"ok": proc.returncode == 0, "stderr": proc.stderr}
 
     def git_command(self, command: list[str]) -> dict[str, Any]:
-        from koddi.projects.gitsafe import SAFE_CONFIG, git_env
+        from koddi.projects import gitconfig
+        from koddi.projects.gitsafe import git_env
 
         workspace = self._require_workspace()
         try:
+            argv, env = gitconfig.command(workspace, command[1:])
             proc = subprocess.run(
-                [command[0], *SAFE_CONFIG, *command[1:]],
+                argv,
                 cwd=workspace,
                 text=True,
                 encoding="utf-8",
@@ -1785,9 +1801,11 @@ class ToolRunner:
                 capture_output=True,
                 timeout=30,
                 check=False,
-                env=git_env(),
+                env={**git_env(), **env},
                 creationflags=HIDDEN_SUBPROCESS,
             )
+        except gitconfig.UnsafeRepository as exc:
+            return {"ok": False, "error": str(exc)}
         except FileNotFoundError:
             # частый случай на Windows: Git не установлен. Это не сбой шага, агент просто обходится без git
             return {"ok": False, "git_missing": True, "error": "Git is not installed on this computer. Skip git steps "
@@ -1798,11 +1816,16 @@ class ToolRunner:
         if proc.returncode != 0 and "not a git repository" in proc.stderr.casefold():
             return {"ok": False, "not_a_repository": True, "error": "The project folder is not a git repository. Git "
                     "steps are not needed here; suggest git init only if the user wants version control."}
+        skipped = [key for key in gitconfig.repository_commands(workspace) if key.startswith(("filter.", "diff."))] \
+            if command[1] in {"status", "diff"} else []
         return {
             "ok": proc.returncode == 0,
             "stdout": proc.stdout,
             "stderr": proc.stderr,
             "returncode": proc.returncode,
+            # без них, например, nbstripout покажет тетрадку изменённой
+            **({"note": f"The repository's own programs were not run here ({', '.join(skipped[:5])}), so the result may differ "
+                        f"from plain git. If it matters, run `git {command[1]}` with shell.run."} if skipped else {}),
         }
 
     def git_remote_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -1949,9 +1972,13 @@ class ToolRunner:
             return browser_open(
                 target, self.project_id, allow_private=private_network_allowed(self.project_id),
                 local_preview=loopback, workspace=workspace, replace=True, device=str(args.get("device") or "desktop"),
+                host_allowed=self._page_host_allowed(),
             )
-        payload = {key: value for key, value in args.items() if key != "session_id"}
-        result = browser_event(int(args.get("session_id") or 0) or None, action, payload)
+        payload = {key: value for key, value in args.items() if key not in {"session_id", "own_page_only"}}
+        session_id = int(args.get("session_id") or 0) or latest_session_id()
+        # политика решала по этому же адресу: если страница своя, вопроса не было, и чужой она стать уже не должна
+        payload["own_page_only"] = bool((session_info(session_id) or {}).get("local"))
+        result = browser_event(session_id, action, payload)
         if action == "screenshot" and result.get("ok"):
             result.update(
                 self.attach_image(Path(result.pop("path")), "browser-page.png"),

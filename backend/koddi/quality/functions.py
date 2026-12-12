@@ -12,7 +12,6 @@ import bisect
 import difflib
 import hashlib
 import re
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -409,14 +408,9 @@ def changed_lines(before: str | None, after: str) -> set[int]:
 
 def head_text(root: Path, path: str) -> str | None:
     """Текст файла в HEAD или None (новый файл / не git)."""
-    from koddi.tools.runner import HIDDEN_SUBPROCESS
+    from koddi.projects.gitconfig import read_text
 
-    try:
-        proc = subprocess.run(["git", "show", f"HEAD:./{path}"], cwd=root, capture_output=True, timeout=15, check=False,
-                              creationflags=HIDDEN_SUBPROCESS)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else None
+    return read_text(root, "show", f"HEAD:./{path}")
 
 
 def touched(functions: list[Function], lines: set[int]) -> list[Function]:

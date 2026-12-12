@@ -14,17 +14,24 @@
 .brand { display: flex; align-items: center; gap: 7px; min-width: 0; height: 30px; color: var(--text); font-family: Unbounded, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; line-height: 30px; white-space: nowrap; }
 .brand-mark { flex: none; display: block; width: 24px; height: 24px; object-fit: contain; }
 .brand-word { display: block; line-height: 30px; }
-/* переключатель «Чат / Код»: места значков и края капсулы каждый кадр пишет пружина в ModeSwitch.tsx */
-.mode-switch { position: relative; flex: none; width: 100px; height: 30px; margin-left: 1px; border-radius: 15px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); font-family: Inter, system-ui, sans-serif; letter-spacing: 0; touch-action: none; transition: scale 260ms var(--ease); }
-.mode-switch[data-pressed] { scale: 0.96; transition-duration: 110ms; }
-.mode-layer { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
+/* переключатель «Чат / Код». --share - доля пути капсулы (0 чат, 1 код), её пишет ModeSwitch.tsx. Капсула едет вправо, её
+   содержимое на столько же влево, поэтому цвет значков меняется ровно по её краю. Кривая - мягкая пружина почти без перелёта */
+.mode-switch { --share: 0; --mode-ms: 420ms; --mode-spring: cubic-bezier(0.22, 0.9, 0.3, 1); position: relative; flex: none; width: 100px; height: 30px; margin-left: 1px; border-radius: 15px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); font-family: Inter, system-ui, sans-serif; letter-spacing: 0; touch-action: none; transition: scale 260ms var(--ease); }
+@supports (transition-timing-function: linear(0, 1)) { .mode-switch { --mode-spring: linear(0, 0.042, 0.141, 0.265, 0.394, 0.517, 0.627, 0.72, 0.796, 0.857, 0.903, 0.938, 0.963, 0.981, 0.993, 1, 1.005, 1.007, 1.008, 1.008, 1.007, 1.006, 1.005, 1.004, 1); } }
+.mode-switch[data-pressed] { scale: 0.98; transition-duration: 140ms; }
+.mode-layer { position: absolute; top: 0; left: 0; width: 100px; height: 30px; pointer-events: none; }
 .mode-layer svg { position: absolute; top: 7px; left: 0; width: 16px; height: 16px; }
-.mode-layer .glyph-chat { transform: translateX(var(--chat-x)); }
-.mode-layer .glyph-code { transform: translateX(var(--code-x)); }
-.mode-capsule { background: var(--text); color: var(--bg); clip-path: inset(2px var(--cap-right) 2px var(--cap-left) round 13px); }
-.mode-capsule b { position: absolute; top: 0; left: 21px; font-size: 13px; font-weight: 600; line-height: 30px; transform-origin: 0 50%; }
-.mode-capsule b:nth-of-type(1) { opacity: var(--chat-label); transform: translateX(var(--chat-x)) scale(calc(0.86 + 0.14 * var(--chat-label))); }
-.mode-capsule b:nth-of-type(2) { opacity: var(--code-label); transform: translateX(var(--code-x)) scale(calc(0.86 + 0.14 * var(--code-label))); }
+.mode-layer :is(svg, b), .mode-capsule, .mode-capsule > .mode-layer { transition: transform var(--mode-ms) var(--mode-spring), opacity 180ms ease; }
+.mode-layer .glyph-chat { transform: translateX(calc(12px - 3px * var(--share))); }
+.mode-layer .glyph-code { transform: translateX(calc(75px - 33px * var(--share))); }
+.mode-capsule { position: absolute; top: 2px; left: 2px; width: 66px; height: 26px; border-radius: 13px; overflow: hidden; background: var(--text); color: var(--bg); pointer-events: none; transform: translateX(calc(30px * var(--share))); will-change: transform; }
+.mode-capsule > .mode-layer { top: -2px; left: -2px; transform: translateX(calc(-30px * var(--share))); will-change: transform; }
+.mode-capsule b { position: absolute; top: 0; left: 21px; font-size: 13px; font-weight: 600; line-height: 30px; }
+.mode-capsule b:nth-of-type(1) { opacity: calc(1 - 1.6 * var(--share)); transform: translateX(calc(12px - 3px * var(--share))); }
+.mode-capsule b:nth-of-type(2) { opacity: calc(1.6 * var(--share) - 0.6); transform: translateX(calc(75px - 33px * var(--share))); }
+.mode-switch[data-dragging] :is(svg, b, .mode-capsule, .mode-layer) { transition: none; }
+@media (prefers-reduced-motion: reduce) { .mode-switch :is(svg, b, .mode-capsule, .mode-layer) { transition: none; } }
+html[data-motion="reduced"] .mode-switch :is(svg, b, .mode-capsule, .mode-layer) { transition: none; }
 /* нажимается вся половина, а не только значок */
 .mode-switch button { position: absolute; inset: 0 auto 0 0; width: 34px; min-height: 0; padding: 0; border: 0; border-radius: 15px; background: none; cursor: pointer; }
 .mode-switch button[aria-checked="true"] { width: 68px; cursor: default; }
@@ -133,9 +140,11 @@ html[data-theme="light"] .brand-mark { filter: invert(1); }
 .chat-row:is(:hover, [data-selected], :has(:focus-visible)) { --cut: 32px; }
 .chat-row:is(:hover, [data-selected], :has(:focus-visible)):has(.chat-state, .chat-pin) { --cut: 52px; }
 .chat-row:is(:hover, [data-selected], :has(:focus-visible)):has(.chat-state):has(.chat-pin) { --cut: 72px; }
-.chat-row[data-drop="before"]::before, .chat-row[data-drop="after"]::after { content: ""; position: absolute; left: 8px; right: 8px; height: 2px; border-radius: 2px; background: var(--accent); }
-.chat-row[data-drop="before"]::before { top: 0; }
-.chat-row[data-drop="after"]::after { bottom: 0; }
+/* перестановка разделов, проектов и чатов: взятый элемент едет за курсором над соседями */
+.reorder-box { position: relative; }
+.reorder-box > .dragging { position: relative; z-index: 5; pointer-events: none; }
+.chat-slot.dragging > .chat-row, .project-group.dragging { border-radius: 10px; background: var(--hover); }
+.side-section.dragging { opacity: 0.72; }
 .load-more { width: 100%; color: var(--muted); }
 
 /* низ: градиент поверх списка, аватар с именем и лимитом, круглая кнопка нового чата */

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -25,14 +24,10 @@ MAX_REPORT_PAGE = 50
 
 
 def _head(root: Path) -> str | None:
-    from koddi.tools.runner import HIDDEN_SUBPROCESS
+    from koddi.projects.gitconfig import read_text
 
-    try:
-        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, timeout=10,
-                              check=False, creationflags=HIDDEN_SUBPROCESS)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return proc.stdout.strip()[:40] if proc.returncode == 0 else None
+    output = read_text(root, "rev-parse", "HEAD", timeout=10)
+    return None if output is None else output.strip()[:40]
 
 
 def overall(results: list[GateResult]) -> str:
