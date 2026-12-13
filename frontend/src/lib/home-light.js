@@ -29,16 +29,24 @@ function engine(canvas){
   const side=gl.getExtension('KHR_parallel_shader_compile'),program=gl.createProgram();
   if(!program)return null;
   for(const [type,text] of [[gl.VERTEX_SHADER,'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'],[gl.FRAGMENT_SHADER,FRAG]]){const shader=gl.createShader(type);if(!shader)return null;gl.shaderSource(shader,text);gl.compileShader(shader);gl.attachShader(program,shader);gl.deleteShader(shader);}
-  gl.linkProgram(program);let at=null;
+  gl.linkProgram(program);let at=null,buffer=null;
   return {
-    release(){gl.getExtension('WEBGL_lose_context')?.loseContext();},
+    // потеря контекста при скрытии даёт белый кадр в WebView
+    release(){
+      if(gl.isContextLost())return;
+      gl.clearColor(0,0,0,0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(null);
+      gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+    },
     get lost(){return gl.isContextLost();},
     // 'wait' - ещё собирается, 'fail' - не собрался, иначе кадр нарисован
     draw(w,h,time,x,y,scale,power,cx,cy,size,hue){
       if(!at){
         if(side&&!gl.getProgramParameter(program,side.COMPLETION_STATUS_KHR))return 'wait';
         if(!gl.getProgramParameter(program,gl.LINK_STATUS))return 'fail';
-        gl.useProgram(program);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+        gl.useProgram(program);buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
         const a=gl.getAttribLocation(program,'a');gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);
         at=Object.fromEntries(['r','t','m','k','c','s','v'].map(name=>[name,gl.getUniformLocation(program,name)]));
       }
@@ -48,7 +56,7 @@ function engine(canvas){
   };
 }
 
-const RISE=2200,IN=1300,HOLD=3400,OUT=2200,LIFE=IN+HOLD+OUT;
+const RISE=1050,IN=620,HOLD=1050,OUT=1130,LIFE=IN+HOLD+OUT;
 const ease=value=>value*value*(3-2*value);
 // как свет обходит голову, пока горит: p - доля жизни, ответ - точка в полуширинах головы от её середины
 const PATHS=[
@@ -70,7 +78,9 @@ export function createHomeLight(host,{place,surface=host}){
     return !broken;
   }
   function end(failed=false){
-    cancelAnimationFrame(frame);frame=0;if(canvas)canvas.hidden=true;
+    cancelAnimationFrame(frame);frame=0;
+    canvas?.remove();
+    canvas=null;
     surface.removeEventListener('pointermove',follow);
     render?.release();
     render=null;
@@ -95,7 +105,7 @@ export function createHomeLight(host,{place,surface=host}){
       const climb=1-Math.min(1,age/RISE),low=(spot.rise||0)*climb*climb*climb*climb;
       const power=age<IN?ease(age/IN):age>IN+HOLD?1-ease((age-IN-HOLD)/OUT):1;
       const state=render.draw(Math.round(w*scale),Math.round(h*scale),(now+seed)/1000,x,y,scale,power,(spot.x-w/2)*scale/size,(h/2-spot.y-low)*scale/size,size,roam?side*age/LIFE*.75:0);
-      if(state==='fail'||render.lost||(state==='wait'&&now-started>2000)){broken=state==='fail';return end(true);}
+      if(state==='fail'||render.lost||(state==='wait'&&now-started>2000)){broken=state==='fail';return end(!born);}
       if(state==='done')born||=now;
     }
     frame=requestAnimationFrame(step);
@@ -109,6 +119,6 @@ export function createHomeLight(host,{place,surface=host}){
       path=(path+1+Math.floor(Math.random()*(path<0?PATHS.length:PATHS.length-1)))%PATHS.length;begin=Math.random()*6.283;side=Math.random()<.5?-1:1;turn=.9;x=tx=Math.cos(turn)*.9;y=ty=.35+Math.sin(turn)*.75;vx=vy=0;
       canvas.hidden=false;canvas.style.opacity='';surface.addEventListener('pointermove',follow,{passive:true});frame=requestAnimationFrame(step);return true;
     },
-    destroy(){done=null;end();canvas?.remove();},
+    destroy(){done=null;end();},
   };
 }

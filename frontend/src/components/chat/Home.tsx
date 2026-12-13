@@ -49,13 +49,13 @@ function playGlow(light: HTMLElement, main: HTMLElement, stage: HTMLElement, bra
     place(w, h) {
       if (w <= 899 && w <= h) {
         const logo = brand.getBoundingClientRect();
-        const size = w * 0.62;
-        return { x: w / 2, y: logo.top - stage.getBoundingClientRect().top + logo.height / 2 + size * 0.2,
+        const size = w * 0.68;
+        return { x: w / 2, y: logo.top - stage.getBoundingClientRect().top + logo.height / 2 + size * 0.32,
           size, rise: h * 0.3, roam: true };
       }
       const unit = Math.min(h, w * 1.25);
-      const size = Math.min(unit * 0.64, w * 0.43);
-      return { x: w / 2, y: h / 2 - unit * 0.405 + size * 0.92, size };
+      const size = Math.min(unit * 0.72, w * 0.47);
+      return { x: w / 2, y: h / 2 - unit * 0.385 + size * 0.92, size };
     },
   });
   let motion: Animation | null = null;

@@ -2272,6 +2272,7 @@ def scenario_home_light():
                 || !document.querySelector('.home-glow').hidden;
         }""")
         check(page.locator(".home-stage :is(.home-light,.home-glow):visible").count() == 1, "два слоя света")
+        page.wait_for_function("!document.querySelector('.home-light,.home-glow:not([hidden])')", timeout=5300)
         open_chat(page)
         check(page.locator(".home-light").count() == 0 and not page.errors, f"выход из нового чата: {page.errors}")
 
@@ -2307,6 +2308,10 @@ def scenario_windows_island():
         panel.wait_for()
         page.wait_for_function("document.querySelector('.sidebar-panel').getBoundingClientRect().left === 8")
         radius = panel.evaluate("el => getComputedStyle(el).borderRadius")
+        check(panel.evaluate("""node => {
+            const css = getComputedStyle(node);
+            return css.borderWidth === '0px' && css.boxShadow === 'none' && css.outlineStyle === 'none';
+        }"""), "лишняя обводка меню")
         check(radius == "14px", f"скругление меню Windows: {radius}")
         page.locator("#toggle-left").click()
         page.wait_for_function("document.querySelector('.sidebar-panel').getBoundingClientRect().right <= 0")

@@ -1112,8 +1112,9 @@
     const onMove=e=>{if(e.pointerType==='mouse'){mouse={x:e.clientX,y:e.clientY};wakeNow()}};
     if(opts.followPointer)addEventListener('pointermove',onMove,{passive:true});
     // ушёл с экрана - не тратим кадры, вернулся - начинаем с покоя и снова ждём паузу
-    const seen=opts.pauseOffscreen?new IntersectionObserver(([e])=>{
-      onScreen=e.isIntersecting;
+    const seen=opts.pauseOffscreen?new IntersectionObserver(entries=>{
+      // при переносе маскота скрытие и появление могут прийти в одном пакете
+      onScreen=entries[entries.length-1].isIntersecting;
       if(onScreen){start();return}
       stop();
       onDone=null;setClip(null);

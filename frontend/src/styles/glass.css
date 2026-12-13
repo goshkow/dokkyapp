@@ -28,10 +28,8 @@ html.glass .sidebar-panel {
   height: calc(100% - var(--glass-gap) * 2);
   margin: var(--glass-gap) 0 var(--glass-gap) var(--glass-gap);
   padding-top: 12px;
-  border: 1px solid var(--tile-edge);
   border-radius: var(--glass-radius);
   background: var(--tile-fill);
-  box-shadow: inset 0 1px 0 var(--tile-light);
 }
 html.glass .left-collapsed .sidebar-panel { transform: translateX(calc(-100% - var(--glass-gap) * 2)); }
 html.glass .side-top::before, html.glass .side-bottom::before { display: none; }

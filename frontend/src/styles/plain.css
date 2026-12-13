@@ -67,7 +67,7 @@ html:not(.glass) .inspector-card { border-radius: 14px; }
 /* левое меню - остров: тот же фон чата вокруг, отступ со всех сторон, скругление и тонкая линия по краю.
    Скругление окна у систем разное, поэтому у острова оно своё: рядом с жёсткими углами Windows мягкий угол
    оставлял бы на стыке толстый клин фона */
-:root:not(.glass) { --island-gap: 8px; --island-radius: 20px; --island-row: 42px; --island-line: color-mix(in srgb, var(--text) 9%, transparent); }
+:root:not(.glass) { --island-gap: 8px; --island-radius: 20px; --island-row: 42px; }
 :root.platform-win:not(.glass) { --island-radius: 14px; }
 :root.platform-mac:not(.glass) { --island-radius: 22px; }
 html:not(.glass) .sidebar-panel {
@@ -77,7 +77,6 @@ html:not(.glass) .sidebar-panel {
   margin: var(--island-gap) 0 var(--island-gap) var(--island-gap);
   padding: 0 11px;
   overflow: clip;
-  border: 1px solid var(--island-line);
   border-radius: var(--island-radius);
 }
 html:not(.glass) .left-collapsed .sidebar-panel { transform: translateX(calc(-100% - var(--island-gap))); }

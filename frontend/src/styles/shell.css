@@ -38,7 +38,6 @@
   width: var(--lw-open);
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--line-soft);
   background: var(--side);
 }
 .inspector-panel {
