@@ -22,6 +22,8 @@ export function Shell({ sidebar, main, inspector }: ShellProps) {
   const page = useView((s) => s.page);
   const back = useNav(canGoBack);
   const forward = useNav(canGoForward);
+  // у редактора своя стрелка «Назад» рядом: вторая такая же путала бы
+  const wide = useUi((s) => s.leftWide !== null);
   // левое меню - нативная плитка стекла со своим видом: здесь остаётся пустая колонка, а кнопки навигации при открытом меню лежат в плитке
   const tiles = useNativeTiles();
   const className = [leftOpen ? '' : 'left-collapsed', rightOpen ? '' : 'right-collapsed', tiles && leftOpen ? 'tile-left' : '', tiles && rightOpen ? 'tile-right' : ''].filter(Boolean).join(' ');
@@ -33,10 +35,10 @@ export function Shell({ sidebar, main, inspector }: ShellProps) {
           aria-controls="left" aria-expanded={leftOpen} onClick={() => togglePanel('left')}>
           <PanelLeft aria-hidden="true" />
         </button>
-        <button id="nav-back" className="shell-button" type="button" title="Назад" aria-label="Назад" disabled={!back} onClick={guarded(goBack)}>
+        <button id="nav-back" className="shell-button" type="button" title="Назад" aria-label="Назад" hidden={wide} disabled={!back} onClick={guarded(goBack)}>
           <ArrowLeft aria-hidden="true" />
         </button>
-        <button id="nav-forward" className="shell-button" type="button" title="Вперёд" aria-label="Вперёд" disabled={!forward} onClick={guarded(goForward)}>
+        <button id="nav-forward" className="shell-button" type="button" title="Вперёд" aria-label="Вперёд" hidden={wide} disabled={!forward} onClick={guarded(goForward)}>
           <ArrowRight aria-hidden="true" />
         </button>
       </div>

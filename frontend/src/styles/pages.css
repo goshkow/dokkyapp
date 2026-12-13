@@ -2,11 +2,11 @@
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .page-hint { margin: -10px 0 18px; padding: 12px 16px; border-radius: 14px; background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--muted); font-size: var(--fs-13); line-height: 1.55; }
 .page-section-title { margin: 28px 0 12px; font-size: var(--fs-15); font-weight: 650; }
-.page-select, .page-input { box-sizing: border-box; min-height: 38px; padding: 0 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--field); color: var(--text); font: inherit; font-size: var(--fs-14); }
+.page-input { box-sizing: border-box; min-height: 38px; padding: 0 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--field); color: var(--text); font: inherit; font-size: var(--fs-14); }
 textarea.page-input { padding: 10px 12px; line-height: 1.5; resize: vertical; }
-.page-select:focus, .page-input:focus { outline: none; border-color: var(--muted); }
+.page-input:focus { outline: none; border-color: var(--muted); }
 .page-input.mono { font-family: var(--code-font); font-size: var(--fs-13); }
-.page-search { display: block; margin-bottom: 8px; }
+.page-search { display: block; margin-bottom: 14px; }
 .page-search .page-input { width: 100%; }
 .page-heading .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .page-content .primary svg, .page-content .secondary svg { width: 16px; height: 16px; flex: none; }
@@ -37,22 +37,24 @@ textarea.page-input { padding: 10px 12px; line-height: 1.5; resize: vertical; }
 .task-upgrade { justify-self: start; margin: 0 16px 14px 62px; }
 
 /* окна с формой */
-dialog.form-dialog { box-sizing: border-box; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); margin: auto; padding: 0; border: 1px solid var(--line-soft); border-radius: 20px; background: var(--panel); color: var(--text); box-shadow: 0 24px 80px #0009; }
+dialog.form-dialog { box-sizing: border-box; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); margin: auto; padding: 0; border: 1px solid var(--line-soft); border-radius: 20px; background: var(--panel); color: var(--text); box-shadow: 0 24px 80px #0007; }
 dialog.form-dialog.wide { width: min(720px, calc(100vw - 32px)); }
 dialog.form-dialog::backdrop { background: #0008; }
-.form-body { display: grid; gap: 14px; padding: 24px 26px 22px; max-height: calc(100dvh - 48px); overflow: auto; }
-.form-body h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: var(--fs-20); font-weight: 650; }
+.form-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; box-sizing: border-box; padding: 22px 22px 18px; max-height: calc(100dvh - 50px); overflow: hidden auto; }
+.form-body h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: var(--fs-16); font-weight: 600; line-height: 1.35; }
 .form-body h2 svg { width: 20px; height: 20px; color: #8fb8ff; }
 .form-body label { display: grid; gap: 6px; color: var(--muted); font-size: var(--fs-13); }
 .form-body label small { color: var(--faint); font-size: var(--fs-12); }
 .form-body label small[data-over] { color: var(--danger); }
-.form-body .page-select, .form-body .page-input { width: 100%; color: var(--text); }
+.form-body .page-input { width: 100%; color: var(--text); }
 .form-lead { margin: 0; color: var(--muted); font-size: var(--fs-14); line-height: 1.55; }
 .form-row { display: flex; flex-wrap: wrap; gap: 12px; }
 .form-row > label { flex: 1 1 150px; }
 .form-error { margin: 0; color: var(--danger); font-size: var(--fs-13); line-height: 1.45; }
 .form-error .link { color: var(--text); text-decoration: underline; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.form-actions .secondary { border-color: transparent; background: var(--field); }
+.form-actions .secondary:hover { background: var(--hover); }
 .form-body .segmented { display: inline-flex; width: max-content; max-width: 100%; padding: 3px; gap: 2px; border-radius: 12px; background: var(--field); }
 .form-body .segmented button { min-height: 32px; padding: 0 14px; border-radius: 9px; color: var(--muted); font-size: var(--fs-13); font-weight: 550; }
 .form-body .segmented button[aria-pressed="true"] { background: var(--hover); color: var(--text); box-shadow: 0 1px 2px #0004; }
@@ -88,17 +90,17 @@ dialog.form-dialog::backdrop { background: #0008; }
 
 /* навыки */
 .skill-section { margin-top: 8px; }
-.skill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
-.skill-card { display: grid; align-content: start; gap: 8px; padding: 16px 18px; border: 1px solid var(--line-soft); border-radius: 16px; background: var(--field); }
+.skill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 10px; }
+/* minmax(0, 1fr): колонка по содержимому растягивалась под ряд кнопок, и всё вылезало за карточку */
+.skill-card { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; padding: 16px 18px; border: 1px solid var(--line-soft); border-radius: 16px; background: var(--field); }
 .skill-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.skill-head h3 { margin: 0; font-size: var(--fs-15); font-weight: 650; }
+.skill-head h3 { min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: var(--fs-15); font-weight: 650; }
 .skill-badge { flex: none; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: color-mix(in srgb, var(--accent) 85%, var(--text)); font-size: var(--fs-11); font-weight: 600; }
 .skill-card > p { margin: 0; color: var(--muted); font-size: var(--fs-13); line-height: 1.5; }
 .skill-details summary { cursor: pointer; color: var(--muted); font-size: var(--fs-12); }
 .skill-details summary:hover { color: var(--text); }
 .skill-details pre { max-height: 260px; margin: 8px 0 0; padding: 12px; overflow: auto; border-radius: 10px; background: color-mix(in srgb, var(--text) 5%, transparent); font: inherit; font-size: var(--fs-12); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .skill-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
-.skill-actions .icon-button:first-of-type { margin-left: auto; }
 .skill-actions .icon-button[aria-pressed="true"] { color: var(--accent, currentColor); }
 .skill-actions .icon-button[data-off] { color: var(--muted); }
 
@@ -146,7 +148,7 @@ dialog.form-dialog::backdrop { background: #0008; }
 .plugin-exec-state svg { width: 16px; height: 16px; flex: none; }
 .plugin-exec ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-12); }
 .plugin-exec code { display: block; max-height: 90px; overflow: auto; margin-top: 2px; padding: 6px 8px; border-radius: 8px; background: color-mix(in srgb, var(--text) 6%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; }
-.plugin-exec small { color: var(--muted); }
+.plugin-exec small { display: block; overflow-wrap: anywhere; color: var(--muted); }
 .plugin-exec > button { justify-self: start; }
 
 /* страницы говорят на языке нового экрана чата: простые строки без рамок, заголовок шрифтом знака, содержимое всплывает как там */
@@ -183,21 +185,19 @@ html.glass .project-row:hover { background: color-mix(in srgb, var(--text) 8%, t
 /* выбранная вкладка одна на всех страницах, поля поиска одной формы */
 .lib-tabs button[aria-selected="true"] { background: var(--bg); color: var(--text); box-shadow: 0 1px 4px #0002; }
 html.glass .lib-tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--text) 15%, transparent); box-shadow: inset 0 .5px 0 rgba(255, 255, 255, .14), 0 1px 3px rgba(0, 0, 0, .12); }
-.page-search .page-input, .page-select, .page-input { border-radius: 12px; }
+.page-search .page-input, .page-input { border-radius: 12px; }
 .page-search .page-input { min-height: 44px; padding-inline: 16px; }
-html.glass .page-input, html.glass .page-select { border-color: transparent; background: color-mix(in srgb, var(--text) 7%, transparent); }
+html.glass .page-input { border-color: transparent; background: color-mix(in srgb, var(--text) 7%, transparent); }
 /* подсветка выступает за край колонки, текст строки остаётся вровень с заголовком */
 .project-row { margin-inline: -12px; }
 /* поле поиска навыков - то же, что в журнале */
 .page-search .page-input { border-color: var(--line); background: var(--panel); }
-/* четыре кнопки навыка помещаются в карточку одной строкой */
+/* значки навыка держатся вместе: в узкой карточке сначала уходят рисунки из кнопок, потом значки переезжают на свою строку */
 .skill-actions { gap: 6px; }
-.skill-actions > :is(.primary, .secondary) { min-height: 34px; padding-inline: 12px; font-size: var(--fs-13); }
-.skill-actions > .icon-button[aria-label="Автоподбор навыка"] { margin-left: auto; }
-.skill-actions { flex-wrap: nowrap; }
-.skill-actions > :is(.primary, .secondary) { flex: 0 1 auto; min-width: 0; padding-inline: 10px; }
-.skill-actions > :is(.primary, .secondary) > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.skill-actions > .icon-button { flex: none; }
+.skill-actions > :is(.primary, .secondary) { flex: none; min-height: 34px; padding-inline: 10px; font-size: var(--fs-13); }
+.skill-actions > .icon-button:first-child { margin-left: auto; }
+.skill-tools { display: flex; flex: none; gap: 6px; margin-left: auto; }
+@container (max-width: 345px) { .skill-actions > :is(.primary, .secondary) > svg { display: none; } }
 /* изменения - тоже без разделителя, с подсветкой при наведении */
 .review-file { margin: 0 -12px 2px; padding: 0; border-bottom: 0; border-radius: 13px; transition: background .18s ease; }
 .review-file summary { padding: 11px 12px; border-radius: 13px; }

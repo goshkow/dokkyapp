@@ -63,5 +63,7 @@ it('блок Attachment рисует карточку файла и сайта',
   expect(file!.querySelector('svg')).toBeTruthy();
   file!.click();
   expect(open).toHaveBeenCalledWith('отчёты/Итог 1.docx');
+  expect(file!.querySelector('.answer-attachment-more')!.getAttribute('aria-haspopup')).toBe('menu');
   expect(site!.getAttribute('href')).toBe('https://dokky.dev');
+  expect(site!.querySelector('.answer-attachment-more')).toBeNull();
 });

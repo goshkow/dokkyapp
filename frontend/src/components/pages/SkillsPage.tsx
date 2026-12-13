@@ -151,20 +151,22 @@ function Card({ skill, onEdit, onCopy, onChange }: { skill: Skill; onEdit: () =>
       <div className="skill-actions">
         <button type="button" className="primary" onClick={use} title="Подключить к новому запросу"><Zap aria-hidden="true" /><span>Использовать</span></button>
         <button type="button" className="secondary" onClick={execute} title="Создать чат в проекте и сразу начать"><Play aria-hidden="true" /><span>В проекте</span></button>
-        <button
-          type="button"
-          className="icon-button"
-          aria-pressed={automatic}
-          title={automatic ? 'Агент сам подключает навык, когда он подходит к задаче. Нажмите, чтобы выключить' : 'Агент не подключает навык сам. Нажмите, чтобы включить автоподбор'}
-          aria-label="Автоподбор навыка"
-          data-off={automatic ? undefined : true}
-          onClick={toggleAutomatic}
-        >
-          <Sparkles aria-hidden="true" />
-        </button>
-        <button type="button" className="icon-button" title="Сделать свою копию" aria-label="Сделать свою копию" onClick={onCopy}><Copy aria-hidden="true" /></button>
-        {!skill.builtin && <button type="button" className="icon-button" title="Изменить" aria-label="Изменить" onClick={onEdit}><Pencil aria-hidden="true" /></button>}
-        {!skill.builtin && <button type="button" className="icon-button" title="Удалить" aria-label="Удалить" onClick={remove}><Trash2 aria-hidden="true" /></button>}
+        <span className="skill-tools">
+          <button
+            type="button"
+            className="icon-button"
+            aria-pressed={automatic}
+            title={automatic ? 'Агент сам подключает навык, когда он подходит к задаче. Нажмите, чтобы выключить' : 'Агент не подключает навык сам. Нажмите, чтобы включить автоподбор'}
+            aria-label="Автоподбор навыка"
+            data-off={automatic ? undefined : true}
+            onClick={toggleAutomatic}
+          >
+            <Sparkles aria-hidden="true" />
+          </button>
+          <button type="button" className="icon-button" title="Сделать свою копию" aria-label="Сделать свою копию" onClick={onCopy}><Copy aria-hidden="true" /></button>
+          {!skill.builtin && <button type="button" className="icon-button" title="Изменить" aria-label="Изменить" onClick={onEdit}><Pencil aria-hidden="true" /></button>}
+          {!skill.builtin && <button type="button" className="icon-button" title="Удалить" aria-label="Удалить" onClick={remove}><Trash2 aria-hidden="true" /></button>}
+        </span>
       </div>
     </article>
   );

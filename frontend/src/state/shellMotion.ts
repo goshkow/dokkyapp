@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { playFlip, snapshotLayout, type Snapshot } from '../lib/flip';
 import { announcePanels, growWindow } from '../lib/bridge';
 import { isShellReady } from './panels';
-import { ui, useUi, type Scope } from './ui';
+import { leftShown, ui, useUi, type Scope } from './ui';
 import { useView } from './view';
 
 export interface Shown {
@@ -14,7 +14,7 @@ export interface Shown {
 
 /** Что показано на экране: правая панель живёт только в разработке и только там, где уже есть контекст. */
 export function useShown(): Shown {
-  const left = useUi((s) => s.leftOpen);
+  const left = useUi(leftShown);
   const open = useUi((s) => s.rightOpen);
   const scope = useUi((s) => s.scope);
   const context = useView((s) => s.page === 'chat' && Boolean(s.chat || s.project));

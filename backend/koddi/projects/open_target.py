@@ -53,6 +53,14 @@ def runs_code(target: Path) -> bool:
     return target.suffix.lower() not in DOCUMENTS
 
 
+def _short_folder(folder: Path) -> str:
+    """Папка для показа человеку: домашняя сокращается до «~»."""
+    try:
+        return str(Path("~") / folder.relative_to(Path.home())) if folder != Path.home() else "~"
+    except (ValueError, RuntimeError):
+        return str(folder)
+
+
 def open_target(root: Path | None, path: str, action: str, confirmed: bool = False) -> dict:
     target = resolve_target(root, path)
     name = str(target)
@@ -61,7 +69,7 @@ def open_target(root: Path | None, path: str, action: str, confirmed: bool = Fal
     program = runs_code(target)
     if action == "open" and program and not confirmed:
         # текст ссылки мог быть любым, поэтому в вопросе настоящий путь
-        return {"ok": False, "confirm": f"Будет открыто: {name}"}
+        return {"ok": False, "confirm": f"Будет открыто: {name}", "name": target.name, "folder": _short_folder(target.parent)}
     try:
         if sys.platform == "darwin":
             if action == "choose":

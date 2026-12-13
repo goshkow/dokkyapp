@@ -146,13 +146,9 @@ function ProjectGroup({ project, chats, selectedId, now, open, dragging, onToggl
           type="button"
           className="project-toggle"
           aria-expanded={open}
-          title={`${project.name}: новый чат`}
-          onClick={(event) => {
-            // стрелка раскрывает и сворачивает список, остальная строка открывает пустой чат в проекте
-            if ((event.target as Element).closest('.project-chevron')) { onToggle(!open); return; }
-            if (!open) onToggle(true);
-            if (!missing) newChat(project);
-          }}
+          title={project.name}
+          // вся строка раскрывает и сворачивает список, как у облачных проектов; новый чат - «+» справа
+          onClick={() => onToggle(!open)}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
             event.preventDefault();
@@ -161,8 +157,8 @@ function ProjectGroup({ project, chats, selectedId, now, open, dragging, onToggl
         >
           <FolderGlyph open={open} />
           <span className="project-name">{project.name}</span>
-          <span className="project-chevron" title={open ? 'Свернуть' : 'Развернуть'}><ChevronRight aria-hidden="true" /></span>
-          {missing && <small className="project-missing">Папка не найдена</small>}
+          <span className="project-chevron"><ChevronRight aria-hidden="true" /></span>
+          {missing && <small className="project-missing" title="Папка не найдена">Папка не найдена</small>}
           <ChatState mark={mark} />
         </button>
         <button type="button" className="icon-btn" title="Новый чат в проекте" aria-label={`Новый чат в проекте ${project.name}`} onClick={() => newChat(project)}>

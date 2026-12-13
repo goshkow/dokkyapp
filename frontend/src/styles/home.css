@@ -9,7 +9,7 @@
 .home-brand { display: flex; align-items: center; justify-content: center; gap: 2px; height: 68px; margin-bottom: 22px; }
 .home-word { margin-left: -4px; font-family: Unbounded, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-size: 32px; font-weight: 600; letter-spacing: -.01em; line-height: 1; }
 .home-field-slot { flex: none; width: 100%; }
-.home-hints-box { flex: none; width: min(760px, 100%); pointer-events: auto; }
+.home-hints-box { flex: none; width: min(760px, 100%); container-type: inline-size; pointer-events: auto; }
 .home-hints { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 6px; }
 .home-hints.only-start .home-column { grid-column: 1 / -1; }
 .home-hints.only-start .home-sections { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
@@ -34,7 +34,8 @@
 .home-glow::before { background: linear-gradient(110deg, #4bcaff66, #60da9855, #ffe18155, #ff945c55, #cc7aff70, #529cfe66); filter: blur(36px); -webkit-mask-image: radial-gradient(closest-side, #000, #000000e0 18%, #000000a8 36%, #00000070 52%, #0000003d 68%, #00000018 84%, transparent); mask-image: radial-gradient(closest-side, #000, #000000e0 18%, #000000a8 36%, #00000070 52%, #0000003d 68%, #00000018 84%, transparent); }
 /* 8 бит на канал не хватает на такой длинный слабый переход, на обычном мониторе видны ступеньки: зерно в пару уровней их разбивает */
 .home-glow::after { background: url('/ui/assets/dither.png') 0 0 / 128px 128px; image-rendering: pixelated; -webkit-mask-image: radial-gradient(closest-side, #000 80%, transparent); mask-image: radial-gradient(closest-side, #000 80%, transparent); }
-.home-glow[hidden] { display: none; }
+.home-light { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.home-light[hidden], .home-glow[hidden] { display: none; }
 html.glass .home-glow { opacity: .7; }
 
 /* поле и всё вокруг него */
@@ -63,6 +64,11 @@ html.glass .welcome-rig { --mascot-ink: var(--glass-base, var(--bg)); }
   .home-stage { padding-bottom: 16px; }
   .home-brand { margin-bottom: 10px; }
   .home-row { min-height: 50px; padding-block: 5px; }
+}
+/* окно узкое и открыта правая панель: в две колонки от подписей остаются огрызки */
+@container (max-width: 480px) {
+  .home-hints, .home-hints.only-start .home-sections { grid-template-columns: minmax(0, 1fr); }
+  .home-hints .home-column:nth-child(2):not(:first-child) { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .home-stage.leaving, .home-stage.leaving .home-brand, .home-stage.leaving .home-hints-box, .home-row.is-working small::before { animation: none; }

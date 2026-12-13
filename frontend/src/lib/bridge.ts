@@ -84,9 +84,9 @@ export function announcePanels(state: PanelsAnnouncement): void {
 }
 
 /** Сообщает хосту, открыто ли модальное окно: нативные плитки лежат над страницей и иначе закрывали бы его. */
-export function announceOverlay(active: boolean): void {
+export function announceOverlay(active: boolean, content = false): void {
   try {
-    window.koddiWindowBridge?.overlay?.(JSON.stringify({ active }));
+    window.koddiWindowBridge?.overlay?.(JSON.stringify({ active, content }));
   } catch {
     /* окно без моста */
   }

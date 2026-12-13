@@ -11,6 +11,7 @@ import { exposeStore, isMirror, mirrorStore, remote } from '../lib/mirror';
 import { createStore, useStore } from '../lib/store';
 import { data, isReady, setCloudBlocksStart } from './data';
 import { openBilling } from './settingsUi';
+import { setWideCloser } from './panels';
 import { ui } from './ui';
 import type { Project } from '../lib/types';
 import { newChat, onReopen, view } from './view';
@@ -94,6 +95,12 @@ export interface SiteField {
   search: boolean;
   /** Растёт при смене режима: поле приложения вспыхивает, как поле на сайте. */
   flash: number;
+  /** Какое поле страницы сейчас рисует приложение: у чата и у каждого раздела оно своё. Пусто - страница этого не сообщает. */
+  form: string;
+  /** Поле принимает вложения. */
+  files: boolean;
+  /** Над полем открыт слой страницы (окно, меню, шторка): стекло поля уходит ниже страницы, слой ложится поверх. */
+  under: boolean;
 }
 
 export interface SurfaceState {
@@ -119,6 +126,8 @@ export interface SurfaceState {
   cloud: boolean;
   /** На странице сайта открыта новость: остальное окно затемняет приложение. */
   overlay: boolean;
+  /** На странице открыт редактор, которому нужна вся ширина окна (студия, сайт): левое меню на это время уезжает. */
+  wide: boolean;
   /** Что страница умеет сверх первой версии протокола (из hello). */
   features: string[];
   /** Поле ввода и «Чат / Поиск» рисует приложение: нативные, в стекле над лентой. */
@@ -128,7 +137,7 @@ export interface SurfaceState {
 
 export const surface = createStore<SurfaceState>({
   status: 'off', checking: false, url: '', origin: '', hostId: '', hostName: '', sections: [], chats: [], hasMore: false, multiChat: true,
-  product: 'chat', epoch: 0, remoteChat: null, cloud: false, overlay: false, features: [], field: false, siteField: null,
+  product: 'chat', epoch: 0, remoteChat: null, cloud: false, overlay: false, wide: false, features: [], field: false, siteField: null,
 });
 export const useSurface = <S,>(selector: (state: SurfaceState) => S): S => useStore(surface, selector);
 if (isMirror) mirrorStore('surface', surface);
@@ -221,6 +230,7 @@ async function sendSession(first = false): Promise<void> {
     if (first) {
       sendTheme();
       layoutProvider();
+      if (siteLayer?.open) command('field-layer', siteLayer);
       const { remoteChat, cloud } = surface.get();
       if (remoteChat !== null) command('open-chat', { id: remoteChat });
       else if (cloud) command('open-section', { key: CLOUD });
@@ -237,8 +247,20 @@ export function sendTheme(): void {
   command('theme', { theme: ui.get().theme });
 }
 
-export function sendLayout(insetLeft: number, insetRight: number, background: string, glass: boolean, field = false, pill = false): void {
-  command('layout', { insetLeft, insetRight, background, glass, field, pill });
+export function sendLayout(insetLeft: number, insetRight: number, background: string, glass: boolean, field = false, pill = false, under = false, side: number | null = null): void {
+  command('layout', { insetLeft, insetRight, background, glass, field, pill, under, ...(side === null ? {} : { side }) });
+}
+
+let siteLayer: { open: boolean; menu: SurfaceBox | null } | null = null;
+/**
+ * Плитки приложения ушли ниже страницы сайта: её лента гаснет под полем, а в сцене и фоне раздела появляются вырезы,
+ * иначе непрозрачный фон закрыл бы их целиком. menu - рамка плитки левого меню, когда вниз ушло и оно.
+ */
+export function setSiteLayer(open: boolean, menu: SurfaceBox | null = null): void {
+  const next = { open, menu };
+  if (JSON.stringify(next) === JSON.stringify(siteLayer ?? { open: false, menu: null })) return;
+  siteLayer = next;
+  if (surface.get().features.includes('under')) command('field-layer', next);
 }
 
 function parseBox(value: unknown): SurfaceBox | null {
@@ -299,6 +321,9 @@ export function parseField(value: unknown): SiteField | null {
     tabs: parseTabs(field.tabs),
     search: flag(field.search),
     flash: Math.max(0, Math.floor(size(field.flash, 1_000_000))),
+    form: /^[A-Za-z][\w-]{0,63}$/.test(text(field.form, 80)) ? text(field.form, 80) : '',
+    files: field.files !== false,
+    under: flag(field.under),
   };
 }
 
@@ -371,6 +396,7 @@ function onMessage(event: MessageEvent): void {
         features: list(message.features, 8).map((item) => text(item, 32)).filter((item) => /^[a-z][a-z-]*$/.test(item)),
         siteField: null,
         overlay: false,
+        wide: false,
       });
       window.clearTimeout(helloTimer);
       void sendSession(true);
@@ -395,6 +421,9 @@ function onMessage(event: MessageEvent): void {
     case 'overlay':
       surface.set({ overlay: message.open === true });
       return;
+    case 'wide':
+      surface.set({ wide: message.open === true });
+      return;
     case 'field':
       surface.set({ siteField: parseField(message.field) });
       // текст приходит, только когда его поменяла сама страница: отправка, другой чат, правка сообщения
@@ -417,6 +446,7 @@ function onMessage(event: MessageEvent): void {
   }
 }
 if (!isMirror) {
+  setWideCloser(() => command('close-wide'));
   window.addEventListener('message', onMessage);
   setGlassSource(frameBlocks);
 }
@@ -432,7 +462,7 @@ export function bindFrame(element: HTMLIFrameElement | null): void {
   frame = element;
   frameGlass = [];
   if (surface.get().siteField) surface.set({ siteField: null });
-  if (surface.get().overlay) surface.set({ overlay: false });
+  if (surface.get().overlay || surface.get().wide) surface.set({ overlay: false, wide: false });
   kickGlass();
   delivered = false;
   session += 1;

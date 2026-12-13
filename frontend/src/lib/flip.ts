@@ -19,6 +19,8 @@ const TARGETS: ReadonlyArray<readonly [string, Anchor]> = [
   ['.message-rail', 'right'],
   ['.branch-button', 'right'],
   ['#ai-search-surface', 'center'],
+  // страница сайта: содержимое в ней стоит по центру, поэтому едет вместе с меню, а не прыгает на новое место
+  ['.site-surface', 'center'],
 ];
 
 /** Затемнения краёв ленты: колонка сужается сразу, а текст ещё едет за её прежним краем, и затемнение должно его накрывать. */

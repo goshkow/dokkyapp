@@ -101,9 +101,10 @@ html[data-theme="light"] .brand-mark { filter: invert(1); }
 /* отметка свёрнутой папки стоит в той же колонке, что у чатов, и отъезжает, когда появляются кнопки */
 .project-toggle > .chat-state { margin-left: auto; transform: translateX(54px); transition: transform 180ms var(--ease); }
 .project-head:hover .chat-state, .project-head:has(:focus-visible) .chat-state { transform: none; }
-.project-toggle .project-missing { flex: none; margin-left: 8px; color: var(--muted); font-size: 11px; }
+/* места мало - сжимается пометка, а не имя проекта */
+.project-toggle .project-missing { flex: 0 1000 auto; min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-11); }
 .project-missing-actions { display: flex; gap: 12px; padding: 2px 11px 6px; }
-.project-missing-actions button, .project-start { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.project-missing-actions button, .project-start { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: var(--fs-12); cursor: pointer; }
 .project-start { min-height: 34px; padding: 0 11px; font-size: var(--fs-14); }
 .project-missing-actions button:hover, .project-start:hover { color: var(--text); }
 .project-missing-actions button:hover { text-decoration: underline; }

@@ -12,6 +12,7 @@ import { developerPlan, usePlans } from '../../state/plans';
 import { openBilling } from '../../state/settingsUi';
 import { openChat } from '../../state/view';
 import { Dialog } from '../ui/Dialog';
+import { Select } from '../ui/Select';
 import { Empty, Frame, Hint, PageRoot, usePage } from './shared';
 
 interface Automation {
@@ -50,15 +51,11 @@ function ScheduleFields({ value, onChange }: { value: ScheduleForm; onChange: (v
   return (
     <div className="form-row">
       <label>Когда запускать
-        <select className="page-select" value={value.when} onChange={(event) => set({ when: event.target.value as When })}>
-          {WHEN_LABELS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select>
+        <Select label="Когда запускать" value={value.when} options={WHEN_LABELS.map(([id, label]) => ({ value: id as When, label }))} onChange={(when) => set({ when })} />
       </label>
       {value.when === 'weekly' && (
         <label>День
-          <select className="page-select" value={value.day} onChange={(event) => set({ day: event.target.value })}>
-            {DAY_LABELS.map((label, index) => <option key={label} value={index + 1}>{label}</option>)}
-          </select>
+          <Select label="День" value={String(value.day)} options={DAY_LABELS.map((label, index) => ({ value: String(index + 1), label }))} onChange={(day) => set({ day })} />
         </label>
       )}
       {['daily', 'weekdays', 'weekly'].includes(value.when) && (
@@ -86,6 +83,7 @@ function EditDialog({ form, onClose, onSaved }: { form: Form | null; onClose: ()
   const needsProject = current ? current.kind !== 'tool' : false;
   const save = async () => {
     if (!current) return;
+    if (needsProject && !current.projectId) { setError('Выберите проект: автоматизация выполняется в его папке.'); return; }
     setBusy(true);
     setError('');
     try {
@@ -125,16 +123,16 @@ function EditDialog({ form, onClose, onSaved }: { form: Form | null; onClose: ()
           )}
           {current.kind === 'tool' && (
             <label>Проверка
-              <select className="page-select" value={current.tool} onChange={(event) => setValue({ ...current, tool: event.target.value })}>
-                {TOOLS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-              </select>
+              <Select label="Проверка" value={current.tool} options={TOOLS.map(([id, label]) => ({ value: id as string, label }))} onChange={(tool) => setValue({ ...current, tool })} />
             </label>
           )}
           <label>Проект{needsProject ? '' : ' (необязательно)'}
-            <select className="page-select" required={needsProject} value={current.projectId} onChange={(event) => setValue({ ...current, projectId: event.target.value })}>
-              <option value="">{needsProject ? 'Выберите проект' : 'Без проекта'}</option>
-              {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-            </select>
+            <Select
+              label="Проект"
+              value={String(current.projectId ?? '')}
+              options={[{ value: '', label: needsProject ? 'Выберите проект' : 'Без проекта' }, ...projects.map((project) => ({ value: String(project.id), label: project.name }))]}
+              onChange={(projectId) => setValue({ ...current, projectId })}
+            />
           </label>
           <ScheduleFields value={current.schedule} onChange={(schedule) => setValue({ ...current, schedule })} />
           {current.schedule.when !== 'manual' && <Hint>Автоматизации по расписанию работают, пока приложение открыто. Если время пропущено, запуск произойдёт при следующем открытии.</Hint>}
@@ -182,9 +180,7 @@ function AssistDialog({ open, onClose }: { open: boolean; onClose: () => void })
         {!projects.length ? <p className="form-error">Сначала откройте проект: автоматизация привязывается к его папке.</p> : (
           <>
             <label>Проект
-              <select className="page-select" value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-                {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-              </select>
+              <Select label="Проект" value={projectId} options={projects.map((project) => ({ value: String(project.id), label: project.name }))} onChange={setProjectId} />
             </label>
             <label>Что нужно автоматизировать
               <textarea className="page-input" rows={4} required minLength={3} autoFocus value={request} placeholder={AI_EXAMPLES[0]} onChange={(event) => setRequest(event.target.value)} />

@@ -99,11 +99,12 @@ dialog.payment-window::backdrop { background: #0008; }
 .welcome.locked { gap: 8px; }
 
 #composer.locked { padding-top: 0; }
-.locked-composer { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border: 1px solid var(--line-soft); border-radius: 22px; background: var(--field); }
-.locked-text { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.locked-composer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; padding: 14px 16px; border: 1px solid var(--line-soft); border-radius: 22px; background: var(--field); }
+/* кнопки уходят под текст, когда рядом не помещаются */
+.locked-text { display: grid; gap: 2px; min-width: 0; flex: 1 1 min(230px, 60%); }
 .locked-text strong { font-size: var(--fs-14); }
 .locked-text span { color: var(--muted); font-size: var(--fs-13); line-height: 1.4; }
-.locked-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
+.locked-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: 0 1 auto; min-width: 0; }
 /* подсказка про остаток использования над полем ввода */
 .usage-notice { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; padding: 10px 12px 10px 14px; border: 1px solid color-mix(in srgb, #ffb073 45%, var(--line-soft)); border-radius: 16px; background: color-mix(in srgb, #ffb073 10%, var(--field)); }
 .usage-notice[data-tone="danger"] { border-color: color-mix(in srgb, var(--danger) 50%, var(--line-soft)); background: color-mix(in srgb, var(--danger) 10%, var(--field)); }

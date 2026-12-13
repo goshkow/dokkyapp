@@ -116,12 +116,15 @@ html.popup-view .skill-list { max-height: 360px; }
 
 /* модальные окна */
 .dialog {
+  box-sizing: border-box;
+  max-width: calc(100vw - 32px);
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 20px;
   background: var(--panel);
   color: var(--text);
-  box-shadow: 0 24px 100px #0007;
+  box-shadow: 0 24px 80px #0007;
   opacity: 0;
   transform: translateY(8px) scale(0.99);
   transition: opacity 160ms ease, transform 180ms var(--ease), display 180ms allow-discrete, overlay 180ms allow-discrete;
@@ -135,12 +138,23 @@ html.popup-view .skill-list { max-height: 360px; }
   .dialog[open] { opacity: 0; transform: translateY(8px) scale(0.99); }
   .dialog[open]::backdrop { opacity: 0; }
 }
-.dialog-form { display: grid; gap: 14px; width: min(440px, calc(100vw - 48px)); padding: 24px; }
-.dialog-form h2 { font-size: var(--fs-18); font-weight: 600; }
-.dialog-form p { color: var(--muted); font-size: var(--fs-14); line-height: 1.5; }
-.dialog-form label { display: grid; gap: 6px; font-size: var(--fs-13); color: var(--muted); }
-.dialog-form .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
-.dialog-form .actions.choice { flex-direction: column; align-items: stretch; }
+/* окно с вопросом: заголовок, короткое пояснение и кнопки справа. Длинные пути и названия переносятся, вбок ничего не выходит */
+.dialog-form { display: grid; grid-template-columns: minmax(0, 1fr); box-sizing: border-box; width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 22px 22px 18px; overflow: hidden auto; }
+.dialog-form h2 { margin: 0; font-size: var(--fs-16); font-weight: 600; line-height: 1.35; text-wrap: balance; }
+.dialog-form p { margin: 8px 0 0; color: var(--muted); font-size: var(--fs-14); line-height: 1.45; white-space: pre-line; }
+.dialog-form :is(h2, p) { overflow-wrap: anywhere; }
+.dialog-form .dialog-path { direction: rtl; overflow: hidden; color: var(--faint); font-size: var(--fs-13); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.dialog-form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 14px; font-size: var(--fs-13); color: var(--muted); }
+.dialog-form .form-error { margin: 10px 0 0; color: var(--danger); font-size: var(--fs-13); }
+.dialog-form .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.dialog-form .actions .btn { max-width: 100%; min-height: 34px; padding: 6px 16px; border-color: transparent; white-space: normal; }
+.dialog-form .actions .btn:not(.btn-primary, .btn-danger) { background: var(--field); }
+.dialog-form .actions .btn:not(.btn-primary, .btn-danger):hover { background: var(--hover); }
+.dialog-form .actions .btn-danger { background: color-mix(in srgb, var(--danger) 16%, transparent); font-weight: 600; }
+.dialog-form .actions .btn-danger:hover { background: color-mix(in srgb, var(--danger) 24%, transparent); }
+.dialog-form .actions.choice { flex-direction: column; align-items: stretch; gap: 6px; }
+.dialog-form .actions.choice .btn { min-height: 38px; }
+.dialog-form .actions.choice .dialog-cancel { background: transparent; color: var(--muted); }
 .field {
   width: 100%;
   min-height: 38px;
@@ -155,53 +169,58 @@ html.popup-view .skill-list { max-height: 360px; }
 }
 .field:focus { border-color: var(--composer-focus-ring); box-shadow: 0 0 0 1px var(--composer-focus-ring); }
 textarea.field { min-height: 96px; resize: vertical; }
+/* список выбора в форме - такое же поле, как остальные */
+:is(.dialog-form, .form-body) .select-trigger { width: 100%; min-height: 38px; padding: 8px 12px; border-radius: 12px; font-size: var(--fs-14); }
 .form-error { color: var(--danger); font-size: var(--fs-13); }
 
-/* уведомление */
+/* уведомления: короткая строка сверху по центру рабочей области, место ставит ToastHost */
 .toast-stack {
   position: fixed;
   inset: auto;
+  top: 50px;
   left: 50%;
-  bottom: 24px;
   margin: 0;
   padding: 0;
   border: 0;
   background: transparent;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   width: max-content;
-  overflow: auto;
+  overflow: hidden auto;
   pointer-events: none;
   transform: translateX(-50%);
-  z-index: 700;
-  max-width: min(520px, calc(100vw - 32px));
+  z-index: 850;
+  max-width: min(460px, calc(100vw - 32px));
 }
 .toast-stack::backdrop { background: transparent; pointer-events: none; }
-.connection-notice {
-  position: fixed; top: 10px; left: 50%; z-index: 850; transform: translateX(-50%);
-  max-width: calc(100vw - 32px); padding: 6px 14px;
-  border: 1px solid var(--line); border-radius: 14px; background: var(--panel);
-  color: var(--muted); font-size: var(--fs-13); text-align: center; pointer-events: none;
-}
 .error-state { display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; text-align: center; color: var(--muted); }
 .error-state p { margin: 0; }
 .error-state.is-fatal { position: fixed; inset: 0; z-index: 2000; background: var(--bg); color: var(--text); }
 .toast {
-  padding: 10px 16px;
+  --toast-mark: var(--accent);
+  display: flex;
+  gap: 9px;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 7px 14px 7px 12px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 17px;
   background: var(--panel);
   color: var(--text);
   /* без тени: стопка с overflow обрезает её по своему прямоугольнику, и за уведомлениями виден тёмный фон */
   font-size: var(--fs-13);
-  overflow-wrap: anywhere;
+  line-height: 18px;
   animation: toast-in 220ms var(--ease) both;
 }
-.toast.error { border-color: color-mix(in srgb, var(--danger) 60%, var(--line)); color: var(--danger); }
+.toast > span { min-width: 0; overflow-wrap: anywhere; }
+.toast::before { content: ""; flex: none; width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; background: var(--toast-mark); }
+.toast.error { --toast-mark: var(--danger); }
+.toast.connection-notice { --toast-mark: var(--muted); }
 .toast[data-state="closed"] { animation: toast-out 160ms ease-in both; }
-@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@keyframes toast-out { to { opacity: 0; transform: translateY(6px); } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@keyframes toast-out { to { opacity: 0; transform: translateY(-6px); } }
 
 /* загрузка */
 .skeleton { position: relative; overflow: hidden; border-radius: 10px; background: var(--hover); }
@@ -447,7 +466,7 @@ span.quality-where { color: var(--muted); }
 .quality-details { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
 
 /* настройка правой панели */
-.panel-setup-open { align-self: center; display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 30px; margin-top: auto; padding: 0 12px; border-radius: 999px; color: var(--faint); font-size: var(--fs-12); opacity: 0; transition: opacity 180ms ease, color 150ms ease, background-color 150ms ease; }
+.panel-setup-open { align-self: center; display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 30px; padding: 0 12px; border-radius: 999px; color: var(--faint); font-size: var(--fs-12); opacity: 0; transition: opacity 180ms ease, color 150ms ease, background-color 150ms ease; }
 .panel-setup-open:is([data-near], :focus-visible) { opacity: 1; }
 @media (hover: none) { .panel-setup-open { opacity: 1; } }
 .panel-setup-open svg { width: 14px; height: 14px; }

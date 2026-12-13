@@ -23,11 +23,15 @@ markdownHooks.hasProject = development;
 markdownHooks.openProjectFile = (path, action = 'open') => {
   const { chat: current, project } = view.get();
   if (!development() || !current) return;
-  const request = (confirmed: boolean) => post<{ ok: boolean; confirm?: string }>(`/api/chats/${current.id}/open-target`, { path, action, project_id: project?.id ?? null, confirmed });
+  const request = (confirmed: boolean) => post<{ ok: boolean; confirm?: string; name?: string; folder?: string }>(`/api/chats/${current.id}/open-target`, { path, action, project_id: project?.id ?? null, confirmed });
   void guarded(async () => {
     const result = await request(false);
     // программу по ссылке из ответа запускаем только с согласия: имя ссылки может не совпадать с тем, что за ней
-    if (result.confirm && await confirmDialog('Запустить программу?', result.confirm, 'Запустить')) await request(true);
+    if (!result.confirm) return;
+    const ok = result.name
+      ? await confirmDialog(`Запустить «${result.name}»?`, '', 'Запустить', result.folder)
+      : await confirmDialog('Запустить программу?', result.confirm, 'Запустить');
+    if (ok) await request(true);
   })();
 };
 markdownHooks.copy = (text, event, success) => copyText(text, event, success);

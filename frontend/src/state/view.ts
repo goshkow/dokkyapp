@@ -1,6 +1,7 @@
 import { createStore, useStore } from '../lib/store';
 import type { Chat, Project } from '../lib/types';
 import { rememberProject, data } from './data';
+import { leaveWide } from './panels';
 import { ui, type Scope } from './ui';
 
 export type PageKey = 'chat' | 'library' | 'projects' | 'mission' | 'automations' | 'review' | 'skills' | 'sources' | 'logs';
@@ -150,7 +151,7 @@ async function step(direction: 1 | -1): Promise<void> {
   }
 }
 
-export const goBack = () => step(-1);
+export const goBack = async () => { if (!leaveWide()) await step(-1); };
 export const goForward = () => step(1);
 export const canGoBack = (state: { index: number }) => state.index > 0;
 export const canGoForward = (state: { index: number; length: number }) => state.index < state.length - 1;

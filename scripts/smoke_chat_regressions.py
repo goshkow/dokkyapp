@@ -66,7 +66,7 @@ def scenario_compact_approval_and_toast():
         page.wait_for_timeout(250)
         toast = page.locator(".toast.error").bounding_box()
         field = page.locator("#composer .composer-field").bounding_box()
-        check(toast["y"] + toast["height"] <= field["y"] - 6, "ошибка выше поля ввода")
+        check(toast["y"] < 70 and toast["y"] + toast["height"] <= field["y"] - 6, "ошибка сверху и не задевает поле ввода")
         check(page.locator(".toast-stack").evaluate("node => node.matches(':popover-open')"), "ошибка в верхнем слое")
         check(not page.errors, str(page.errors))
 

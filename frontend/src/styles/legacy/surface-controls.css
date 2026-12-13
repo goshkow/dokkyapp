@@ -211,6 +211,10 @@ textarea {
   margin:16px 0 8px;
 }
 .inspector-heading h2 {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
   font-size:var(--fs-13);
 }
 .inspector-tabs button {

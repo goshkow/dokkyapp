@@ -7,6 +7,8 @@ export type Scope = 'chat' | 'search' | 'development';
 
 export interface UiState {
   leftOpen: boolean;
+  /** На экране редактор сайта во всю ширину: меню живёт по этому значению, а не по `leftOpen`. null - обычный экран. */
+  leftWide: boolean | null;
   rightOpen: boolean;
   theme: Theme;
   surface: Surface;
@@ -20,6 +22,7 @@ export interface UiState {
 
 export const ui = createStore<UiState>({
   leftOpen: true,
+  leftWide: null,
   rightOpen: false,
   theme: 'dark',
   surface: 'side-dark',
@@ -30,6 +33,9 @@ export const ui = createStore<UiState>({
   chatWidth: 'standard',
   scope: 'development',
 });
+
+/** Открыто ли левое меню на самом деле. Настройка человека при редакторе не меняется и возвращается сама. */
+export const leftShown = (state: UiState = ui.get()): boolean => state.leftWide ?? state.leftOpen;
 
 export const useUi = <S,>(selector: (state: UiState) => S): S => useStore(ui, selector);
 

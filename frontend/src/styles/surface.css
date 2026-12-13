@@ -1,5 +1,10 @@
 /* режим чата: страница сайта во фрейме занимает всю колонку чата, кнопки окна лежат поверх неё */
 .site-surface { position: absolute; inset: 0; z-index: 1; background: var(--bg); }
+/* страница во всё окно: меню лежит поверх её левого края, а содержимое внутри отступает само (layout.side) */
+.site-surface.whole-window { left: calc(var(--lw) * -1); }
+.site-surface.whole-window .site-surface-state { left: var(--lw); }
+/* кнопки окна над страницей во всё окно: без подложки, иначе на фоне раздела виден прямоугольник */
+html[data-site-whole] .desktop-window-controls { background: transparent; }
 .site-surface[hidden] { display: none; }
 /* под стеклом страница сайта прозрачная: фон чата - то же стекло, что под меню */
 html.glass .site-surface { background: transparent; }

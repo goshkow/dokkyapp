@@ -10,7 +10,8 @@ import './state/subscriptionSync';
 import './state/menu';
 import { startTray } from './state/tray';
 import { initEdgeFade } from './lib/edgeFade';
-import { appColor, initGlass } from './lib/glass';
+import { appColor, initGlass, nativeTiles } from './lib/glass';
+import { coversContent, hasFloating, menuTile } from './lib/tileLayers';
 import { announceAppearance, announceOverlay, announceProduct } from './lib/bridge';
 import { applySettings, data } from './state/data';
 import { jumpToChatMessage } from './state/chatSearch';
@@ -24,6 +25,7 @@ import { chat } from './state/chatCore';
 import { git } from './state/git';
 import { startFieldMirror } from './state/field';
 import { startSiteField } from './state/siteField';
+import { setSiteLayer, surface } from './state/surface';
 import { applyAppearance, ui } from './state/ui';
 import { initKeyNav } from './state/keyNav';
 
@@ -67,18 +69,43 @@ document.body.classList.remove('booting');
 initOverlayScroll();
 setTimeout(markShellReady, 700);
 
-// меню поля располагаются выше нативной плитки; её порядок меняем только для модальных окон
+// стекло лежит выше страницы: пока над ним открыто окно, меню или карточка, хост держит его ниже, и слой ложится поверх
 let overlayOpen = false;
+// слой накрывает только блоки над лентой: поле и вкладки уходят под страницу, а меню слева остаётся на месте
+let contentUnder = false;
+let layerFrame = 0;
+let layerIdle = 0;
 const syncOverlay = () => {
   // затемнение вокруг фрейма сайта (новость), заставка и экран входа закрывают всё окно - тоже поверх плиток
   const open = Boolean(document.querySelector('dialog[open], .surface-scrim, #auth-screen'));
-  if (open === overlayOpen) return;
+  const { field, siteField } = surface.get();
+  const own = coversContent();
+  const under = own || Boolean(field && siteField?.under);
+  // лента под полем гаснет: текст, который стекло размывало, иначе лёг бы прямо на поле. Страница сайта о слоях приложения не знает
+  document.documentElement.classList.toggle('tiles-under', open || own);
+  setSiteLayer(open || own, open && nativeTiles() ? menuTile() : null);
+  if (open === overlayOpen && under === contentUnder) return false;
   overlayOpen = open;
-  announceOverlay(open);
+  contentUnder = under;
+  announceOverlay(open, under);
+  return true;
 };
-new MutationObserver(syncOverlay).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'data-state'] });
+// меню встаёт на место после показа и растёт вместе с содержимым: следим, пока оно открыто и не успокоилось
+const followLayers = () => {
+  layerFrame = 0;
+  layerIdle = syncOverlay() ? 0 : layerIdle + 1;
+  if (nativeTiles() && hasFloating() && layerIdle < 30) layerFrame = requestAnimationFrame(followLayers);
+};
+const kickLayers = () => {
+  layerIdle = 0;
+  if (!layerFrame) layerFrame = requestAnimationFrame(followLayers);
+};
+new MutationObserver(kickLayers).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'data-state', 'data-glass'] });
+addEventListener('resize', kickLayers);
+syncOverlay();
+surface.subscribe(() => void syncOverlay());
 // заставка открыта ещё до моста окна: без повтора хост так и не узнал бы о ней
-if (!window.koddiWindowBridge) addEventListener('koddi-bridge', () => announceOverlay(overlayOpen), { once: true });
+if (!window.koddiWindowBridge) addEventListener('koddi-bridge', () => announceOverlay(overlayOpen, contentUnder), { once: true });
 
 // тема и цвет фона запоминаются хостом для заставки следующего запуска
 const rememberLook = () => announceAppearance(document.documentElement.dataset.theme ?? 'dark', appColor());

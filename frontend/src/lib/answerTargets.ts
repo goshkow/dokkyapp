@@ -1,6 +1,7 @@
 /* Файлы, папки и программы в ответе агента: ссылка на путь и карточка с кнопкой «Открыть». */
 // значки lucide строкой: карточка рисуется без React, внутри разметки ответа
 const ICONS = {
+  ChevronDown: '<path d="m6 9 6 6 6-6"/>',
   AppWindow: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/>',
   File: '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/>',
   FileArchive: '<path d="M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 12v-1"/><path d="M8 18v-2"/><path d="M8 7V6"/><circle cx="8" cy="20" r="2"/>',
@@ -49,7 +50,7 @@ export function targetName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-/** Карточка приложенного файла: значок, имя с видом и кнопка. Нажимается вся целиком. */
+/** Карточка приложенного файла: значок, имя с видом и кнопка. Нажимается вся целиком, стрелка у файла открывает меню (ContextMenu). */
 export function fillCard(link: HTMLAnchorElement, path: string): void {
   const { icon, label } = targetKind(path);
   const part = (className: string, text = '') => {
@@ -67,5 +68,15 @@ export function fillCard(link: HTMLAnchorElement, path: string): void {
   link.className = 'answer-attachment';
   link.title = path;
   if (/^https?:/i.test(path)) link.setAttribute('href', path);
-  link.replaceChildren(glyph, copy, part('answer-attachment-open', 'Открыть'));
+  const open = part('answer-attachment-open', 'Открыть');
+  if (/^https?:/i.test(path)) { link.replaceChildren(glyph, copy, open); return; }
+  const more = part('answer-attachment-more');
+  more.innerHTML = svg('ChevronDown');
+  more.setAttribute('role', 'button');
+  more.tabIndex = 0;
+  more.setAttribute('aria-haspopup', 'menu');
+  more.setAttribute('aria-label', 'Другие действия с файлом');
+  const split = part('answer-attachment-split');
+  split.append(open, more);
+  link.replaceChildren(glyph, copy, split);
 }

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useOfflineNotice } from '../../state/offlineNotice';
 import { dialogs, useDialogRequest, useToasts } from '../../state/overlay';
 import { Dialog } from './Dialog';
 import { Select } from './Select';
@@ -22,7 +23,7 @@ export function DialogHost() {
     setValues(Object.fromEntries(request.fields.map((field) => [field.name, String(field.value ?? '')])));
     setError('');
     setOpen(true);
-    const timer = window.setTimeout(() => form.current?.querySelector<HTMLElement>('input,textarea,button.select-trigger')?.focus(), 60);
+    const timer = window.setTimeout(() => form.current?.querySelector<HTMLElement>('input, textarea, button.select-trigger, [data-first]')?.focus(), 60);
     return () => window.clearTimeout(timer);
   }, [request]);
 
@@ -51,7 +52,8 @@ export function DialogHost() {
       {shown && (
         <form ref={form} className="dialog-form" noValidate onSubmit={(event) => { event.preventDefault(); submit(); }}>
           <h2 id="dialog-title">{shown.title}</h2>
-          {shown.text?.split('\n\n').map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+          {shown.text?.split('\n\n').filter(Boolean).map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+          {shown.path && <p className="dialog-path" title={shown.path}><bdi>{shown.path}</bdi></p>}
           {shown.fields.map((field) => (
             <label key={field.name}>
               {field.label}
@@ -84,12 +86,12 @@ export function DialogHost() {
                   {choice === 'alternative' ? shown.alternative : shown.accept}
                 </button>
               ))}
-              <button type="button" className="btn" onClick={() => finish(null)}>Отмена</button>
+              <button type="button" className="btn dialog-cancel" onClick={() => finish(null)}>Отмена</button>
             </div>
           ) : (
             <div className="actions">
-              <button type="button" className="btn" onClick={() => finish(null)}>Отмена</button>
-              <button type="submit" className="btn btn-primary">{shown.accept}</button>
+              <button type="button" className="btn" data-first={shown.danger || undefined} onClick={() => finish(null)}>Отмена</button>
+              <button type="submit" className={`btn ${shown.danger ? 'btn-danger' : 'btn-primary'}`} data-first={!shown.danger || undefined}>{shown.accept}</button>
             </div>
           )}
         </form>
@@ -98,36 +100,42 @@ export function DialogHost() {
   );
 }
 
-export function ToastHost() {
+/** Отступ от верха рабочей области: под строкой с названием и кнопками окна. */
+const TOAST_TOP = 50;
+
+/** Уведомления всегда стоят сверху по центру рабочей области: поле ввода бывает и внизу, и посередине экрана, и они его не задевают. */
+export function ToastHost({ ready = true }: { ready?: boolean }) {
   const items = useToasts();
+  const offline = useOfflineNotice() && ready;
   const stack = useRef<HTMLDivElement>(null);
+  const shown = items.length > 0 || offline;
   useLayoutEffect(() => {
     const node = stack.current;
-    if (!node || !items.length) return;
-    const composer = document.getElementById('composer');
+    if (!node || !shown) return;
+    const main = document.getElementById('main');
     const place = () => {
-      const field = composer?.querySelector<HTMLElement>('.composer-field') ?? composer;
-      const rect = field?.getBoundingClientRect();
-      const visible = rect && rect.width > 0 && rect.height > 0;
-      node.style.left = `${visible ? rect.left + rect.width / 2 : innerWidth / 2}px`;
-      node.style.bottom = `${visible ? Math.max(16, innerHeight - rect.top + 12) : 24}px`;
-      node.style.maxWidth = `${visible ? Math.min(520, rect.width) : Math.min(520, innerWidth - 32)}px`;
-      node.style.maxHeight = `${visible ? Math.max(60, rect.top - 24) : innerHeight - 48}px`;
+      const area = main?.getBoundingClientRect();
+      // окно поверх всего (настройки) стоит по центру окна программы, уведомление - над ним
+      const inside = area && area.width > 0 && !document.querySelector('dialog[open]');
+      const [left, width, top] = inside ? [area.left, area.width, area.top] : [0, innerWidth, 0];
+      node.style.left = `${left + width / 2}px`;
+      node.style.top = `${Math.max(0, top) + TOAST_TOP}px`;
+      node.style.maxWidth = `${Math.min(460, width - 32)}px`;
+      node.style.maxHeight = `${innerHeight - TOAST_TOP - 16}px`;
     };
     place();
     try { if (!node.matches(':popover-open')) node.showPopover(); } catch { /* обычный fixed в старом движке */ }
     const resize = new ResizeObserver(place);
-    if (composer) resize.observe(composer);
-    const main = document.getElementById('main');
     if (main) resize.observe(main);
     window.addEventListener('resize', place);
     return () => { resize.disconnect(); window.removeEventListener('resize', place); };
-  }, [items]);
-  if (!items.length) return null;
+  }, [items, shown]);
+  if (!shown) return null;
   return (
     <div ref={stack} className="toast-stack" popover="manual" aria-label="Уведомления">
+      {offline && <div className="toast connection-notice" role="status" data-state="open"><span>Нет подключения к интернету</span></div>}
       {items.map((item) => (
-        <div key={item.id} className={`toast${item.error ? ' error' : ''}`} role={item.error ? 'alert' : 'status'} data-state={item.closing ? 'closed' : 'open'}>{item.text}</div>
+        <div key={item.id} className={`toast${item.error ? ' error' : ''}`} role={item.error ? 'alert' : 'status'} data-state={item.closing ? 'closed' : 'open'}><span>{item.text}</span></div>
       ))}
     </div>
   );

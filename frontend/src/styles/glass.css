@@ -84,6 +84,13 @@ html.glass main.chat-page .chat-edge-fade-bottom {
     color-mix(in srgb, var(--glass-base) 36%, transparent) calc(100% - 14px),
     transparent 100%);
 }
+/* над полем открыт слой, и стекло лежит ниже страницы: затемнение закрыло бы его целиком, поэтому лента гаснет сама над полем */
+html.glass.tiles-under main.chat-page .chat-edge-fade-bottom { display: none; }
+html.glass.tiles-under .chat-page:not([data-home]) > #feed {
+  --feed-end: calc(100% - var(--feed-bottom, 140px) + 4px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent calc(var(--feed-top, 84px) - 30px), #000 calc(var(--feed-top, 84px) + 6px), #000 calc(var(--feed-end) - 30px), transparent var(--feed-end));
+  mask-image: linear-gradient(to bottom, transparent calc(var(--feed-top, 84px) - 30px), #000 calc(var(--feed-top, 84px) + 6px), #000 calc(var(--feed-end) - 30px), transparent var(--feed-end));
+}
 html.glass #main.chat-page[data-at-bottom] .chat-edge-fade-bottom { height: calc(var(--feed-bottom, 140px) + 22px); }
 html.glass .chat-page > #feed {
   -webkit-mask-image: linear-gradient(to bottom, transparent calc(var(--feed-top, 84px) - 30px), #000 calc(var(--feed-top, 84px) + 6px));

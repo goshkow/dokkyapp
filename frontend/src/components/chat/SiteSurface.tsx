@@ -7,6 +7,8 @@ import { appColor, glassActive, nextFade, useNativeTiles, type GlassFade } from 
 import { useFieldHost } from '../../state/field';
 import { SurfaceIcon } from '../sidebar/SurfaceIcon';
 import { siteFieldHeight } from '../../state/siteField';
+import { setWide } from '../../state/panels';
+import { leftShown, useUi } from '../../state/ui';
 import { useConnection } from '../../state/connection';
 import { bindFrame, closeSurfaceOverlay, command, openSurfaceWorkspace, pressSurfaceTab, reloadSurface, sendLayout, setLayoutProvider, setSurfaceProduct, surface, useSurface, type SiteTabs, type SurfaceBox } from '../../state/surface';
 
@@ -70,6 +72,37 @@ function OverlayScrim({ host, closing }: { host: HTMLElement; closing: boolean }
   const clip = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${left}px ${top}px, ${right}px ${top}px, ${right}px ${bottom}px, ${left}px ${bottom}px, ${left}px ${top}px)`;
   return createPortal(
     <div className={`surface-scrim${closing ? ' is-closing' : ''}`} aria-hidden="true" style={{ clipPath: clip }} onClick={closeSurfaceOverlay} />,
+    document.body,
+  );
+}
+
+/** Страница во всё окно затемняет себя сама, вместе с тем, что под меню. Остаётся само меню: оно лежит выше страницы.
+ * Под Liquid Glass меню - плитка, она уходит ниже страницы, и затемнение страницы ложится на неё. Здесь остаётся поймать
+ * нажатие: пустая колонка меню лежит выше фрейма, и до его затемнения оно не доходит. */
+function MenuScrim({ closing }: { closing: boolean }) {
+  const tiles = useNativeTiles();
+  const open = useUi(leftShown);
+  const [clip, setClip] = useState('');
+  useLayoutEffect(() => {
+    const panel = document.querySelector<HTMLElement>('.sidebar-panel') ?? document.getElementById('left');
+    if (!panel) return undefined;
+    const update = () => {
+      const box = panel.getBoundingClientRect();
+      setClip(`inset(${box.top}px ${window.innerWidth - box.right}px ${window.innerHeight - box.bottom}px ${box.left}px round ${getComputedStyle(panel).borderRadius})`);
+    };
+    update();
+    const resize = new ResizeObserver(update);
+    resize.observe(panel);
+    window.addEventListener('resize', update);
+    return () => { resize.disconnect(); window.removeEventListener('resize', update); };
+  }, [open]);
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); closeSurfaceOverlay(); } };
+    document.addEventListener('keydown', keys, true);
+    return () => document.removeEventListener('keydown', keys, true);
+  }, []);
+  return createPortal(
+    <div className={`surface-scrim${closing ? ' is-closing' : ''}`} aria-hidden="true" style={open ? { clipPath: clip, ...(tiles && { background: 'none' }) } : { display: 'none' }} onClick={closeSurfaceOverlay} />,
     document.body,
   );
 }
@@ -303,6 +336,8 @@ export function SiteSurface({ shown }: { shown: boolean }) {
   const overlay = useSurface((state) => state.overlay);
   const capable = useSurface((state) => state.features.includes('field'));
   const pillCapable = useSurface((state) => state.features.includes('pill'));
+  const underCapable = useSurface((state) => state.features.includes('under'));
+  const whole = useSurface((state) => state.features.includes('side'));
   const tiles = useNativeTiles();
   // поле и переключатель - нативные, когда есть плитки стекла и страница умеет отдавать своё поле
   const field = tiles && capable && shown && status === 'ready';
@@ -319,6 +354,20 @@ export function SiteSurface({ shown }: { shown: boolean }) {
     return () => window.clearTimeout(timer);
   }, [dimmed]);
 
+  // меню уезжает, пока на странице открыт редактор; в режиме кода и в настройках оно обычное. До первого кадра, чтобы не мелькнуть
+  const wide = useSurface((state) => state.wide) && shown && status === 'ready';
+  useLayoutEffect(() => {
+    setWide(wide);
+    return () => setWide(false);
+  }, [wide]);
+
+  // кнопки окна лежат поверх страницы: своей подложки у них там нет
+  useLayoutEffect(() => {
+    if (!shown || !whole || status !== 'ready') return undefined;
+    document.documentElement.dataset.siteWhole = '';
+    return () => { delete document.documentElement.dataset.siteWhole; };
+  }, [shown, whole, status]);
+
   // фрейм живёт и в режиме кода, скрытым: страница не знает, что её снова показали, и не зажигает подсветку нового экрана
   const wasShown = useRef(shown);
   useEffect(() => {
@@ -331,8 +380,12 @@ export function SiteSurface({ shown }: { shown: boolean }) {
     return () => bindFrame(null);
   }, [epoch, url]);
 
+  const wholeWindow = useRef(false);
+  wholeWindow.current = whole;
   const ownPill = useRef(false);
   ownPill.current = field && pillCapable;
+  const ownUnder = useRef(false);
+  ownUnder.current = field && underCapable;
 
   // скрытой странице стекло не нужно: иначе её покадровый замер блоков стекла не засыпает и грузит процессор
   // в режиме кода. Гасим не сразу, чтобы быстрое переключение режимов не мигало, а включаем до первого кадра
@@ -348,7 +401,7 @@ export function SiteSurface({ shown }: { shown: boolean }) {
   useEffect(() => {
     surface.set({ field });
     relayout.current();
-  }, [field, pillCapable]);
+  }, [field, pillCapable, underCapable, whole]);
 
   useEffect(() => {
     const main = document.getElementById('main');
@@ -362,10 +415,12 @@ export function SiteSurface({ shown }: { shown: boolean }) {
       const glass = glassActive() && live.current;
       const color = background(glass);
       const { field: own } = surface.get();
-      const key = `${left}:${right}:${color}:${glass}:${own}:${ownPill.current}`;
+      // страница умеет стоять во всё окно: сколько её левого края закрыто меню
+      const side = wholeWindow.current ? Math.round(main.getBoundingClientRect().left) : null;
+      const key = `${left}:${right}:${color}:${glass}:${own}:${ownPill.current}:${ownUnder.current}:${side}`;
       if (!force && key === last) return;
       last = key;
-      sendLayout(left, right, color, glass, own, ownPill.current);
+      sendLayout(left, right, color, glass, own, ownPill.current, ownUnder.current, side);
     };
     const schedule = () => { if (!frameId) frameId = requestAnimationFrame(() => measure()); };
     relayout.current = schedule;
@@ -392,8 +447,8 @@ export function SiteSurface({ shown }: { shown: boolean }) {
   }, []);
 
   return (
-    <div ref={host} className="site-surface" hidden={!shown} data-status={status}>
-      {scrim && host.current && <OverlayScrim host={host.current} closing={!dimmed} />}
+    <div ref={host} className={`site-surface${whole ? ' whole-window' : ''}`} hidden={!shown} data-status={status}>
+      {scrim && host.current && (whole ? <MenuScrim closing={!dimmed} /> : <OverlayScrim host={host.current} closing={!dimmed} />)}
       {field && <SiteFieldSlots />}
       {url && (
         <iframe

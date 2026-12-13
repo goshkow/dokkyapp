@@ -3,6 +3,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { relativeTime, serverTime } from '../../lib/format';
+import { createHomeLight } from '../../lib/home-light';
 import { kickGlass } from '../../lib/glass';
 import { MARK } from '../../lib/assets';
 import { revealFeed } from '../../lib/feedReveal';
@@ -42,9 +43,23 @@ const GLOW_RESTART_MS = 700;
  * Подсветка стоит по центру чата, а рабочая область открывается, когда проект уже известен, и сужает чат.
  * Поэтому свет ждёт, пока ширина успокоится: иначе он зажигается на старом месте и съезжает влево.
  */
-function playGlow(light: HTMLElement, main: HTMLElement): () => void {
+function playGlow(light: HTMLElement, main: HTMLElement, stage: HTMLElement, brand: HTMLElement): () => void {
+  const bear = createHomeLight(stage, {
+    surface: main,
+    place(w, h) {
+      if (w <= 899 && w <= h) {
+        const logo = brand.getBoundingClientRect();
+        const size = w * 0.62;
+        return { x: w / 2, y: logo.top - stage.getBoundingClientRect().top + logo.height / 2 + size * 0.2,
+          size, rise: h * 0.3, roam: true };
+      }
+      const unit = Math.min(h, w * 1.25);
+      const size = Math.min(unit * 0.64, w * 0.43);
+      return { x: w / 2, y: h / 2 - unit * 0.405 + size * 0.92, size };
+    },
+  });
   let motion: Animation | null = null;
-  const start = () => {
+  const fallback = () => {
     light.hidden = false;
     const current = light.animate(
       [{ opacity: 0, scale: 0.92 }, { opacity: 1, scale: 1, offset: 0.28 }, { opacity: 0.72, scale: 1.03, offset: 0.6 }, { opacity: 0, scale: 1.06 }],
@@ -53,6 +68,13 @@ function playGlow(light: HTMLElement, main: HTMLElement): () => void {
     motion = current;
     const done = () => { if (motion === current) { motion = null; light.hidden = true; } };
     void current.finished.then(done, done);
+  };
+  const start = () => {
+    if (reducedMotion() || !stage.isConnected) return;
+    if (bear.play(failed => { if (failed && !reducedMotion()) fallback(); })) {
+      // дальше движок сам учитывает размеры панели на каждом кадре
+      resized.disconnect();
+    } else fallback();
   };
   let timer = window.setTimeout(start, GLOW_CALM_MS);
   const resized = new ResizeObserver(() => {
@@ -66,6 +88,7 @@ function playGlow(light: HTMLElement, main: HTMLElement): () => void {
   resized.observe(main);
   return () => {
     resized.disconnect();
+    bear.destroy();
     window.clearTimeout(timer);
     motion?.cancel();
     motion = null;
@@ -227,7 +250,7 @@ export function Home() {
           [{ opacity: 0, translate: '0 10px' }, { opacity: 1, translate: '0 0' }],
           { duration: 300, delay: 110 + index * 40, easing: EASE, fill: 'backwards' },
         ));
-        if (glow.current) return playGlow(glow.current, main);
+        if (glow.current && stage.current && brand.current) return playGlow(glow.current, main, stage.current, brand.current);
       }
       return undefined;
     }

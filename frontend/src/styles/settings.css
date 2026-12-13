@@ -8,7 +8,7 @@
 .settings-search input { font-size: var(--fs-13); color: var(--text); }
 .settings-group { display: flex; flex-direction: column; gap: 2px; margin-bottom: 16px; }
 .settings-group-title { padding: 4px 10px 6px; color: var(--faint); font-size: var(--fs-12); font-weight: 550; }
-.settings-nav nav button { padding: 0 10px; height: 38px; gap: 11px; border-radius: 10px; font-size: var(--fs-14); }
+.settings-nav nav button { flex: none; padding: 4px 10px; min-height: 38px; line-height: 1.25; gap: 11px; border-radius: 10px; font-size: var(--fs-14); }
 .settings-nav nav button svg { width: 18px; height: 18px; flex: none; }
 .settings-nav nav button:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); color: var(--text); }
 .settings-nav nav button[aria-current="page"] { background: var(--hover); color: var(--text); }

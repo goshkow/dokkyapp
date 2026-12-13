@@ -10,7 +10,6 @@ import { Inspector } from './components/inspector/Inspector';
 import { SettingsDialog } from './components/settings/SettingsDialog';
 import { Shell } from './components/shell/Shell';
 import { Sidebar } from './components/sidebar/Sidebar';
-import { ConnectionNotice } from './components/ui/ConnectionNotice';
 import { ContextMenu } from './components/ui/ContextMenu';
 import { CommandPalette } from './components/shell/CommandPalette';
 import { DialogHost, ToastHost } from './components/ui/DialogHost';
@@ -97,8 +96,7 @@ export function App() {
       <ContextMenu />
       <DialogHost />
       <CommandPalette />
-      <ToastHost />
-      {ready && booted && <ConnectionNotice />}
+      <ToastHost ready={ready && booted} />
     </>
   );
 }

@@ -183,14 +183,23 @@
 .message-body a[data-target]:not(.answer-attachment):hover { text-decoration: underline; }
 .message.assistant .message-body a:is([data-target], .answer-attachment)::after { content: none; }
 .message-body a.answer-attachment {
-  display: flex; align-items: center; gap: 12px; width: min(420px, 100%); margin: 4px 0; padding: 10px 12px;
+  /* в узкой колонке кнопка переходит под имя файла, а не сжимает его до одной буквы */
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; box-sizing: border-box; width: min(420px, 100%); margin: 4px 0; padding: 10px 12px;
   border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); text-decoration: none; cursor: pointer;
   transition: background 0.16s ease;
 }
 .message-body a.answer-attachment:hover { background: var(--hover); }
 .answer-attachment-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--fill); color: var(--muted); }
-.answer-attachment-copy { display: grid; flex: 1; min-width: 0; line-height: 1.35; }
+.answer-attachment-copy { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 90px; min-width: 0; line-height: 1.35; }
 .answer-attachment-copy > strong { overflow: hidden; font-size: var(--fs-14); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .answer-attachment-kind { color: var(--muted); font-size: var(--fs-12); }
 .answer-attachment-open { flex: none; padding: 6px 12px; border-radius: 999px; background: var(--fill); font-size: var(--fs-13); }
+/* «Открыть» и стрелка с остальными действиями - одна кнопка с разделителем */
+.answer-attachment-split { display: flex; flex: none; overflow: hidden; border-radius: 999px; background: var(--fill); }
+.answer-attachment-split > * { transition: background-color 150ms ease; }
+.answer-attachment-split > .answer-attachment-open { padding-right: 10px; border-radius: 0; background: none; }
+.answer-attachment-more { position: relative; display: grid; place-items: center; width: 30px; padding-right: 2px; color: var(--muted); }
+.answer-attachment-more::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 1px; background: color-mix(in srgb, var(--text) 16%, transparent); }
+.answer-attachment-more svg { width: 14px; height: 14px; }
+.answer-attachment-split > :hover { background: var(--hover); color: var(--text); }
 .message-body a[data-target]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

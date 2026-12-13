@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { settingsUi } from './settingsUi';
 import { connection } from './connection';
 import { data } from './data';
-import { bindFrame, checkSurface, chatModeChats, command, otherComputerChats, parseField, parseGlass, parseState, parseTabs, startChat, surface } from './surface';
+import { bindFrame, checkSurface, chatModeChats, command, otherComputerChats, parseField, parseGlass, parseState, parseTabs, startChat, surface, setSiteLayer } from './surface';
 import { ui } from './ui';
 import { view } from './view';
 
@@ -140,6 +140,21 @@ describe('связь с фреймом', () => {
     surface.set({ status: 'off' });
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('после перезагрузки страницы слой приложения повторяется, только пока он открыт', async () => {
+    const again = async () => {
+      posted.length = 0;
+      deliver({ dokkySurface: 1, type: 'hello', features: ['under'] });
+      await vi.waitFor(() => expect(posted).toContainEqual(expect.objectContaining({ name: 'theme' })));
+      return posted.filter((item) => (item as { name?: string }).name === 'field-layer');
+    };
+    const menu = { x: 8, y: 8, w: 272, h: 800, r: 22, o: 1 };
+    await again();
+    setSiteLayer(true, menu);
+    expect(await again()).toEqual([expect.objectContaining({ args: { open: true, menu } })]);
+    setSiteLayer(false);
+    expect(await again()).toEqual([]);
   });
 
   it('до токена команды не уходят', () => {

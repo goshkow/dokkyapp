@@ -389,7 +389,7 @@ class WindowBridge(QObject):
             except ValueError:
                 return
             if isinstance(data, dict):
-                self.host.apply_overlay(bool(data.get("active")))
+                self.host.apply_overlay(bool(data.get("active")), bool(data.get("content")))
 
     @Slot(str)
     def panels(self, payload: str):
@@ -1043,8 +1043,9 @@ class WebHost(QMainWindow):
             if role not in LAZY_TILES:
                 self.tiles[role] = ComposerTile(self, role)
         # заставка или экран входа могли открыться раньше плиток: тогда плитки сразу под страницей
-        if getattr(self, "_overlay_active", False):
-            self.apply_overlay(True)
+        for role, tile in self.tiles.items():
+            if self._overlay_for(role):
+                tile.set_overlay(True)
         # страница могла прислать рамку поля раньше, чем появился его вид
         if self._last_regions is not None:
             self._apply_composer(*self._last_regions)
@@ -1095,10 +1096,15 @@ class WebHost(QMainWindow):
         self._glass_tuner.raise_()
         self._glass_tuner.activateWindow()
 
-    def apply_overlay(self, active: bool) -> None:
-        self._overlay_active = active
-        for tile in self.tiles.values():
-            tile.set_overlay(active)
+    def apply_overlay(self, active: bool, content: bool = False) -> None:
+        """Слой над страницей: плитки уходят ниже неё и остаются видны вокруг слоя. content - слой внутри страницы сайта,
+        он накрывает только блоки над лентой, панели остаются сверху."""
+        self._overlay_active, self._overlay_content = active, content
+        for role, tile in self.tiles.items():
+            tile.set_overlay(self._overlay_for(role))
+
+    def _overlay_for(self, role: str) -> bool:
+        return getattr(self, "_overlay_active", False) or (role in CONTENT_TILES and getattr(self, "_overlay_content", False))
 
     def apply_panels(self, data: dict) -> None:
         """Главная страница сообщает состояние панелей; плитки двигает AppKit с тем же временем и кривой, что у страницы."""
@@ -1165,7 +1171,7 @@ class WebHost(QMainWindow):
 
         tile = ComposerTile(self, role)
         tile.dress(self.glass.theme)
-        if getattr(self, "_overlay_active", False):
+        if self._overlay_for(role):
             tile.set_overlay(True)
         self.tiles[role] = tile
         return tile

@@ -58,9 +58,16 @@ def development_api():
     return api
 
 
-def open_chat(page, title="Фризы при возврате из фона"):
-    page.click("text=demo-app")
+def open_project(page, name="demo-app"):
+    """Строка проекта раскрывает и сворачивает список: раскрытый не трогаем."""
+    row = page.locator(f".project-toggle:has-text('{name}')").first
+    if row.get_attribute("aria-expanded") != "true":
+        row.click()
     page.wait_for_timeout(400)
+
+
+def open_chat(page, title="Фризы при возврате из фона"):
+    open_project(page)
     page.click(f"text={title}")
     page.wait_for_timeout(900)
 
@@ -835,12 +842,10 @@ def scenario_audit_items():
         check(brand[0] == 17 and "Unbounded" in brand[1], f"бренд: 17 px и шрифт Unbounded: {brand}")
         check(page.evaluate("document.querySelector('#mode-code').getAttribute('aria-checked')") == "true", "«Код» должен быть выбран в разработке")
         # проекты и порядок запоминаются между запусками
-        page.click("text=demo-app")
+        open_project(page)
         page.wait_for_timeout(500)
         page.click("text=Фризы при возврате из фона")
         page.wait_for_timeout(900)
-        title = page.evaluate("(() => { const t = document.querySelector('#title').getBoundingClientRect(), b = document.querySelector('#toggle-left').getBoundingClientRect(); return [t.top + t.height / 2, b.top + b.height / 2]; })()")
-        check(abs(title[0] - title[1]) <= 3, f"заголовок не на линии кнопок: {title}")
         page.reload()
         page.wait_for_timeout(1500)
         check(page.locator(".project-group[data-open] .chat-row").count() >= 1, "раскрытый проект не запомнился")
@@ -858,7 +863,7 @@ def scenario_sidebar_search_reorder():
     api = development_api()
     with browser_page(api) as page:
         page.wait_for_timeout(1200)
-        page.click("text=demo-app")
+        open_project(page)
         page.wait_for_timeout(500)
         page.click("#chat-search")
         page.fill("#chat-search-input", "приложения")
@@ -943,8 +948,16 @@ def scenario_shell_rules():
         page.click("#toggle-left")
         page.wait_for_timeout(600)
         # шапка: название и кнопки на одной линии, у верха ленты затухания нет
-        line = page.evaluate("(() => { const t = document.querySelector('#title').getBoundingClientRect(), b = document.querySelector('#toggle-left').getBoundingClientRect(), s = document.querySelector('.mode-switch').getBoundingClientRect(); return [t.top + t.height / 2, b.top + b.height / 2, s.top + s.height / 2]; })()")
-        check(abs(line[0] - line[1]) <= 2 and abs(line[2] - line[1]) <= 1, f"шапка не на одной линии: {line}")
+        # открытое меню - остров со своей строкой, а при закрытом его кнопка стоит в одной строке с названием
+        middle = "q => { const b = document.querySelector(q).getBoundingClientRect(); return b.top + b.height / 2; }"
+        line = [page.evaluate(middle, q) for q in ("#toggle-left", ".mode-switch")]
+        check(abs(line[0] - line[1]) <= 1, f"кнопки в шапке меню не на одной линии: {line}")
+        page.click("#toggle-left")
+        page.wait_for_timeout(600)
+        line = [page.evaluate(middle, q) for q in ("#title", "#toggle-left")]
+        check(abs(line[0] - line[1]) <= 2, f"шапка не на одной линии: {line}")
+        page.click("#toggle-left")
+        page.wait_for_timeout(600)
         fade = page.evaluate("(() => { const f = document.querySelector('.chat-edge-fade-bottom'); const c = document.getElementById('composer'); return [getComputedStyle(f).opacity, f.getBoundingClientRect().height, c.getBoundingClientRect().height]; })()")
         # у конца ленты затухания нет и текст ему не мешает, с прокруткой оно вырастает на всю высоту поля
         check(fade[0] == "0", f"затухание закрывает текст у конца ленты: {fade}")
@@ -1167,6 +1180,32 @@ def scenario_par_login():
         page.wait_for_timeout(500)
         check(page.evaluate("window.__opened.length") == 0, "при ошибке PAR браузер не должен открываться")
         check("Слишком много попыток" in page.locator("#auth-screen [role=alert]").inner_text() and page.locator("#auth-login").is_enabled(), "ошибка PAR не показана уведомлением")
+
+
+def scenario_nothing_sticks_out():
+    """Содержимое не вылезает за карточки и не наезжает на соседа: узкое окно, крупный текст, свои навыки с четырьмя значками."""
+    outside = """sel => [...document.querySelectorAll(sel)].flatMap(card => { const edge = card.getBoundingClientRect();
+        return [...card.querySelectorAll('button, h3, span, strong')].filter(node => node.checkVisibility()).map(node => node.getBoundingClientRect())
+            .filter(box => box.width && (box.right > edge.right + 1 || box.left < edge.left - 1)); }).length"""
+    for width, size in ((960, 14), (960, 18), (1280, 14)):
+        api = development_api()
+        api.settings["text_size"] = size
+        api.skills.insert(0, {"id": 900, "name": "Свой навык с длинным названием", "description": "Описание", "builtin": False, "category": "", "workflow": {"instructions": "x"}})
+        with browser_page(api, viewport=(width, 700)) as page:
+            page.wait_for_timeout(1200)
+            page.click(".chat-row:has-text('Фризы при возврате')")
+            page.wait_for_timeout(900)
+            gap = page.evaluate("""() => { const name = [...document.querySelectorAll('.environment-list dt')].at(-1), text = document.createRange(); text.selectNodeContents(name);
+                return name.nextElementSibling.getBoundingClientRect().left - text.getBoundingClientRect().right; }""")
+            check(gap >= 4, f"подпись в «Среде» наезжает на значение: {width}/{size} {gap}")
+            if page.locator("#side-more").get_attribute("aria-expanded") != "true":
+                page.click("#side-more")
+                page.wait_for_timeout(450)
+            page.click('#left .side-tile[aria-label="Навыки"]')
+            page.wait_for_timeout(900)
+            check(page.locator(".skill-card").count() > 5, "навыки показаны")
+            check(page.evaluate(outside, ".skill-card") == 0, f"кнопки вылезли за карточку навыка: {width}/{size}")
+            check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
 def scenario_context_menu_rail_title():
@@ -1912,7 +1951,7 @@ def scenario_site_surface():
         page.click("button[aria-label='Новый проект или чат в облаке']")
         page.wait_for_timeout(200)
         check(commands("open-section")[-1]["args"] == {"key": "cloud"}, "плюс открывает раздел облака")
-        page.click("text=demo-app")
+        page.click("button[aria-label='Новый чат в проекте demo-app']")
         page.wait_for_timeout(400)
         check(page.locator(".site-surface").is_hidden(), "переход к своему чату закрывает чужой")
         check(not page.errors, f"ошибки страницы: {page.errors}")
@@ -2221,7 +2260,88 @@ def scenario_choose_existing_folder():
             check(not page.errors, str(page.errors))
 
 
+def scenario_home_light():
+    """На новом экране работает один источник света, без WebGL остаётся мягкий фон."""
+    api = development_api()
+    api.settings["theme"] = "light"
+    with browser_page(api, viewport=(780, 840)) as page:
+        page.wait_for_selector(".home-brand")
+        page.wait_for_function("""() => {
+            const c = document.querySelector('.home-light');
+            return (c && !c.hidden && c.width === Math.round(c.clientWidth * Math.min(devicePixelRatio, 1.25)))
+                || !document.querySelector('.home-glow').hidden;
+        }""")
+        check(page.locator(".home-stage :is(.home-light,.home-glow):visible").count() == 1, "два слоя света")
+        open_chat(page)
+        check(page.locator(".home-light").count() == 0 and not page.errors, f"выход из нового чата: {page.errors}")
+
+    without_gl = """
+        const get = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function(kind, ...args) {
+            return kind === 'webgl' ? null : get.call(this, kind, ...args);
+        };
+    """
+    with browser_page(development_api(), init_script=without_gl) as page:
+        page.wait_for_selector(".home-glow:visible")
+        check(page.locator(".home-light").count() == 0 and not page.errors, f"без WebGL: {page.errors}")
+
+    with browser_page(development_api(), setup=lambda p: p.emulate_media(reduced_motion="reduce")) as page:
+        page.wait_for_selector(".home-brand")
+        page.wait_for_timeout(900)
+        check(page.locator(".home-light,.home-glow:visible").count() == 0, "анимация при уменьшенном движении")
+
+
+def scenario_windows_island():
+    """В обычной теме Windows меню скруглено и при закрытии целиком уходит за край окна."""
+    init = """
+        document.addEventListener('DOMContentLoaded', () => {
+            document.documentElement.classList.add('desktop-window', 'platform-win', 'role-main');
+            const css = document.createElement('link');
+            css.rel = 'stylesheet';
+            css.href = '/ui/desktop-window.css';
+            document.head.append(css);
+        });
+    """
+    with browser_page(development_api(), viewport=(1100, 720), init_script=init) as page:
+        panel = page.locator(".sidebar-panel")
+        panel.wait_for()
+        page.wait_for_function("document.querySelector('.sidebar-panel').getBoundingClientRect().left === 8")
+        radius = panel.evaluate("el => getComputedStyle(el).borderRadius")
+        check(radius == "14px", f"скругление меню Windows: {radius}")
+        page.locator("#toggle-left").click()
+        page.wait_for_function("document.querySelector('.sidebar-panel').getBoundingClientRect().right <= 0")
+        page.locator("#toggle-left").click()
+        page.wait_for_function("document.querySelector('.sidebar-panel').getBoundingClientRect().left === 8")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
+def scenario_island_menu_and_panels():
+    """Меню стоит островом с ровным полем вокруг, строка проекта сворачивает его, «Настроить панель» идёт сразу за карточками."""
+    with browser_page(development_api()) as page:
+        page.wait_for_timeout(1200)
+        open_chat(page)
+        page.wait_for_timeout(900)
+        box = page.locator(".sidebar-panel").bounding_box()
+        height = page.evaluate("innerHeight")
+        gaps = [box["x"], box["y"], height - box["y"] - box["height"]]
+        check(min(gaps) >= 4 and max(gaps) - min(gaps) <= 1, f"остров меню: отступы {gaps}")
+        row = page.locator(".project-toggle:has-text('demo-app')").first
+        chats = page.locator(".chat-row").count()
+        for wanted in ("false", "true"):
+            row.locator(".project-name").click()
+            page.wait_for_timeout(500)
+            check(row.get_attribute("aria-expanded") == wanted, "название проекта сворачивает и разворачивает список")
+        check(page.locator(".chat-row").count() == chats, "после двух нажатий список прежний")
+        place = page.evaluate("""() => { const cards = [...document.querySelectorAll('.inspector-cards > *')].filter(n => n.getClientRects().length && !n.querySelector('.panel-setup-open') && !n.matches('.panel-setup-open'));
+          const button = document.querySelector('.panel-setup-open').getBoundingClientRect(); return button.top - Math.max(...cards.map(n => n.getBoundingClientRect().bottom)); }""")
+        check(-2 <= place <= 40, f"«Настроить панель» в {place}px от последней карточки")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
 SCENARIOS = [
+    scenario_home_light,
+    scenario_windows_island,
+    scenario_island_menu_and_panels,
     scenario_choose_existing_folder,
     scenario_git_search_palette,
     scenario_update_notice, scenario_update_busy_agent,
@@ -2229,7 +2349,7 @@ SCENARIOS = [
     scenario_settings_pages_library, scenario_cloud, scenario_cloud_send, scenario_search, scenario_attachments_and_mode,
     scenario_live_stream, scenario_shell_stability, scenario_audit_items,
     scenario_sidebar_search_reorder, scenario_pin_and_expand, scenario_shell_rules, scenario_motion_rules, scenario_long_chat_list, scenario_tiles_library_media_auth, scenario_par_login, scenario_context_menu_rail_title, scenario_media_files_viewer, scenario_voice_segments, scenario_settings_overhaul, scenario_math_and_map, scenario_developer_access, scenario_usage_hints, scenario_payment_states, scenario_subscription_sync, scenario_skills_menu_and_project_menu, scenario_tasks_automations_skills_pages,
-    scenario_site_surface, scenario_first_run_questions_and_missing_folder, scenario_chat_without_project, scenario_keyboard_and_menus,
+    scenario_site_surface, scenario_first_run_questions_and_missing_folder, scenario_chat_without_project, scenario_keyboard_and_menus, scenario_nothing_sticks_out,
 ]
 
 

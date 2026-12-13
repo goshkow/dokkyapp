@@ -202,8 +202,8 @@ textarea,
 .inspector-cards[data-focus]:not([data-focus=""]) .overview-card { flex: none; }
 #card-environment .environment-list {
   margin: 0;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 7px 10px;
+  grid-template-columns: fit-content(60%) minmax(0, 1fr); /* по самой длинной подписи: размер текста меняется в настройках */
+  gap: 7px 12px;
   font-size: var(--fs-12);
 }
 /* Remote access чата: строка с переключателем под списком среды, описание - подсказкой по наведению */

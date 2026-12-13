@@ -242,8 +242,8 @@ const CARDS: Record<CardName, { title: string; icon: LucideIcon }> = {
   plan: { title: 'План', icon: ListChecks },
 };
 
-/** Доля высоты панели, ниже которой показывается «Настроить панель». */
-const SETUP_ZONE = 0.6;
+/** За сколько пикселей до «Настроить панель» она показывается: кнопка стоит сразу под последним блоком. */
+const SETUP_ZONE = 90;
 
 export function Inspector() {
   const focus = useWorkspace((s) => s.focus);
@@ -284,7 +284,7 @@ export function Inspector() {
   const reorder = useCardOrder((name) => !visible(name));
   const listed = reorder.order.filter(visible);
   const { setup, toggle: setSetup } = usePanelFold(reorder.box);
-  // кнопка настройки нужна редко: она видна, только пока курсор в нижней части панели
+  // кнопка настройки нужна редко: она видна, только пока курсор у последнего блока или ниже
   const [nearEnd, setNearEnd] = useState(false);
 
   // у другого проекта свой набор файлов
@@ -367,8 +367,8 @@ export function Inspector() {
         {...reorder.handlers}
         onPointerMove={(event) => {
           reorder.handlers.onPointerMove(event);
-          const { top, height } = event.currentTarget.getBoundingClientRect();
-          setNearEnd(event.clientY > top + height * SETUP_ZONE);
+          const button = event.currentTarget.querySelector('.panel-setup-open');
+          setNearEnd(Boolean(button && event.clientY > button.getBoundingClientRect().top - SETUP_ZONE));
         }}
         onPointerLeave={() => setNearEnd(false)}
       >

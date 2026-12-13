@@ -8,7 +8,7 @@ import { reloadChat, loadOlder } from '../../state/chat';
 import { chat, pinFeed, registerFeed, useChat } from '../../state/chatCore';
 import { useProgress } from '../../state/cloudProgress';
 import { feedUi } from '../../state/feedUi';
-import { ui, useUi } from '../../state/ui';
+import { leftShown, ui, useUi } from '../../state/ui';
 import { useView } from '../../state/view';
 import { Sentinel } from '../ui/Sentinel';
 import { PageHost } from '../pages/PageHost';
@@ -103,12 +103,12 @@ function useFeedScroll(node: React.RefObject<HTMLElement | null>) {
     widthWatch.observe(feed);
     feed.addEventListener('scroll', later, { passive: true });
     remember();
-    let left = ui.get().leftOpen;
+    let left = leftShown();
     let right = ui.get().rightOpen;
     const off = ui.subscribe(() => {
       const state = ui.get();
-      if (state.leftOpen !== left || state.rightOpen !== right) {
-        left = state.leftOpen;
+      if (leftShown(state) !== left || state.rightOpen !== right) {
+        left = leftShown(state);
         right = state.rightOpen;
         hold();
       }

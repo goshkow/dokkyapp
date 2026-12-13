@@ -15,19 +15,21 @@ export const siteFieldActive = (): boolean => surface.get().field;
 
 // последний текст, о котором знают обе стороны: эхо не уходит обратно и не сбивает набор
 let synced = '';
+// поле, которому принадлежит этот текст: раздел мог смениться, пока текст шёл странице
+const target = () => ({ form: surface.get().siteField?.form || undefined });
 
 function pushText(): void {
   const { text } = composer.get();
   if (text === synced) return;
   synced = text;
-  command('field-text', { text });
+  command('field-text', { text, ...target() });
 }
 
 /** Отправка из поля приложения: сначала свежий текст, потом кнопка страницы (сообщения фрейму идут по порядку). */
 export function sendToSite(): void {
   pushText();
   if (surface.get().siteField?.disabled || !draftFits(CHAT_LIMIT)) return;
-  command('field-send');
+  command('field-send', target());
 }
 
 export function stopSite(): void {

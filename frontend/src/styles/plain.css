@@ -63,7 +63,33 @@ html:not(.glass) .composer-toolbar :is(.workspace-selector:hover, .select-trigge
 /* меню и правая панель: границу держит заливка */
 html:not(.glass) .inspector-card:not(.dragging) { border-color: transparent; }
 html:not(.glass) .inspector-card { border-radius: 14px; }
-html:not(.glass) .sidebar-panel { border-right-color: transparent; }
+
+/* левое меню - остров: тот же фон чата вокруг, отступ со всех сторон, скругление и тонкая линия по краю.
+   Скругление окна у систем разное, поэтому у острова оно своё: рядом с жёсткими углами Windows мягкий угол
+   оставлял бы на стыке толстый клин фона */
+:root:not(.glass) { --island-gap: 8px; --island-radius: 20px; --island-row: 42px; --island-line: color-mix(in srgb, var(--text) 9%, transparent); }
+:root.platform-win:not(.glass) { --island-radius: 14px; }
+:root.platform-mac:not(.glass) { --island-radius: 22px; }
+html:not(.glass) .sidebar-panel {
+  box-sizing: border-box;
+  width: calc(var(--lw-open) - var(--island-gap));
+  height: calc(100% - var(--island-gap) * 2);
+  margin: var(--island-gap) 0 var(--island-gap) var(--island-gap);
+  padding: 0 11px;
+  overflow: clip;
+  border: 1px solid var(--island-line);
+  border-radius: var(--island-radius);
+}
+html:not(.glass) .left-collapsed .sidebar-panel { transform: translateX(calc(-100% - var(--island-gap))); }
+html:not(.glass) .side-top { height: var(--island-row); }
+/* светофор стоит внутри острова, и строка со знаком остаётся под ним */
+html.platform-mac:not(.glass) .side-top { height: calc(var(--controls-h) + var(--brand-row-h) - var(--island-gap)); }
+html:not(.glass) .side-bottom { padding-bottom: 12px; }
+/* кнопки навигации при открытом меню стоят в строке острова, при закрытом - в строке окна */
+html:not(.glass) .shell-controls-left { transition: top 380ms var(--shell-ease); }
+html:not(.glass) #shell:not(.left-collapsed) .shell-controls-left { left: max(var(--controls-left-min, 8px), calc(var(--lw) - 102px)); }
+html:not(.glass, .platform-mac) #shell:not(.left-collapsed) .shell-controls-left { top: calc(var(--island-gap) + 1px + (var(--island-row) - 30px) / 2); }
+html:not(.glass) .panel-resizer[data-side="left"]::after { top: calc(var(--island-gap) + var(--island-radius)); bottom: calc(var(--island-gap) + var(--island-radius)); }
 
 html:not(.glass) .side-search-field { background: var(--fill); }
 
@@ -72,7 +98,7 @@ html:not(.glass) .chat-row:hover, html:not(.glass) .chat-row[data-selected] { ba
 /* дата ложится поверх конца названия, а не сдвигает его: название при наведении не меняет ширину */
 html:not(.glass) .chat-row > .chat-time { right: 36px; opacity: 0; }
 html:not(.glass) .chat-row:is(:hover, :has(:focus-visible)) > .chat-time { opacity: 1; }
-html:not(.glass) .chat-row:is(:hover, :has(:focus-visible)):has(.chat-time):not(:has(.chat-pin)) { --cut: 80px; }
+html:not(.glass) .chat-row:is(:hover, :has(:focus-visible)):has(.chat-time):not(:has(.chat-pin)) { --cut: calc(38px + 3em); }
 
 /* подписи тише содержимого */
 html:not(.glass) .section-title { font-size: var(--fs-12); font-weight: 500; color: var(--faint); }

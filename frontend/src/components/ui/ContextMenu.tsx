@@ -28,6 +28,8 @@ interface State {
   x: number;
   y: number;
   entries: Entry[];
+  /** Стрелка карточки файла: меню раскрывается от неё, а не от точки нажатия. */
+  anchor?: { current: HTMLElement };
   /** элемент, который держал фокус до меню: действие выполняется над ним */
   restore: HTMLElement | null;
 }
@@ -70,6 +72,13 @@ async function perform(action: Action, event: Event): Promise<void> {
   document.execCommand(action);
 }
 
+/** Что ещё можно сделать с файлом из ответа, кроме «Открыть»: меню по правой кнопке и стрелка на карточке. */
+const fileEntries = (path: string): Entry[] => [
+  { label: 'Открыть в…', run: () => markdownHooks.openProjectFile?.(path, 'choose') },
+  { label: isMac() ? 'Показать в Finder' : isWindows() ? 'Показать в Проводнике' : 'Показать в папке', run: () => markdownHooks.openProjectFile?.(path, 'reveal') },
+  { label: 'Копировать путь', run: async (event) => { await copyText(path, event as MouseEvent, 'Путь скопирован'); } },
+];
+
 function buildEntries(target: Element): Entry[] {
   const editable = target.closest<HTMLElement>(EDITABLE);
   const link = target.closest<HTMLAnchorElement>('a[href]');
@@ -77,12 +86,7 @@ function buildEntries(target: Element): Entry[] {
   const text = selectedText(editable);
   const entries: Entry[] = [];
   const path = target.closest<HTMLElement>('a[data-target]')?.dataset.target;
-  if (path) {
-    entries.push({ label: 'Открыть', run: () => markdownHooks.openProjectFile?.(path) });
-    entries.push({ label: 'Открыть в…', run: () => markdownHooks.openProjectFile?.(path, 'choose') });
-    entries.push({ label: isMac() ? 'Показать в Finder' : isWindows() ? 'Показать в Проводнике' : 'Показать в папке', run: () => markdownHooks.openProjectFile?.(path, 'reveal') });
-    entries.push({ label: 'Копировать путь', run: async (event) => { await copyText(path, event as MouseEvent, 'Путь скопирован'); } });
-  }
+  if (path) entries.push({ label: 'Открыть', run: () => markdownHooks.openProjectFile?.(path) }, ...fileEntries(path));
   if (href) {
     // в режиме кода у ссылки два пути: вкладка браузера рабочей области или системный браузер
     if (ui.get().scope === 'development' && markdownHooks.openLink) {
@@ -111,6 +115,8 @@ export function ContextMenu() {
   const [open, setOpen] = useState(false);
   const last = useRef<State | null>(null);
   if (state) last.current = state;
+  const opened = useRef<HTMLElement | null>(null);
+  opened.current = open ? state?.anchor?.current ?? null : null;
 
   useEffect(() => {
     const onContext = (event: MouseEvent) => {
@@ -128,14 +134,32 @@ export function ContextMenu() {
       setState({ x: event.clientX, y: event.clientY, entries, restore: active && active !== document.body ? active : null });
       setOpen(true);
     };
+    // стрелка лежит внутри карточки, которая сама открывает файл: нажатие перехватывается раньше неё
+    const onMore = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return;
+      const more = (event.target as Element | null)?.closest?.<HTMLElement>('.answer-attachment-more');
+      const path = more?.closest<HTMLElement>('a[data-target]')?.dataset.target;
+      if (!more || !path) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (opened.current === more) { setOpen(false); return; }
+      setState({ x: 0, y: 0, entries: fileEntries(path), anchor: { current: more }, restore: null });
+      setOpen(true);
+    };
     document.addEventListener('contextmenu', onContext);
-    return () => document.removeEventListener('contextmenu', onContext);
+    document.addEventListener('click', onMore, true);
+    document.addEventListener('keydown', onMore, true);
+    return () => {
+      document.removeEventListener('contextmenu', onContext);
+      document.removeEventListener('click', onMore, true);
+      document.removeEventListener('keydown', onMore, true);
+    };
   }, []);
 
   const close = useCallback(() => setOpen(false), []);
   const shown = state ?? last.current;
   return (
-    <Popover open={open && Boolean(state)} anchor={shown ? { x: shown.x, y: shown.y } : null} onClose={close} refocusFirst label="Действия" minWidth={210} className="context-menu">
+    <Popover open={open && Boolean(state)} anchor={shown?.anchor ?? (shown ? { x: shown.x, y: shown.y } : null)} align={shown?.anchor ? 'end' : 'start'} onClose={close} refocusFirst label="Действия" minWidth={210} className="context-menu">
       {shown?.entries.map((entry, index) =>
         entry.separator ? (
           <div key={index} className="menu-separator" role="separator" />

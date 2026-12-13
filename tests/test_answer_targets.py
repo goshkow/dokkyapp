@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from fastapi import HTTPException
 
@@ -44,6 +46,7 @@ def test_programs_start_only_after_confirmation(tmp_path, monkeypatch):
     for name in ("run.command", "Игра.app"):
         answer = open_target(tmp_path, name, "open")
         assert answer["ok"] is False and name in answer["confirm"] and not started
+        assert answer["name"] == name and Path(answer["folder"]).name == tmp_path.name
         assert open_target(tmp_path, name, "open", confirmed=True) == {"ok": True}
         assert started.pop() == ["/usr/bin/open", str((tmp_path / name).resolve())]
     assert open_target(tmp_path, "отчёт.pdf", "open") == {"ok": True}

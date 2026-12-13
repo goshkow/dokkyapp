@@ -6,6 +6,7 @@ import { data, useData } from '../../state/data';
 import { guarded, notify } from '../../state/overlay';
 import { openBilling } from '../../state/settingsUi';
 import { openChat } from '../../state/view';
+import { Select } from '../ui/Select';
 import { Empty, Frame, Hint, PageRoot, usePage } from './shared';
 
 export interface Run {
@@ -93,10 +94,7 @@ function TaskList({ runs, tab, onTab, project, onProject, projects, open }: {
       title="Задачи"
       subtitle={runs.length ? `${counts.active} в работе, ${counts.queued} в очереди, ${counts.done} готово${counts.failed ? `, ${counts.failed} с ошибкой` : ''}` : undefined}
       commands={projects.length > 1 ? (
-        <select className="page-select" aria-label="Проект" value={project} onChange={(event) => onProject(event.target.value)}>
-          <option value="">Все проекты</option>
-          {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
+        <Select label="Проект" value={project} options={[{ value: '', label: 'Все проекты' }, ...projects.map((item) => ({ value: String(item.id), label: item.name }))]} onChange={onProject} />
       ) : undefined}
     >
       <Hint>Каждое ваше сообщение агенту в режиме разработки становится задачей. Здесь видно, что идёт сейчас, что ждёт своей очереди и чем закончилось прежнее. Нажмите на задачу, чтобы открыть её чат.</Hint>

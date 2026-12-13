@@ -3,8 +3,9 @@ import { useEffect, useState } from 'react';
 import { startMirror, type Role } from '../../lib/mirror';
 import { guarded } from '../../state/overlay';
 import { goBack, goForward, togglePanel } from '../../state/remote';
+import { useUi } from '../../state/ui';
 import { canGoBack, canGoForward, useNav } from '../../state/view';
-import { DialogHost, ToastHost } from '../ui/DialogHost';
+import { DialogHost } from '../ui/DialogHost';
 import { TileComposer } from '../chat/ComposerField';
 import { TileControl } from '../chat/TileControl';
 import { isBarControl, useComposerBar } from '../../state/composerBar';
@@ -16,11 +17,12 @@ import { Sidebar } from '../sidebar/Sidebar';
 export function TileApp({ role }: { role: Role }) {
   const [ready, setReady] = useState(false);
   useEffect(() => startMirror(() => setReady(true)), []);
-  const back = useNav(canGoBack);
+  const wide = useUi((s) => s.leftWide !== null);
+  const back = useNav(canGoBack) || wide;
   const forward = useNav(canGoForward);
   const control = useComposerBar((bar) => (isBarControl(role) ? bar[role] : null));
   if (isBarControl(role) && (control || role === 'mode')) return <>{ready && control && <TileControl id={role} control={control} />}</>;
-  if (role === 'composer') return <>{ready && <TileComposer />}<ToastHost /></>;
+  if (role === 'composer') return <>{ready && <TileComposer />}</>;
   if (role === 'product') return <>{ready && <TileProduct />}</>;
   if (role === 'pill') return <>{ready && <TilePill />}</>;
   if (role === 'inspector') {
@@ -28,7 +30,6 @@ export function TileApp({ role }: { role: Role }) {
       <div id="tile-inspector" className="tile-inspector">
         <div className="panel-inner inspector-panel">{ready && <Inspector />}</div>
         <DialogHost />
-        <ToastHost />
       </div>
     );
   }
@@ -46,7 +47,6 @@ export function TileApp({ role }: { role: Role }) {
         </button>
       </div>
       <div className="panel-inner sidebar-panel">{ready && <Sidebar />}</div>
-      <ToastHost />
     </div>
   );
 }

@@ -12,7 +12,7 @@ import { fieldActions, fieldHost } from './field';
 import { setPanel } from './panels';
 import { siteFieldActive } from './siteField';
 import { SITE_ESCAPE } from './surface';
-import { ui } from './ui';
+import { leftShown, ui } from './ui';
 import { view } from './view';
 
 type Zone = 'sidebar' | 'composer' | 'inspector';
@@ -116,7 +116,7 @@ exposeActions({ navSidebar: enterSidebar, navInspector: enterInspector, navCompo
 
 /* переходы между зонами из любого вида */
 const openLeft = (): boolean => {
-  if (ui.get().leftOpen) return false;
+  if (leftShown()) return false;
   setPanel('left', true);
   return true;
 };

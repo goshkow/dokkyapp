@@ -41,6 +41,7 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
   const siteClosed = useSurface((s) => Boolean(s.siteField?.disabled && !s.siteField.busy));
   const sitePlaceholder = useSurface((s) => s.siteField?.placeholder ?? '');
   const siteSearch = useSurface((s) => s.siteField?.search ?? false);
+  const siteFiles = useSurface((s) => s.siteField?.files ?? true);
   const development = !site && scope === 'development';
   const search = !site && scope === 'search';
   const settings = useData((s) => s.settings);
@@ -223,7 +224,7 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
         aria-label={voiceBusy ? cancelLabel : 'Добавить'}
         aria-haspopup={voiceBusy || site ? undefined : 'menu'}
         aria-expanded={voiceBusy || site ? undefined : open}
-        hidden={(search || (site && siteSearch)) && !voiceBusy}
+        hidden={(search || (site && (siteSearch || !siteFiles))) && !voiceBusy}
         // у страницы сайта своё меню вложений нет смысла повторять: «+» сразу открывает выбор файлов этого вида
         onClick={() => void (voiceBusy ? fieldActions.cancelVoice() : site ? picker.current?.click() : fieldActions.menu(!menu))}
       >
