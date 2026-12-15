@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { settingsUi } from './settingsUi';
 import { connection } from './connection';
 import { data } from './data';
-import { bindFrame, checkSurface, chatModeChats, command, otherComputerChats, parseField, parseGlass, parseState, parseTabs, startChat, surface, setSiteLayer } from './surface';
+import { bindFrame, checkSurface, chatModeChats, command, otherComputerChats, parseField, parseGlass, parseState, parseTabs, setLayoutProvider, startChat, surface, setSiteLayer, wakeSiteField } from './surface';
 import { ui } from './ui';
 import { view } from './view';
 
@@ -155,6 +155,17 @@ describe('связь с фреймом', () => {
     expect(await again()).toEqual([expect.objectContaining({ args: { open: true, menu } })]);
     setSiteLayer(false);
     expect(await again()).toEqual([]);
+  });
+
+  it('wakeSiteField запрашивает свежую раскладку и будит замер поля после возврата в окно', () => {
+    const layout = vi.fn();
+    setLayoutProvider(layout);
+    surface.set({ features: ['field', 'under'] });
+    posted.length = 0;
+    wakeSiteField();
+    expect(layout).toHaveBeenCalledTimes(1);
+    expect(posted).toContainEqual({ dokkySurface: 1, type: 'command', name: 'field-layer', args: { open: false, menu: null } });
+    setLayoutProvider(() => undefined);
   });
 
   it('до токена команды не уходят', () => {

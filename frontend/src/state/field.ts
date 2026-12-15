@@ -17,6 +17,7 @@ import { cancelVoice, stopVoice, toggleVoice, voiceLevels } from './voice';
 
 export interface FieldMirror {
   text: string;
+  cleared: number;
   hasFiles: boolean;
   recording: boolean;
   transcribing: boolean;
@@ -25,7 +26,7 @@ export interface FieldMirror {
 }
 
 /** Срез состояния ввода, который показывает поле (в главном виде вычисляется из composer, в виде поля приходит зеркалом). */
-export const fieldMirror = createStore<FieldMirror>({ text: '', hasFiles: false, recording: false, transcribing: false, dragging: false, focus: 0 });
+export const fieldMirror = createStore<FieldMirror>({ text: '', cleared: 0, hasFiles: false, recording: false, transcribing: false, dragging: false, focus: 0 });
 export const useField = <S,>(selector: (state: FieldMirror) => S): S => useStore(fieldMirror, selector);
 
 /** Набираемая подсказка: «/команда» в начале поля или «@файл»; позиции - в тексте поля. */
@@ -44,7 +45,10 @@ export const METER_BARS = 36;
 
 const sync = () => {
   const { text, attachments, uploads, recording, transcribing, dragging, focus } = composer.get();
-  fieldMirror.set({ text, hasFiles: attachments.length + uploads.length > 0, recording, transcribing, dragging, focus });
+  // набор и очистка могут попасть в один пакет зеркала, в котором текст снова пуст
+  const previous = fieldMirror.get();
+  const cleared = previous.cleared + Number(!text && Boolean(previous.text));
+  fieldMirror.set({ text, cleared, hasFiles: attachments.length + uploads.length > 0, recording, transcribing, dragging, focus });
 };
 
 // один relay ограничен 4 МиБ: большую вставку собираем до открытия кнопки восстановления

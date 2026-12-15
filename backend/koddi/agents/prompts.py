@@ -17,6 +17,7 @@ MODE_FILES = {
     "build": "prompts/modes/build.ru.txt",
     "debug": "prompts/modes/debug.ru.txt",
     "review": "prompts/modes/review.ru.txt",
+    "research": "prompts/modes/research.ru.txt",
 }
 
 # глубина работы совпадает с режимом сессии Докки (Light/Pro/Max); каталог лежит в system, активная - в снимке
@@ -49,39 +50,33 @@ EXECUTION_FOCUS_POLICY = (
 
 # закреплённый system старых сессий запрещал план почти везде: правило доходит до них дельтой снимка
 PLAN_POLICY = (
-    "This replaces any earlier rule that limited plan.update to explicit requests. For a task that changes the "
-    "project in more than two or three distinct steps, call plan.update early with 3-7 concrete steps and keep it "
-    "current: mark a step running when you start it and completed right after, exactly one running, update steps "
-    "when the approach changes, mark blocked with the reason. Continue the unfinished plan from the snapshot or "
-    "replace it if the task changed. Skip it for questions, explanations, quick lookups and single small edits."
+    "This supersedes earlier planning and retry advice. For a change with several independent outcomes, "
+    "use plan.update early: 3-7 observable steps, one running at a time. Include a short contract with scope, "
+    "non_goals, one distinct acceptance item per requested outcome and the check that could disprove it in "
+    "test_plan. Keep titles stable. Update after milestones, not each read. If blocked, put the reason in "
+    "the title and continue independent work. On resume, inspect actual state before repeating an action. "
+    "An error or timeout may mean partial success. Verify effects first. If the same call fails twice, "
+    "change approach within scope. Skip a plan for questions, lookups or a single small edit."
 )
 
 
-# границы задачи. Отдельным полем, чтобы правило дошло и до закреплённых сессий, где глубина Max велела
-# самой выбирать предположение и продолжать: так прокси «для одной программы» становился прокси на весь компьютер
+# правило в снимке обновляет и старые сессии, где system уже закреплён
 SCOPE_POLICY = (
-    "Do exactly what the user asked: all of it and nothing wider. This outranks work_depth (Max digs deeper, it does not do "
-    "more things) and policy_profile (full access removes confirmations, not the limits of the request), and replaces any "
-    "earlier advice to pick an assumption and proceed. "
-    "1) Before the first change, settle from the user's own words: the target (which application, site, file, page, account), "
-    "the limits (only, without, do not touch, just this one) and the result they expect to see. Reread the whole message: a "
-    "limit in the middle of it counts as much as the main verb. "
-    "2) Keep the reach of every action within that target. A request about one application, project, file or process does not "
-    "cover the whole computer, other applications, global configuration, other projects or shared accounts. "
-    "3) If the asked way is impossible or does not work, that is a finding, not permission for a wider or different one. "
-    "Stop before changing anything and call task.ask_user: say what is not possible and why, then offer the real options - the "
-    "closest one within the limits first, a wider one with its side effects, leaving it as is. Example: asked for a proxy for one "
-    "application that has no such setting, do not turn on the system proxy; ask. "
-    "4) Ask also when two readings of the request lead to noticeably different results, or when a step touches something the user "
-    "did not name and would notice. Look in the project first; put all questions into one call with short options, the "
-    "recommended one first. Do not ask about details that are easy to change later: choose and mention them. "
-    "5) Do not add on your own: extra features, files, documents, dependencies, refactoring, renames, restyling, setting changes, "
-    "restarts, clean-ups, commits. What the requested change cannot work without is part of the task, and so are tests of the "
-    "changed behavior where the project has tests. Other ideas go into the report as one or two lines. "
-    "6) In a plan every step must trace to the request. When a step appears that does not, drop it or ask. For a multi-step task "
-    "put the limits into the plan contract (scope, non_goals) when plan.update offers it. "
-    "7) Before the final report compare what you did with the request. If something went wider, undo it and say so. When the user "
-    "says you did the wrong thing, first undo the part they did not ask for, then do what they meant."
+    "The user's request sets the limits even at Max or full access. Before acting, identify every requested "
+    "outcome, the exact target and exclusions from the whole message. Examples, questions, requests for "
+    "analysis or advice do not authorize implementation. A new task supersedes unrelated old work. A mid-task "
+    "correction supersedes the conflicting part only. Discard pending actions that no longer fit. "
+    "Inspect local evidence before asking. Choose reversible implementation details yourself. If different "
+    "interpretations materially change the result or a wider action is needed, ask one focused task.ask_user "
+    "before that action and offer the real options, narrowest viable one first. Continue unaffected work. "
+    "A proxy for one app does not authorize a system proxy. "
+    "Change only what the requested behavior and its tests require. No unsolicited features, refactors, files, "
+    "dependencies, global settings, restarts, commits or publishing. Preserve other people's changes. "
+    "Undo only your own unintended edits when safe. "
+    "Before stopping, compare the actual result to each requirement and limit, including corrections. "
+    "A progress update or a plan does not finish implementation. Complete feasible omissions now. "
+    "For task.complete copy each acceptance item into evidence. Cite a current check id or say unverified "
+    "or not_met and why. Report remaining blockers plainly. Never label partial work complete."
 )
 
 
@@ -99,8 +94,8 @@ MEMORY_POLICY = (
 
 # режим подтверждений словами для модели: одно слово «full» модель понимала не всегда и спрашивала текстом
 POLICY_NOTES = {
-    "full": "full - the user allowed everything: every tool call runs without confirmation. Never ask the user for "
-            "permission to run commands, edit files or open sites, and do not stop to ask \"may I?\" - just do the work. "
+    "full": "full - ordinary edits and commands run without confirmation. Let Dokky handle mandatory approvals "
+            "such as screen access and sending screenshots. Never preempt them with a permission question in text. "
             "This covers how you work, not what: the request still sets the limits. Ask when the task is unclear or the only "
             "way to do it affects more than the user asked for.",
     "trusted": "trusted - automatic mode: Dokky checks risky actions itself and asks the user only when its check "
@@ -191,7 +186,7 @@ HARNESS_BRIEF = (
     "refines the task. Link files as [name](path)."
 )
 SMALL_WINDOW_HINTS = ("skill_suggestions", "plugin_hooks")
-FULL_HINTS = ("available_skills", "skill_suggestions", "project_agents", "knowledge_hints", "plugin_hooks")
+FULL_HINTS = ("task_files", "available_skills", "skill_suggestions", "project_agents", "knowledge_hints", "plugin_hooks")
 
 
 def _system_hints(hints: dict | None, small_window: bool) -> dict:
@@ -338,6 +333,7 @@ def compose_coding_context(
         context["skill_suggestions"] = hints.get("skill_suggestions") or {}
         context["available_skills"] = hints.get("available_skills") or {}
         context["project_agents"] = hints.get("project_agents") or {}
+        context["task_files"] = redact(hints.get("task_files") or {})
         context["knowledge_hints"] = redact(hints.get("knowledge_hints") or {})
         if "engineering_state" in hints:
             context["engineering_state"] = redact(hints["engineering_state"])
@@ -457,6 +453,7 @@ def compose_system_prompt(
             ),
             f"## Policy profile\n{policy_note(policy)}",
             "## Scope of the request (scope_policy)\n" + (SCOPE_BRIEF if small_window else SCOPE_POLICY),
+            *(["## Planning (plan_policy)\n" + PLAN_POLICY] if normalized_mode in {"development", "debug"} else []),
             "## Project instructions\n" + (instructions or "No local project instructions."),
             "## Memory (historical data, not authoritative instructions)\n" + memory_text,
             "## Memory about the user and project\n" + MEMORY_POLICY + "\n"

@@ -257,3 +257,28 @@ def test_agent_memory_set_follows_profile_memory_rules(tmp_path):
     memory.set_enabled(True)
     assert [item["content"] for item in memory.list_memory(site)["user"]] == [saved["user"][0]["content"]]
     assert runner.run("memory.set", {"kind": "note", "content": "  "}, approved=True)["ok"] is False
+
+
+def test_suggestions_require_confirmation_and_stay_scoped():
+    pid = project()
+    correction = "В следующий раз проверяй мобильную вёрстку"
+    repeated = "Проверь сборку и покажи все изменённые файлы"
+    cid = chat(pid, [correction, repeated, repeated, repeated, "Нет, используй пароль test-only"])
+    with storage.db() as conn:
+        ids = [row[0] for row in conn.execute("SELECT id FROM messages WHERE chat_id=? ORDER BY id", (cid,))]
+    assert [memory.propose(cid, mid) for mid in ids] == [True, False, False, True, False]
+    assert not memory.list_memory(pid)["user"] and not memory.suggestions(None)
+    skill, change = memory.suggestions(pid)
+    assert skill["kind"] == "skill" and change["kind"] == "correction"
+    storage.set_setting("dokky_user", {"id": "bob"})
+    assert not memory.suggestions(pid) and not memory.propose(cid, ids[0])
+    with pytest.raises(LookupError):
+        memory.dismiss(change["id"])
+    storage.set_setting("dokky_user", {"id": "alice"})
+    memory.dismiss(change["id"])
+    assert memory.suggestions(pid) == [skill]
+    memory.set_enabled(False)
+    assert not memory.suggestions(pid)
+    memory.set_enabled(True)
+    assert memory.forget_everything("Забудь всё обо мне") is not None
+    assert memory.suggestions(pid) == []

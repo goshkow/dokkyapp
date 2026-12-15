@@ -246,7 +246,7 @@ def verify(runner, args: dict[str, Any]) -> dict[str, Any]:
     record_ui(runner.turn_id, runner._require_workspace(), check_id, {"status": status, "summary": summary})
     return {"ok": status == "passed", "status": status, "check_id": check_id, "summary": summary, "url": url,
             "steps": steps_report, "expect": expect_report, "widths": widths_report, "failures": failures, "warnings": warnings,
-            "vision": "not_available: screenshots are saved for the user; the model did not see them, appearance is "
+            "vision": "requested" if args.get("vision") is True else "not_available: screenshots are saved for the user; the model did not see them, appearance is "
                       "checked only by DOM checks and baseline comparison",
             "duration_seconds": round(time.monotonic() - started, 1)}
 

@@ -193,6 +193,8 @@ class Api:
             return {"ok": True}
         if path.endswith("/queue"):
             return {"items": [], "paused": False}
+        if path.startswith("/api/chats/") and "/turns/" in path and path.endswith("/result"):
+            return {"files": 1, "checks": [{"name": "pytest", "status": "passed"}], "screens": [], "freshness": "current"}
         if path.endswith("/turn"):
             return {"active": False}
         if path.endswith("/plan"):

@@ -431,7 +431,15 @@ class ToolRunner:
             _record_tool(self.turn_id, name, args, "error", validation_error)
             log_event("ERROR", "tool.invalid_arguments", name, validation_error)
             return validation_error
-        decision = decide(name, args, self.workspace, self.project_id)
+        if name == "computer.use":
+            from koddi.computer_use.service import ComputerSession
+
+            if self.computer_session is None:
+                self.computer_session = ComputerSession(self.turn_id, self.project_id, self.cancel_event)
+            access = self.computer_session.permission(args, self._turn_chat())
+            decision = decide(name, args, self.workspace, self.project_id, computer_access=access)
+        else:
+            decision = decide(name, args, self.workspace, self.project_id)
         if name == "web.fetch" and decision.action == "ask":
             from koddi.policy.grants import allow_fetch_host
 
@@ -515,7 +523,10 @@ class ToolRunner:
                 self.read_cache.clear()
             self._external = set(decision.external)
             try:
-                result = self._dispatch(name, args)
+                if name == "computer.use":
+                    result = self.computer_session.run(args, approved=approved)
+                else:
+                    result = self._dispatch(name, args)
             finally:
                 self._external = set()
             if self.workspace and name not in READ_ONLY_TOOLS and not name.startswith(("project.map", "project.knowledge", "browser.")):
@@ -854,12 +865,6 @@ class ToolRunner:
             from koddi.computer_use.service import status
 
             return status()
-        if name == "computer.use":
-            from koddi.computer_use.service import ComputerSession
-
-            if self.computer_session is None:
-                self.computer_session = ComputerSession(self.turn_id, self.project_id, self.cancel_event)
-            return self.computer_session.run(args)
         if name == "task.history":
             from koddi.agents.task_context import read_completed_context
 

@@ -167,18 +167,18 @@ def test_all_project_edits_cover_other_project_files_but_not_outside(workspace, 
 
 
 
-def test_computer_use_is_allowed_once_per_application(workspace, monkeypatch):
+def test_computer_use_requires_active_screen_even_with_an_app_grant(workspace, monkeypatch):
     from koddi.computer_use import service
 
     storage.set_setting("permission_profile", "trusted")
     monkeypatch.setattr(service, "consent_enabled", lambda: True)
     # обзор окон и справка не спрашиваются
     assert decide("computer.use", {"command": "list-windows"}, workspace).action == "allow"
-    assert decide("computer.use", {"command": "snapshot", "app": "Finder"}, workspace).action == "ask"
+    assert decide("computer.use", {"command": "snapshot", "app": "Finder"}, workspace).action == "block"
     scope = scopes.action_scopes("computer.use", {"command": "click", "app": "Finder"}, workspace)
     assert [(item.kind, item.key) for item in scope] == [("app", "finder")]
     # терминал и менеджер паролей - только по одному действию
     assert scopes.action_scopes("computer.use", {"command": "type", "app": "Terminal"}, workspace) == []
     assert scopes.action_scopes("computer.use", {"command": "click", "app": "1Password"}, workspace) == []
     storage.set_setting("permission_profile", "full")
-    assert decide("computer.use", {"command": "click", "app": "Terminal"}, workspace).action == "allow"
+    assert decide("computer.use", {"command": "click", "app": "Terminal"}, workspace).action == "block"

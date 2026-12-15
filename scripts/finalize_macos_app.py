@@ -137,8 +137,9 @@ def sign_agent_desktop(bundle: Path, signer: Signer) -> None:
     folder = bundle / "Contents" / "MacOS" / "koddi" / "computer_use" / "native" / "agent-desktop"
     if not folder.is_dir():
         raise SystemExit("В бандле нет agent-desktop: сначала python scripts/fetch_agent_desktop.py")
-    for path in sorted(folder.iterdir()):
-        if path.is_file() and path.name.startswith("agent-desktop") and not path.is_symlink():
+    window = folder.parent / "DokkyWindow"
+    for path in [*sorted(folder.iterdir()), window]:
+        if path.is_file() and (path.name.startswith("agent-desktop") or path == window) and not path.is_symlink():
             identifier = f"{BUNDLE_ID}.{path.name}"
             command = ["codesign", "--force", *signer.args(), "--identifier", identifier]
             if signer.kind == "adhoc":

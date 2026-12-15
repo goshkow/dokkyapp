@@ -215,10 +215,16 @@ def test_builtins_that_evaluate_their_arguments_are_not_reads(command):
 
 
 @pytest.mark.parametrize("command", ["printf '%s' ok", "test -f README.md", "jq .name package.json", "jq .include tsconfig.json",
-                                     "printf '%s' 'price $5'", "test -f 'a$b.txt'", "[ -f 'x$' ]", "test -v FOO", "test 1 -eq 2",
+                                     "[ -f 'x$' ]", "test -v FOO", "test 1 -eq 2",
                                      "printf '%d' 5", "jq -f prog.jq data.json"])
 def test_plain_builtins_stay_reads(command):
     assert read_only_command(command)
+
+
+@pytest.mark.parametrize("command", ["printf '%s' 'price $5'", "test -f 'a$b.txt'"])
+def test_quoted_dollar_depends_on_shell(command):
+    # на Windows одинарные кавычки не гарантируют буквальный аргумент во всех оболочках
+    assert read_only_command(command) is (os.name != "nt")
 
 
 @pytest.mark.parametrize("command", [
@@ -313,8 +319,9 @@ def test_home_folder_as_a_project_protects_only_personal_keys(monkeypatch, tmp_p
     monkeypatch.setattr("koddi.policy.grants.permission_profile", lambda *args, **kwargs: profile)
     assert decide("file.read", {"path": ".ssh/id_rsa"}, tmp_path).action == expected
     assert not read_only_command("cat .ssh/id_rsa", tmp_path)
-    for name in ("Projects/app/.env", "Projects/app/notes.txt", ".env"):
-        assert decide("file.read", {"path": name}, tmp_path).action == "allow"
+    assert decide("file.read", {"path": "Projects/app/notes.txt"}, tmp_path).action == "allow"
+    for name in ("Projects/app/.env", ".env"):
+        assert decide("file.read", {"path": name}, tmp_path).action == (expected if os.name == "nt" else "allow")
     assert read_only_command("ls .", tmp_path) and read_only_command("rg foo .", tmp_path)
 
 
@@ -563,25 +570,37 @@ process.stdout.write(JSON.stringify({id: 1, ok: true, result: out}) + '\\n');
     assert not (root / "evil.txt").exists()
 
 
-def test_monorepo_and_linked_packages_are_readable(tmp_path, monkeypatch):
+def test_monorepo_is_readable_without_home(tmp_path, monkeypatch):
     from koddi.codeintel import typescript as tsl
 
     top = (tmp_path / "repo").resolve()
     app = top / "packages" / "app"
     (app / "node_modules").mkdir(parents=True)
     (top / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
+    assert f"={top}{os.sep}*" in " ".join(tsl._readable(app))
+    monkeypatch.setattr(Path, "home", lambda: top)
+    (top / ".git").mkdir()
+    assert tsl._repository(app) == app
+
+
+def test_linked_packages_are_readable(tmp_path):
+    from koddi.codeintel import typescript as tsl
+
+    app = (tmp_path / "app").resolve()
+    (app / "node_modules").mkdir(parents=True)
     linked = (tmp_path / "shared").resolve()
     linked.mkdir()
     (linked / "package.json").write_text("{}", encoding="utf-8")
     (tmp_path / "keys").mkdir()
-    (app / "node_modules" / "shared").symlink_to(linked, target_is_directory=True)
+    try:
+        (app / "node_modules" / "shared").symlink_to(linked, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows не разрешает создание символьных ссылок (1314)")
+        raise
     (app / "node_modules" / "evil").symlink_to(tmp_path / "keys", target_is_directory=True)
     flags = " ".join(tsl._readable(app))
-    assert f"={top}{os.sep}*" in flags and f"={linked}{os.sep}*" in flags and "keys" not in flags
-    # домашняя папка под git целиком не открывается
-    monkeypatch.setattr(Path, "home", lambda: top)
-    (top / ".git").mkdir()
-    assert tsl._repository(app) == app
+    assert f"={linked}{os.sep}*" in flags and "keys" not in flags
 
 
 # --- файл с телефона ----------------------------------------------------------

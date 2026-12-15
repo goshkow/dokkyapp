@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import copy
 import hashlib
@@ -53,6 +54,28 @@ def owner() -> str:
     if not isinstance(value, (str, int)) or isinstance(value, bool) or not str(value):
         raise DokkyError("Войдите с помощью Докки", 401, "invalid_token")
     return str(value)
+
+
+def session_summary(chat_id: int) -> dict | None:
+    """Для панели достаточно длины сохранённого JSON. Полную проверку делает ensure перед ходом."""
+    from koddi.agents.compaction import tool_chars
+
+    with db() as conn:
+        row = conn.execute(
+            "SELECT session_json, tools_json, length(messages_json) AS chars FROM coding_sessions "
+            "WHERE chat_id=? AND user_id=?", (chat_id, owner())
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        session = json.loads(row["session_json"])
+        validate_session(session)
+        tools = json.loads(row["tools_json"])
+        if not isinstance(tools, list) or not all(isinstance(item, dict) for item in tools):
+            return None
+        return public_session(session) | {"estimated_context_tokens": row["chars"] // 3 + tool_chars(tools) // 3 + 2}
+    except (ValueError, TypeError, DokkyError):
+        return None
 
 
 def load(chat_id: int) -> dict | None:
@@ -277,7 +300,7 @@ def isolate_recovered_journal(chat_id: int, value: dict) -> None:
 
 async def ensure(chat_id: int, client=None) -> dict:
     client = client or account_client()
-    value = load(chat_id)
+    value = await asyncio.to_thread(load, chat_id)
     if value:
         if value.pop("_recover", False):
             save(chat_id, value)

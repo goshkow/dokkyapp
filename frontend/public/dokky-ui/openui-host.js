@@ -41,8 +41,109 @@
       else if (node.style.getPropertyValue('--ou-icon')) node.style.removeProperty('--ou-icon');
     }
   }
-  // карты в OpenUI нет: строку `имя = Map([MapPin("Название", широта, долгота), ...])` заменяем на встроенный слот OuMap("имя"),
+  // inline Markdown (**, *, `, ~~, [текст](https://...)) во всех компонентах OpenUI и DokiUI.
+  // исходный Text-узел оставляем в DOM пустым, а разметку кладём рядом в <span class="ou-md">: React не теряет ссылку на узел при перерисовке
+  const MD_SKIP = 'script,style,code,pre,svg,textarea,input,.ou-md,.openui-mark-down-renderer,.openui-code-block';
+  const MD_HINT = /_[^_\s]|\*\*|__|`|~~|\*[^\s*]|\]\(https?:\/\//;
+  const MD_TOKEN = /`([^`\n]+)`|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|~~([^~\n]+?)~~|\[([^\[\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(?<![\w*])\*([^*\n]+?)\*(?![\w*])|(?<![\w_])_([^_\n]+?)_(?![\w_])/g;
+  function buildInlineMd(text, depth = 0, links = true) {
+    const frag = document.createDocumentFragment();
+    if (depth > 4) { frag.append(document.createTextNode(text)); return frag; }
+    // локальный RegExp на каждый уровень рекурсии: общий /g сбрасывал бы lastIndex в 0
+    const rx = new RegExp(MD_TOKEN.source, 'g');
+    let last = 0, match;
+    while ((match = rx.exec(text))) {
+      if (match.index > last) frag.append(document.createTextNode(text.slice(last, match.index)));
+      if (match[1] !== undefined) {
+        const el = document.createElement('code'); el.className = 'ou-md-code'; el.textContent = match[1]; frag.append(el);
+      } else if (match[2] !== undefined || match[3] !== undefined) {
+        const el = document.createElement('strong'); el.append(buildInlineMd(match[2] ?? match[3], depth + 1, links)); frag.append(el);
+      } else if (match[4] !== undefined) {
+        const el = document.createElement('del'); el.append(buildInlineMd(match[4], depth + 1, links)); frag.append(el);
+      } else if (match[5] !== undefined && match[6] !== undefined) {
+        const href = safeLink(match[6]);
+        if (href && links) {
+          const el = document.createElement('a'); el.href = href; el.target = '_blank'; el.rel = 'noopener noreferrer';
+          el.append(buildInlineMd(match[5], depth + 1, false)); frag.append(el);
+        } else if (href) frag.append(buildInlineMd(match[5], depth + 1, false));
+        else frag.append(document.createTextNode(match[0]));
+      } else if (match[7] !== undefined || match[8] !== undefined) {
+        const el = document.createElement('em'); el.append(buildInlineMd(match[7] ?? match[8], depth + 1, links)); frag.append(el);
+      }
+      last = match.index + match[0].length;
+    }
+    if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
+    return frag;
+  }
+  // из разбора сайта и клиента берём только текст и семантику Markdown, без HTML-атрибутов модели
+  const MD_TAGS = new Set(['STRONG', 'EM', 'DEL', 'S', 'CODE', 'BR', 'A', 'P', 'UL', 'OL', 'LI', 'BLOCKQUOTE',
+    'PRE', 'HR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TABLE', 'THEAD', 'TBODY', 'TH', 'TR', 'TD']);
+  function markdownFragment(raw, parent) {
+    const links = !parent.closest('a,button,[role="button"],[role="link"]');
+    const render = window.DokiUIHost?.markdown;
+    if (!render || (!raw.includes('\n') && !/^ *(?:#{1,6} |[-+*>] |\d+\. )/.test(raw) && !raw.includes('\\'))) return buildInlineMd(raw, 0, links);
+    const template = document.createElement('template');
+    try { template.innerHTML = render(raw.replace(/</g, '&lt;')); }
+    catch { return buildInlineMd(raw, 0, links); }
+    const frag = document.createDocumentFragment();
+    function copy(from, to, depth) {
+      if (depth > 32) { to.append(from.textContent); return; }
+      for (const child of from.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) { to.append(child.data); continue; }
+        if (!MD_TAGS.has(child.nodeName)) { to.append(child.textContent); continue; }
+        const el = document.createElement(child.localName);
+        if (child.nodeName === 'A') {
+          const href = safeLink(child.getAttribute('href'));
+          if (!links || !href) { to.append(child.textContent); continue; }
+          el.href = href; el.target = '_blank'; el.rel = 'noopener noreferrer';
+        }
+        copy(child, el, depth + 1);
+        to.append(el);
+      }
+    }
+    copy(template.content, frag, 0);
+    return frag;
+  }
+  function paintMarkdown(root) {
+    if (!root) return;
+    for (const span of root.querySelectorAll('.ou-md')) {
+      if (span._ouSource && span._ouSource.parentNode !== span.parentNode) span.remove();
+    }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let cur;
+    while ((cur = walker.nextNode())) nodes.push(cur);
+    for (const node of nodes) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest(MD_SKIP)) continue;
+      const raw = node.nodeValue || '';
+      if (!raw) {
+        if (node._ouSpan && !node._ouSpan.isConnected) node._ouSpan = null;
+        continue;
+      }
+      if (!MD_HINT.test(raw) && !/(?:^|\n) *(?:#{1,6} |[-+*>] |\d+\. |\|.*\|)/.test(raw)) {
+        if (node._ouSpan) { node._ouSpan.remove(); node._ouSpan = null; }
+        continue;
+      }
+      const frag = markdownFragment(raw, parent);
+      if (!frag.querySelector('*') && frag.textContent === raw) {
+        node._ouSpan?.remove(); node._ouSpan = null;
+        continue;
+      }
+      let span = node._ouSpan;
+      if (!span || span.parentNode !== parent) {
+        span = document.createElement('span');
+        span.className = 'ou-md';
+        span._ouSource = node;
+        node._ouSpan = span;
+        node.after(span);
+      }
+      span.replaceChildren(frag);
+      node.nodeValue = '';
+    }
+  }
   // чтобы и прелоудер карты, и сама карта стояли ровно на месте элемента в root (не выше и не ниже остальных частей)
+  // карты в OpenUI нет: строку `имя = Map([MapPin("Название", широта, долгота), ...])` заменяем на встроенный слот OuMap("имя"),
   const MAP_HEAD = /^\s*([A-Za-z_]\w*)\s*=\s*Map\(/;
   const MAP_LINE = /^\s*([A-Za-z_]\w*)\s*=\s*Map\(\s*\[([\s\S]*)\]\s*\)\s*$/;
   const PIN = /MapPin\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/g;
@@ -96,18 +197,20 @@
       probe.src = url;
     });
   }
+  async function loadImage(images, kind, value) {
+    // даже замер размера не должен отправлять запрос на адрес из ответа
+    try {
+      const url = await images?.[kind]?.(value);
+      return typeof url === 'string' && /^(blob:|data:image\/)/i.test(url) ? await measured(url) : '';
+    } catch { return ''; }
+  }
   function imageUrl(kind, value, island) {
     const key = kind + '\n' + value;
     let entry = IMAGES.get(key);
     if (!entry) {
       entry = {url: null, islands: new Set()};
       IMAGES.set(key, entry);
-      const load = island.options.images?.[kind];
-      // https-адрес сначала грузим напрямую в браузере (быстро и параллельно), серверный прокси - только запасной путь
-      const pipeline = kind === 'proxy' && /^https:\/\//i.test(value)
-        ? measured(value).then(direct => direct || Promise.resolve(load ? load(value) : '').catch(() => '').then(url => measured(typeof url === 'string' ? url : '')))
-        : Promise.resolve(load ? load(value) : '').catch(() => '').then(url => measured(typeof url === 'string' ? url : ''));
-      pipeline.then(url => {
+      loadImage(island.options.images, kind, value).then(url => {
         entry.url = url;
         for (const one of entry.islands) one.refresh();
         entry.islands.clear();
@@ -179,12 +282,7 @@
   function dokiImage(value) {
     const kind = /^https:\/\//i.test(value) ? 'proxy' : 'find';
     const key = kind + '\n' + value;
-    if (!DOKI_IMAGES.has(key)) {
-      const fallback = () => Promise.resolve(OPTIONS?.images?.[kind]?.(value)).catch(() => '').then(url => measured(typeof url === 'string' ? url : ''));
-      DOKI_IMAGES.set(key, kind === 'proxy'
-        ? measured(value).then(direct => direct || fallback())
-        : fallback());
-    }
+    if (!DOKI_IMAGES.has(key)) DOKI_IMAGES.set(key, loadImage(OPTIONS?.images, kind, value));
     return DOKI_IMAGES.get(key);
   }
   const itemsOf = list => (Array.isArray(list) ? list : []).map(item => item?.props || item).filter(item => item && typeof item === 'object');
@@ -221,7 +319,9 @@
             ctl = window.DokiUI.mount({type: 'ui', v: 1, key: 'ou-doki-' + (++DOKI_SEQ), state: {}, lets: [], nodes});
           } catch { return; }
           box.replaceChildren(ctl.root);
-          for (const [id, value] of pending) dokiImage(value).then(url => { if (url && ctl.root.isConnected) ctl.images.get(id)?.(url); });
+          paintMarkdown(ctl.root);
+          // пустой адрес тоже передаём: место ненайденного фото убирается, а не мерцает вечно
+          for (const [id, value] of pending) dokiImage(value).then(url => { if (ctl.root.isConnected) ctl.images.get(id)?.(url); });
         };
         // первый показ сразу (0 мс), чтобы не было пустой вспышки после снятия скелетона; последующие кадры сглаживаем
         if (!box.firstChild) { mountNow(); return undefined; }
@@ -241,7 +341,7 @@
     const shape = fields => C.StepsItem.props.omit({title: true, details: true}).extend(fields);
     const part = (name, fields, description) => ({name, props: shape(fields), description, component: () => null});
     const Stage = part('Stage', {title: text, detail: text.optional(), icon: text.optional()}, 'Звено цепочки');
-    const Moment = part('Moment', {time: text, title: text, detail: text.optional()}, 'Событие ленты');
+    const Moment = part('Moment', {time: text, title: text, detail: text.optional(), image: text.optional()}, 'Событие ленты');
     const Pick = part('Pick', {name: text, detail: text.optional(), image: text.optional(), price: text.optional(),
       rating: number.or(text).optional(), why: text.optional(), url: text.optional()}, 'Карточка полки');
     const Variant = part('Variant', {title: text, detail: text.optional(), pros: words.optional(), cons: words.optional(),
@@ -269,7 +369,7 @@
       block('Flow', {title: text, items: Stage.props.array()}, 'Цепочка: как устроено, причины, этапы', p =>
         [{c: 'flow', p: {title: p.title}, k: kids(p.items, 'stage', i => ({title: i.title, detail: i.detail, icon: i.icon}))}]),
       block('Timeline', {title: text, items: Moment.props.array()}, 'События по датам или часам', p =>
-        [{c: 'timeline', p: {title: p.title}, k: kids(p.items, 'at', i => ({time: i.time, title: i.title, detail: i.detail}))}]),
+        [{c: 'timeline', p: {title: p.title}, k: kids(p.items, 'at', i => ({time: i.time, title: i.title, detail: i.detail, image: i.image}))}]),
       block('Shelf', {title: text, items: Pick.props.array()}, 'Полка карточек с фото, нажатие открывает подробности', (p, streaming) =>
         [{c: 'shelf', p: {title: p.title}, k: kids(p.items, 'pick', (i, index) => {
           const misplacedUrl = safeLink(i.why) || safeLink(i.rating);
@@ -580,7 +680,14 @@
       this.el.append(this.mount, this.skeletons);
       if (options.streaming) this.paintSkeletons({parts: [], byName: new Map(), root: null}, new Set());
       // React рисует асинхронно: части проявляем, когда они правда появились в узле, а не в кадре после render
-      new MutationObserver(() => this.reveal()).observe(this.mount, {childList: true, subtree: true, characterData: true});
+      new MutationObserver(records => {
+        for (const record of records) {
+          for (const removed of record.removedNodes) {
+            if (removed._ouSpan && removed._ouSpan.parentNode !== removed.parentNode) removed._ouSpan.remove();
+          }
+        }
+        this.reveal();
+      }).observe(this.mount, {childList: true, subtree: true, characterData: true});
       this.icons = new Map();
       this.mapPins = new Map();
       this.mapNodes = new Map();
@@ -693,6 +800,7 @@
       }
       this.el.hidden = false;
       paintIcons(card, this.icons);
+      paintMarkdown(card);
       this.placeImages(card);
       let step = 0;
       for (const part of card.children) {

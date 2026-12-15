@@ -1,12 +1,12 @@
-import { ChevronDown, ChevronRight, Check, Clock, MousePointer2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Check, Clock, X } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { playX, snapshotX } from '../../lib/flip';
 import {
   actionText, conciseStatus, duration, journalDuration, journalLiveLabel, journalSegments, journalSummary, journalTime, orderedJournalEntries,
-  type ActionEvent, type JournalBlock, type JournalEntry, type Message, type MessageMeta,
+  type ActionEvent, type JournalEvent, type JournalBlock, type JournalEntry, type Message, type MessageMeta,
 } from '../../lib/journal';
 import { markEdges } from '../../lib/scrollFade';
-import { ApiError, post } from '../../lib/api';
+import { api, ApiError, post } from '../../lib/api';
 import { currentChatId, useChat } from '../../state/chatCore';
 import { terminalTail, useCommandOutput } from '../../state/commandOutput';
 import { useSubagentRun } from '../../state/subagents';
@@ -17,6 +17,7 @@ import { useView } from '../../state/view';
 import { guarded, notify } from '../../state/overlay';
 import { AssistantBody } from './MessageBody';
 import { changeDiffModel } from '../../lib/diff';
+import { ComputerLive, computerState } from './ComputerLive';
 import { DiffView } from './DiffView';
 
 // столько этапов рисуется сразу, остальные - по мере прокрутки: в долгих ходах их сотни, и у каждого своя разметка
@@ -87,54 +88,6 @@ export function SubagentLive({ id }: { id: string }) {
       {run?.last || 'Начинаю'}
       {steps > 0 && <span> · шагов: {steps}</span>}
     </p>
-  );
-}
-
-interface ComputerState { app: string; steps: number; current: string; image: string }
-
-/** Сводка работы с приложением в этапе: какое приложение, что делается сейчас, последний снимок окна. */
-export function computerState(entries: JournalEntry[]): ComputerState | null {
-  let state: ComputerState | null = null;
-  for (const entry of [...entries].sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
-    const event = entry.event as ActionEvent | undefined;
-    if (entry.type !== 'action' || event?.data?.name !== 'computer.use') continue;
-    const args = (event.data.arguments ?? event.data.args ?? {}) as { app?: unknown };
-    const result = event.data.result as { data?: { image_url?: unknown } } | undefined;
-    state ??= { app: '', steps: 0, current: '', image: '' };
-    state.steps += 1;
-    if (typeof args.app === 'string' && args.app.trim()) state.app = args.app.trim();
-    state.current = event.event === 'tool.call' ? journalLiveLabel(event) : actionText(event);
-    const image = result?.data?.image_url;
-    // снимок только из своих вложений: внешний адрес в ленту не попадает
-    if (typeof image === 'string' && image.startsWith('/api/attachments/')) state.image = image;
-  }
-  return state;
-}
-
-/** Идёт работа с приложением: тихая карточка, как у Codex и Claude, с остановкой хода. */
-export function ComputerLive({ state }: { state: ComputerState }) {
-  const [stopping, setStopping] = useState(false);
-  const stop = async () => {
-    setStopping(true);
-    try {
-      const { stopRun } = await import('../../state/chat');
-      await stopRun();
-    } catch (error) {
-      setStopping(false);
-      notify((error as Error).message || 'Не удалось остановить работу', true);
-    }
-  };
-  return (
-    <div className="computer-live" role="status" aria-live="polite">
-      {state.image && <img className="computer-live-shot" src={state.image} alt={state.app ? `Окно ${state.app}` : 'Окно приложения'} />}
-      <div className="computer-live-copy">
-        <b><MousePointer2 size={13} aria-hidden="true" />{state.app ? `Докки работает в ${state.app}` : 'Докки работает с приложением'}</b>
-        <span title={state.current}>{state.current}{state.steps > 1 ? ` · шагов: ${state.steps}` : ''}</span>
-      </div>
-      <button type="button" className="command-stop" disabled={stopping} onClick={() => void stop()} title="Остановить работу агента">
-        <span className="command-stop-mark" aria-hidden="true" />{stopping ? 'Останавливаю…' : 'Остановить'}
-      </button>
-    </div>
   );
 }
 
@@ -237,7 +190,6 @@ function Segment({ block, live, status, canOpen, open, onToggle }: {
   else if (lastEntry.type === 'action') copy = actionText(lastEntry.event as ActionEvent);
   else copy = (lastEntry.text ?? '').startsWith('Думаю') ? 'Думал' : 'Работал';
   const showBadge = !running && summary.edits > 0 && (summary.added > 0 || summary.removed > 0);
-  const computer = useMemo(() => (running && live ? computerState(block.entries) : null), [block.entries, running, live]);
   const elapsed = useElapsed(journalTime(block.created_at), running);
   const time = running ? elapsed : (journalDuration({ created_at: block.created_at, completed_at: block.end }) ?? '');
   // подпись меняется на другую по длине: счётчик и стрелка плавно переезжают, а не прыгают
@@ -252,7 +204,6 @@ function Segment({ block, live, status, canOpen, open, onToggle }: {
     if (before && !matchMedia('(prefers-reduced-motion: reduce)').matches) playX(before, 240, 'cubic-bezier(0.22, 1, 0.36, 1)');
   }, [copy]);
   return (
-    <>
     <Disclosure
       innerRef={details}
       className={`activity turn-journal journal-segment${running ? ' is-running' : ''}`}
@@ -279,24 +230,42 @@ function Segment({ block, live, status, canOpen, open, onToggle }: {
         </History>
       </div>
     </Disclosure>
-    {computer && <ComputerLive state={computer} />}
-    </>
   );
 }
 
 const messageIdOf = (key: string): string => /^message:(.+):text$/.exec(key)?.[1] ?? key;
 
 export const Journal = memo(function Journal({ message, turnId }: { message: Message; turnId: string }) {
-  const metadata = (message.metadata ?? {}) as MessageMeta;
+  const source = message.metadata;
+  const [group, setGroup] = useState(false);
+  const chatId = useView((state) => state.chat?.id);
+  const key = `${chatId}/turns/${turnId}`;
+  const [history, setHistory] = useState<{ key: string; events: JournalEvent[] }>();
+  const pending = source?.turn?.timeline_pending && history?.key !== key;
+  useEffect(() => {
+    if (!pending || !group || !chatId) return;
+    const controller = new AbortController();
+    void api<JournalEvent[]>(`/api/chats/${key}/timeline`, { signal: controller.signal }).then((events) => {
+      if (!controller.signal.aborted) setHistory({ key, events });
+    }).catch(() => {
+      if (controller.signal.aborted) return;
+      setGroup(false);
+      notify('Не удалось загрузить журнал. Раскройте его ещё раз.', true);
+    });
+    return () => controller.abort();
+  }, [group, pending, key, chatId]);
+  const metadata = useMemo<MessageMeta>(() => source?.turn?.timeline_pending && history?.key === key
+    ? { ...source, turn: { ...source.turn, timeline: history.events } } : source ?? {}, [source, key, history]);
   const turnEnded = useChat((state) => state.turnEnded);
   const liveStatus = useChat((state) => state.liveStatus);
   const project = useView((state) => state.project);
   const running = metadata.status === 'running' && !turnEnded;
   const entries = useMemo(() => orderedJournalEntries(metadata), [metadata]);
+  // кадр и нажатие могут разделять комментарий и несколько этапов
+  const computer = useMemo(() => running ? computerState(entries) : null, [entries, running]);
   const completed = metadata.status === 'completed' && entries.some((entry) => entry.type === 'final' && entry.complete);
   const blocks = useMemo(() => journalSegments(entries, { ...metadata, status: running ? 'running' : metadata.status === 'running' ? 'completed' : metadata.status }), [entries, metadata, running]);
   const [opened, setOpened] = useState<Record<string, boolean>>({});
-  const [group, setGroup] = useState(false);
   const [shown, setShown] = useState(CHUNK);
   // законченный ход читают с начала, идущий - с конца
   const visible = completed ? blocks.slice(0, shown) : blocks.slice(-shown);
@@ -339,6 +308,7 @@ export const Journal = memo(function Journal({ message, turnId }: { message: Mes
             />
           );
         })}
+        {computer && <ComputerLive key={key} state={computer} />}
       </div>
     </div>
   );
@@ -361,7 +331,7 @@ export const Journal = memo(function Journal({ message, turnId }: { message: Mes
             </>
           )}
         >
-          <div className="activity-body"><History onEnd={shown < blocks.length ? () => setShown((value) => value + CHUNK) : undefined}>{timeline}</History></div>
+          <div className="activity-body">{pending ? <span className="spinner" role="status" aria-label="Загрузка журнала" /> : group && <History onEnd={shown < blocks.length ? () => setShown((value) => value + CHUNK) : undefined}>{timeline}</History>}</div>
         </Disclosure>
       ) : timeline}
       {finished && (

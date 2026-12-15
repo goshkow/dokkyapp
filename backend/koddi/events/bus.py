@@ -24,6 +24,14 @@ class EventBus:
             queue.put_nowait(None)
             self._subscribers.discard(queue)
 
+    def disconnect(self) -> None:
+        """Завершаем SSE до ожидания закрытия соединений сервером."""
+        for queue in tuple(self._subscribers):
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait(None)
+        self._subscribers.clear()
+
     def revoke(self, event: str = 'dokky.auth_revoked') -> None:
         for queue in tuple(self._subscribers):
             while not queue.empty():

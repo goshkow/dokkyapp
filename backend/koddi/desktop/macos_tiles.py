@@ -236,5 +236,8 @@ class ComposerTile:
     def on_window_resize(self) -> None:
         self.regions.on_resize()
 
+    def restore(self) -> None:
+        self.regions.restore()
+
     def layout(self, animate: bool = False, **_kwargs) -> None:
         """Положение стекла задаёт рамка поля со страницы."""

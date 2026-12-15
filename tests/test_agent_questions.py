@@ -66,7 +66,11 @@ def test_answers_are_checked_against_the_questions():
     assert questions.accept(asked, {"answer": "сделай как считаешь"})["answers"][0]["text"] == "сделай как считаешь"
 
 
-def test_respond_endpoint_rejects_answers_that_do_not_fit():
+def test_respond_endpoint_rejects_answers_that_do_not_fit(monkeypatch):
+    from koddi.agents import orchestrator
+
+    awakened = []
+    monkeypatch.setattr(orchestrator, "wake_answer", awakened.append)
     client = TestClient(create_app())
     chat = client.post("/api/chats", json={"title": "Вопросы", "mode": "development", "model": "test"}).json()
     with db() as conn:
@@ -77,12 +81,14 @@ def test_respond_endpoint_rejects_answers_that_do_not_fit():
         ).lastrowid
     url = f"/api/agent/requests/{request}/respond"
     assert client.post(url, json={"answers": [{"selected": ["Лента"], "text": ""}]}).status_code == 422
+    assert not awakened
     answers = [{"selected": ["Лента"], "text": ""}, {"selected": ["macOS"], "text": ""}, {"selected": [], "text": "нет"}]
     assert client.post(url, json={"answers": answers}).status_code == 200
     with db() as conn:
         stored = json.loads(conn.execute("SELECT response_json FROM agent_requests WHERE id=?", (request,)).fetchone()[0])
     assert stored["answers"][1]["selected"] == ["macOS"] and "→ нет" in stored["answer"]
     assert client.post(url, json={"answers": answers}).status_code == 409
+    assert awakened == [request]
 
 
 def test_answer_for_another_turn_does_not_reach_a_reused_request_id():

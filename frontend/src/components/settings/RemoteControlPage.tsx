@@ -37,7 +37,7 @@ export function RemoteControlPage({ say }: { say: Say }) {
         <Toggle
           title="Доступ с телефона"
           detail={detail || 'Выключено: чаты остаются только на этом компьютере.'}
-          checked={status.enabled}
+          checked={status.enabled && status.state !== 'revoked'}
           save={(enabled) => saveRemote({ enabled })}
           say={say}
         />

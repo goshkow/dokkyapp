@@ -139,21 +139,22 @@ html.popup-view .skill-list { max-height: 360px; }
   .dialog[open]::backdrop { opacity: 0; }
 }
 /* окно с вопросом: заголовок, короткое пояснение и кнопки справа. Длинные пути и названия переносятся, вбок ничего не выходит */
-.dialog-form { display: grid; grid-template-columns: minmax(0, 1fr); box-sizing: border-box; width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 22px 22px 18px; overflow: hidden auto; }
-.dialog-form h2 { margin: 0; font-size: var(--fs-16); font-weight: 600; line-height: 1.35; text-wrap: balance; }
+.dialog:has(.dialog-form) { border-radius: 28px; }
+.dialog-form { display: grid; grid-template-columns: minmax(0, 1fr); width: min(460px, calc(100vw - 34px)); max-height: calc(100dvh - 48px); padding: clamp(16px, 5vw, 24px); overflow: hidden auto; }
+.dialog-form h2 { margin: 0; font-size: var(--fs-18); font-weight: 650; line-height: 1.35; text-wrap: balance; }
 .dialog-form p { margin: 8px 0 0; color: var(--muted); font-size: var(--fs-14); line-height: 1.45; white-space: pre-line; }
 .dialog-form :is(h2, p) { overflow-wrap: anywhere; }
 .dialog-form .dialog-path { direction: rtl; overflow: hidden; color: var(--faint); font-size: var(--fs-13); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-.dialog-form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 14px; font-size: var(--fs-13); color: var(--muted); }
+.dialog-form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 16px; font-size: var(--fs-14); font-weight: 550; color: var(--text); overflow-wrap: anywhere; }
 .dialog-form .form-error { margin: 10px 0 0; color: var(--danger); font-size: var(--fs-13); }
-.dialog-form .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-.dialog-form .actions .btn { max-width: 100%; min-height: 34px; padding: 6px 16px; border-color: transparent; white-space: normal; }
-.dialog-form .actions .btn:not(.btn-primary, .btn-danger) { background: var(--field); }
+.dialog-form .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+.dialog-form .actions .btn { max-width: 100%; min-height: 44px; padding: 8px 20px; border-color: transparent; white-space: normal; overflow-wrap: anywhere; font-weight: 600; }
+.dialog-form .actions .btn:not(.btn-primary, .btn-danger) { background: transparent; }
+.dialog-form .actions:not(.choice) .btn:first-child { padding-inline: 12px; font-weight: 500; }
 .dialog-form .actions .btn:not(.btn-primary, .btn-danger):hover { background: var(--hover); }
 .dialog-form .actions .btn-danger { background: color-mix(in srgb, var(--danger) 16%, transparent); font-weight: 600; }
 .dialog-form .actions .btn-danger:hover { background: color-mix(in srgb, var(--danger) 24%, transparent); }
 .dialog-form .actions.choice { flex-direction: column; align-items: stretch; gap: 6px; }
-.dialog-form .actions.choice .btn { min-height: 38px; }
 .dialog-form .actions.choice .dialog-cancel { background: transparent; color: var(--muted); }
 .field {
   width: 100%;
@@ -170,7 +171,29 @@ html.popup-view .skill-list { max-height: 360px; }
 .field:focus { border-color: var(--composer-focus-ring); box-shadow: 0 0 0 1px var(--composer-focus-ring); }
 textarea.field { min-height: 96px; resize: vertical; }
 /* список выбора в форме - такое же поле, как остальные */
-:is(.dialog-form, .form-body) .select-trigger { width: 100%; min-height: 38px; padding: 8px 12px; border-radius: 12px; font-size: var(--fs-14); }
+.form-body .select-trigger { width: 100%; min-height: 38px; padding: 8px 12px; border-radius: 12px; font-size: var(--fs-14); }
+.dialog-form :is(.field, .select-trigger),
+.settings-window :is(.pref-textarea, .pref-input) {
+  min-width: 0;
+  min-height: 46px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-16);
+  font-weight: 400;
+  line-height: 1.5;
+  transition: background-color .18s ease, box-shadow .18s ease;
+}
+.dialog-form :is(.field, .select-trigger) { width: 100%; }
+.dialog-form textarea.field { min-height: 112px; resize: vertical; }
+.dialog-form .select-trigger:is(:hover, [aria-expanded="true"]) { background: color-mix(in srgb, var(--text) 11%, transparent); }
+.dialog-form .field:focus, .settings-window :is(.pref-input, .pref-textarea):focus {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--text) 48%, transparent);
+  outline: none;
+}
 .form-error { color: var(--danger); font-size: var(--fs-13); }
 
 /* уведомления: короткая строка сверху по центру рабочей области, место ставит ToastHost */
@@ -489,3 +512,8 @@ span.quality-where { color: var(--muted); }
 .panel-setup-modes button:hover { color: var(--text); background: transparent; }
 .panel-setup-modes button[aria-checked="true"] { background: var(--text); color: var(--bg); }
 .panel-setup-modes svg { width: 14px; height: 14px; }
+
+.browser-stage { position: relative; }
+.browser-comparison { display: flex; align-items: center; gap: 8px; }
+.browser-comparison input { flex: 1; min-width: 0; }
+.browser-selector { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

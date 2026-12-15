@@ -137,6 +137,7 @@ setPanelPersistence((name, open) => {
 
 /* локальные данные */
 export async function loadLocal(includeModels = true): Promise<void> {
+  const accountBefore = data.get().account;
   const [projects, chats, settings, models, modes] = await Promise.all([
     api<Project[]>('/api/projects'),
     api<Chat[]>('/api/chats'),
@@ -144,16 +145,20 @@ export async function loadLocal(includeModels = true): Promise<void> {
     includeModels ? api<ModelOption[]>('/api/models/options') : Promise.resolve(null),
     api<ModeOption[]>('/api/modes'),
   ]);
+  if (accountBefore?.user?.id !== data.get().account?.user?.id) return;
   openNewProjects(projects);
   data.set({ projects, localChats: chats, modes, ...(models ? { models } : {}) });
   applySettings({ ...defaultSettings, ...settings });
 }
 
-const cacheOwnerOf = (account: Account): string => String(account.user?.id ?? account.user?.display_name ?? 'user');
+const cacheOwnerOf = (account: Account): string => String(account.user?.id ?? '');
 
 /* облачные чаты */
-export async function loadCloud(cursor = ''): Promise<void> {
-  const account = await api<Account>('/api/dokky/session');
+export async function loadCloud(cursor = '', initial?: Account): Promise<void> {
+  const prior = data.get().account;
+  const account = initial ?? await api<Account>('/api/dokky/session');
+  if (prior !== data.get().account && prior?.user?.id !== data.get().account?.user?.id) return;
+  const sameOwner = () => data.get().account?.authenticated && account.user?.id === data.get().account?.user?.id;
   data.set({ account });
   if (!account.authenticated) {
     data.set({ cloudChats: [], cloudNext: null });
@@ -170,14 +175,14 @@ export async function loadCloud(cursor = ''): Promise<void> {
   let arrived = false;
   if (!cursor && !data.get().cloudChats.length) {
     void cacheGet<{ items: Chat[]; next_cursor: string | null }>(name).then((cached) => {
-      if (cached && !arrived && !data.get().cloudChats.length && requested === listMode(ui.get().scope)) {
+      if (sameOwner() && cached && !arrived && !data.get().cloudChats.length && requested === listMode(ui.get().scope)) {
         data.set({ cloudChats: cached.items, cloudNext: cached.next_cursor });
       }
     });
   }
   const page = await request;
   arrived = true;
-  if (requested !== listMode(ui.get().scope)) return;
+  if (!sameOwner() || requested !== listMode(ui.get().scope)) return;
   if (!cursor) cacheSet(name, page);
   data.set({ cloudChats: cursor ? [...data.get().cloudChats, ...page.items] : page.items, cloudNext: page.next_cursor });
 }
@@ -332,17 +337,21 @@ export async function bootApp(): Promise<void> {
     const scope: Scope = storedScope() ?? (account.internal_test ? 'development' : 'chat');
     setScope(scope);
     let current = account;
+    // списки и настройки не зависят от сетевого bootstrap. Модели сверяем с полученным планом
+    const fresh = account.authenticated && !Object.keys(account.bootstrap ?? {}).length;
+    const local = isReady(account) ? loadLocal(!fresh) : Promise.resolve();
     if (account.authenticated) {
       // bootstrap - поход на сервер. Если прошлый ответ сохранён, запуск его не ждёт: свежий план и модели придут фоном
       if (Object.keys(account.bootstrap ?? {}).length) void refreshBootstrap().then(refreshModels);
-      else current = await refreshBootstrap();
+      else [current] = await Promise.all([refreshBootstrap(), local]);
     }
+    await local;
     if (isReady(current)) {
-      await loadLocal();
+      if (fresh) await refreshModels(current);
       applySettings(data.get().settings, !data.get().booted);
       // при открытой странице сайта список режима чата приходит от неё: свой список подождёт фоном
       if (scope !== 'development' && current.authenticated) {
-        const cloud = loadCloud().catch((error: unknown) => notify(failureText(error), true));
+        const cloud = loadCloud('', current).catch((error: unknown) => notify(failureText(error), true));
         if (cloudBlocksStart()) await cloud;
       }
     }

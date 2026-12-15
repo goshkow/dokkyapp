@@ -493,8 +493,9 @@ async def test_incomplete_plan_nudges_model_then_stops_softly(context):
         turn = conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'completed')", (context["chat"],)).lastrowid
         conn.execute("INSERT INTO agent_plans(turn_id,steps_json) VALUES (?,?)", (turn, json.dumps([{"title": "Unfinished", "status": "pending"}])))
     model = Model(context, [final("Ещё не всё готово.")] * 3)
-    events = await run(context, model)
+    events = await run(context, model, task="Продолжай")
     assert "turn.completed" in events[-1] and len(model.requests) == 3
+    assert "Unfinished" in model.requests[1]["messages"][-1]["content"]
     assert "незавершённые шаги" in model.requests[1]["messages"][-1]["content"]
 
 
@@ -702,3 +703,200 @@ def test_commands_let_the_model_set_a_longer_timeout():
     schemas = {tool["function"]["name"]: tool["function"]["parameters"] for tool in TOOL_SCHEMAS}
     for name in ("shell.run", "test.run", "build.run", "lint.run"):
         assert "timeout_seconds" in schemas[name]["properties"] and "timeout_seconds" not in schemas[name]["required"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["file.create", "shell.run", "task.delegate", "project.map_update", "task.background_start"])
+async def test_research_rejects_writes_even_in_pinned_session(context, name):
+    model = Model(context, [final(), {"tool_call": {
+        "id": "denied", "name": name, "arguments": '{"path":"forbidden.py","content":"pass"}'
+    }, "finish_reason": "tool_calls"}, final()])
+    assert "turn.completed" in (await run(context, model))[-1]
+    assert "turn.completed" in (await run(context, model, mode="research"))[-1]
+    result = json.loads(model.requests[-1]["messages"][-1]["content"])
+    assert result["ok"] is False and "недоступен" in result["error"]
+    assert not (context["workspace"] / "forbidden.py").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consent", [False, True])
+async def test_window_observations_require_one_consent_and_no_review(context, monkeypatch, consent):
+    import asyncio
+    from types import SimpleNamespace
+
+    from PIL import Image
+    from koddi.computer_use import service, windows
+
+    calls = []
+
+    def native(argv, **kwargs):
+        assert kwargs["native"] is True
+        calls.append(argv[0])
+        if argv[0] == "native-windows":
+            return {"ok": True, "windows": [{"window": "52", "pid": 42, "app": "Notes"}]}
+        if argv[0] == "native-click":
+            return {"ok": True}
+        assert argv[0] == "native-view"
+        Image.new("RGB", (36, 24), "green").save(argv[-1], format="PNG")
+        return {"ok": True, "digest": "a" * 64}
+
+    async def unexpected_review(*args, **kwargs):
+        pytest.fail("Повторная автопроверка окна")
+
+    monkeypatch.setattr(agent, "review_action", unexpected_review)
+    keys = iter(["c" * 24, "e" * 24, "d" * 24])
+    monkeypatch.setattr(windows, "secrets", SimpleNamespace(token_hex=lambda _: next(keys)))
+    monkeypatch.setattr(service, "run_process", native)
+    requests = [{"command": "native-windows"}, {"command": "native-view", "app": "Notes", "window_id": "c" * 24}]
+    if consent:
+        requests += [{"command": "native-click", "app": "Notes", "window_id": "e" * 24, "x": 20, "y": 45},
+                     requests[1]]
+    replies = [{"tool_call": {"id": str(i), "name": "computer.use", "arguments": json.dumps(a)},
+                "finish_reason": "tool_calls"} for i, a in enumerate(requests)]
+    model = Model(context, [*replies, final()])
+    approvals = []
+    try:
+        async with asyncio.timeout(30):
+            async for event in agent.AgentOrchestrator(model).run(
+                chat_id=context["chat"], project_id=None, workspace=context["workspace"], user_message="Проверь вид окна",
+            ):
+                if "event: agent.input_required" in event:
+                    data = json.loads(event.split("data: ", 1)[1])
+                    approvals.append(data["arguments"]["command"])
+                    with storage.db() as conn:
+                        conn.execute("UPDATE agent_requests SET response_json=? WHERE id=?",
+                                     (json.dumps({"approved": consent}), data["id"]))
+        assert approvals == ["native-view"]
+        assert calls == (["native-windows", "native-view", "native-click", "native-view"] if consent else ["native-windows"])
+        images = [i for i, request in enumerate(model.requests) for m in request["messages"]
+                  if m["role"] == "user" and isinstance(m["content"], list)
+                  for item in m["content"] if item.get("type") == "image_url"
+                  and item["image_url"]["url"].startswith("data:image/")]
+        # модель видит историю чата, новый снимок добавляется только после каждого просмотра
+        assert images == ([2, 3, 4, 4] if consent else [])
+    finally:
+        windows.clear()
+
+
+def harness_call(key, name, args):
+    return {"tool_call": {"id": key, "name": name, "arguments": json.dumps(args)}, "finish_reason": "tool_calls"}
+
+
+@pytest.mark.asyncio
+async def test_question_does_not_resume_a_stale_plan(context):
+    with storage.db() as conn:
+        old = conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'failed')", (context["chat"],)).lastrowid
+        conn.execute("INSERT INTO agent_plans(turn_id,steps_json) VALUES (?,?)",
+                     (old, json.dumps([{"title": "Deploy", "status": "pending"}])))
+    model = Model(context, [final("Локальная сборка.")])
+    events = await run(context, model, task="Что значит локальная сборка?")
+    assert "turn.completed" in events[-1] and len(model.requests) == 1
+    assert not any("plan.updated" in event for event in events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["file.create", "shell.run", "task.delegate", "task.background_start", "computer.use"])
+async def test_analysis_request_denies_side_effects_and_does_not_change_pinned_tools(context, name):
+    model = Model(context, [final(), harness_call("a", name, {"path": "bad.txt", "content": "bad"}), final(), final()])
+    await run(context, model)
+    events = await run(context, model, task="Посмотри, не меняй ничего в коде, просто придумай.")
+    assert "turn.completed" in events[-1]
+    result = json.loads(model.requests[-1]["messages"][-1]["content"])
+    assert result["ok"] is False and "недоступен" in result["error"]
+    assert not (context["workspace"] / "bad.txt").exists()
+    assert '"mode": "research"' in model.requests[1]["messages"][-2]["content"]
+    await run(context, model, task="Теперь делай")
+    assert '"mode": "development"' in model.requests[-1]["messages"][-2]["content"]
+    assert model.requests[0]["tools"] == model.requests[-1]["tools"]
+
+
+@pytest.mark.asyncio
+async def test_pending_correction_skips_an_old_call_and_constrains_next_one(context, monkeypatch):
+    item = {"content": "Только анализ", "attachment_ids": []}
+    waiting = [item]
+    monkeypatch.setattr(agent.request_queue, "waiting_corrections", lambda *_: waiting.copy())
+
+    def take(*_):
+        return {"role": "user", "content": waiting.pop()["content"]}
+
+    monkeypatch.setattr(agent.request_queue, "take_correction", take)
+    args = {"path": "bad.txt", "content": "bad"}
+    model = Model(context, [harness_call("one", "file.create", args), harness_call("two", "file.create", args), final()])
+    events = await run(context, model)
+    assert "turn.completed" in events[-1]
+    assert json.loads(model.requests[1]["messages"][-2]["content"])["skipped"]
+    assert model.requests[1]["messages"][-1]["content"] == "Только анализ"
+    assert "недоступен" in json.loads(model.requests[2]["messages"][-1]["content"])["error"]
+    assert not (context["workspace"] / "bad.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_plain_answer_after_contract_cannot_hide_missing_criteria(context):
+    model = Model(context, [harness_call("p", "plan.update", {
+        "steps": [{"title": "Сделать", "status": "completed"}],
+        "contract": {"acceptance": ["Обработка отказа"]},
+    }), final("Готово"), final("Готово")])
+    events = await run(context, model)
+    assert "turn.completed" in events[-1] and len(model.requests) == 3
+    assert "task.complete" in model.requests[-1]["messages"][-1]["content"]
+    assert any("Обработка отказа - не проверено" in event for event in events)
+    assert "Обработка отказа" not in records(context)[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_failed_call_suggests_a_different_approach_only_after_repeat(context):
+    model = Model(context, [harness_call(key, "file.read", {"path": "missing.txt"}) for key in ("a", "b")] + [final()])
+    await run(context, model)
+    assert "retry_guidance" not in json.loads(model.requests[1]["messages"][-1]["content"])
+    assert "retry_guidance" in json.loads(model.requests[2]["messages"][-1]["content"])
+
+
+@pytest.mark.asyncio
+async def test_second_plan_cannot_silently_remove_a_goal(context):
+    steps = [{"title": "Сделать оба", "status": "completed"}]
+    model = Model(context, [
+        harness_call("a", "plan.update", {"steps": steps, "contract": {"acceptance": ["A", "B"]}}),
+        harness_call("b", "plan.update", {"steps": steps, "contract": {"acceptance": ["A"]}}),
+        harness_call("c", "task.complete", {"summary": "Готово", "evidence": [{"criterion": "A", "status": "met"}]}),
+        harness_call("d", "task.complete", {"summary": "Остался B", "evidence": [
+            {"criterion": "A", "status": "unverified"}, {"criterion": "B", "status": "not_met"},
+        ]}),
+    ])
+    events = await run(context, model)
+    assert "turn.completed" in events[-1] and len(model.requests) == 4
+    for request in model.requests[2:]:
+        assert json.loads(request["messages"][-1]["content"])["missing"] == ["B"]
+    assert any("quality.updated" in event and "failed" in event for event in events)
+
+
+@pytest.mark.asyncio
+async def test_full_profile_does_not_confirm_a_screen_request_after_timeout(context, monkeypatch):
+    import asyncio
+    from koddi.computer_use import service
+
+    monkeypatch.setattr(agent, "access_profile", lambda _: "full")
+    monkeypatch.setattr("koddi.policy.grants.permission_profile", lambda _: "full")
+    monkeypatch.setattr(service, "consent_enabled", lambda: True)
+    monkeypatch.setattr(service, "screen_requests_enabled", lambda: True)
+    model = Model(context, [harness_call("scope", "computer.use", {"command": "native-screen"}), final()])
+    denied = []
+
+    async def deny_after_poll(key):
+        await asyncio.sleep(1.2)
+        with storage.db() as conn:
+            denied.append(conn.execute("UPDATE agent_requests SET response_json=? WHERE id=? AND response_json IS NULL",
+                                       (json.dumps({"approved": False}), key)).rowcount)
+
+    answer = None
+    async with asyncio.timeout(12):
+        async for event in agent.AgentOrchestrator(model).run(
+            chat_id=context["chat"], project_id=None, workspace=context["workspace"], user_message="Посмотри экран",
+        ):
+            if "event: agent.input_required" in event:
+                data = json.loads(event.split("data: ", 1)[1])
+                answer = asyncio.create_task(deny_after_poll(data["id"]))
+        assert answer is not None
+        await answer
+    assert denied == [1]
+    result = json.loads(model.requests[-1]["messages"][-1]["content"])
+    assert not result["ok"] and "запретил" in result["error"]

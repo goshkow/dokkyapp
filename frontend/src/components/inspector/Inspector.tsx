@@ -1,3 +1,4 @@
+import { TurnResult } from './TurnResult';
 import {
   ChevronDown, ChevronRight, ExternalLink, Eye, FileCode2, Folder, FolderGit2, Files, Gauge, GitCompare, Globe, History, ListChecks, Code2, Network, ShieldCheck, Save, SlidersHorizontal, Undo2, X, type LucideIcon,
 } from 'lucide-react';
@@ -372,6 +373,7 @@ export function Inspector() {
         }}
         onPointerLeave={() => setNearEnd(false)}
       >
+        {!focus && !setup && rightOpen && chatId != null && project && <TurnResult key={chatId} chatId={chatId} />}
         {setup ? <PanelSetup order={reorder.order} titles={CARDS} onDone={() => setSetup(false)} /> : listed.map((name) => cards[name])}
         {!setup && !listed.length && <p className="panel-empty">Блоки появятся здесь, когда понадобятся</p>}
         {!setup && !focus && (

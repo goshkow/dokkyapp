@@ -216,12 +216,29 @@ def describe_action(name: str, args: dict[str, Any] | None, *, external: list[st
     elif name == "browser.type":
         target = str(args.get("selector", ""))
         detail = f"текст: «{_short(args.get('text', ''), 120)}»"
+    elif name == "ui.verify" and args.get("vision") is True:
+        title = "Передать модели снимки страницы проекта"
+        target = str(args.get("url") or "")
+        detail = "Снимки сохранятся в чате"
     elif name == "computer.use":
         command = str(args.get("command", ""))
         app = str(args.get("app") or "")
         title = f"Работать с приложением {app}" if app else title
         target = app or str(args.get("ref") or args.get("window_id") or "")
         parts = [f"действие: {command}"] if command else []
+        if command == "native-screen":
+            title = "Разрешить управление всем экраном"
+            target = "До конца хода, максимум на 5 минут"
+            parts = ["Докки сможет управлять мышью и клавиатурой, менять фокус и передавать модели снимки "
+                     "всего экрана. Снимки останутся в чате. «Стоп» прервёт работу."]
+        elif command in {"native-open", "native-view"}:
+            title = "Разрешить управление окном"
+            parts = []
+            if command == "native-open":
+                title = "Открыть приложение и разрешить управление окном"
+                parts.append("Приложение может выйти на передний план. Если окон несколько, понадобится доступ к конкретному окну.")
+            parts.append("До конца хода Докки сможет нажимать, вводить текст и передавать модели снимки окна. "
+                         "Снимки останутся в чате.")
         for key, label in (("ref", "элемент"), ("value", "значение"), ("x", "x"), ("y", "y")):
             if args.get(key) not in (None, ""):
                 parts.append(f"{label}: {_short(args[key], 120)}")

@@ -15,7 +15,8 @@ from typing import Any
 from koddi.agents.questions import PROPERTIES as QUESTION_PROPERTIES
 from koddi.agents.questions import normalize as normalize_questions, summary as question_summary
 from koddi.agents.queue import request_queue
-from koddi.agents.progress import FailureTracker, local_title, progress_text, title_source
+from koddi.agents.progress import FailureTracker, local_title, plan_error, progress_text, remaining_steps, resumes_plan, title_source
+from koddi.tools.read_tools import RESEARCH_TOOLS
 from koddi.agents.telemetry import ObservedClient, TurnMetrics, current_metrics
 from koddi.agents.history import (
     CHECKPOINT,
@@ -41,7 +42,7 @@ from koddi.telemetry.errors import report_error
 from koddi.policy.describe import describe_action
 from koddi.policy.grants import permission_profile as access_profile
 from koddi.policy.instructions import format_instructions
-from koddi.policy.reach import scope_check, wide_reach
+from koddi.policy.reach import explicit_read_only, scope_check, wide_reach
 from koddi.policy.review import review_action
 from koddi.agents.recovery import current_owner
 from koddi.remote import RemoteAIClient, remote_config
@@ -512,6 +513,7 @@ def with_file_names(request: str, attachment_ids: list[int]) -> str:
 
 async def background_title(config: dict, model: str, prompt: str, chat_id: int, previous: str) -> str:
     """Название приходит посреди ответа. Не вышло - берём начало запроса, чтобы чат не остался безымянным."""
+    from koddi.logs import log_event
     from koddi.logs.service import redact
 
     owner = _owner_or_empty()
@@ -520,18 +522,24 @@ async def background_title(config: dict, model: str, prompt: str, chat_id: int, 
     title = ""
     try:
         parts = []
-        async with asyncio.timeout(15):
+        # у рассуждающей модели часть лимита уходит на внутренние мысли: 64 токенов не хватало и текст приходил пустым
+        async with asyncio.timeout(25):
             async for chunk in RemoteAIClient(config).stream(
-                model=model, tools=[], options={"max_tokens": 64},
+                model=model, tools=[], options={"max_tokens": 1024},
                 messages=[{"role": "system", "content": TITLE_PROMPT}, {"role": "user", "content": title_source(redact(prompt[:4000]))}],
             ):
                 if chunk.get("reset"):
                     parts.clear()
                 if chunk.get("content"):
                     parts.append(chunk["content"])
-        title = redact(" ".join("".join(parts).split()).strip(' «»".'))[:72]
-    except Exception:  # noqa: BLE001 - сбой вспомогательной сессии не прерывает основной ход
-        LOGGER.info("чат %s: название не получено, беру начало запроса", chat_id)
+        first_line = next((line for line in "".join(parts).splitlines() if line.strip()), "")
+        title = redact(" ".join(first_line.split()).strip(' «»"\'.:'))[:72]
+        if not title:
+            LOGGER.warning("чат %s: модель вернула пустое название, беру начало запроса", chat_id)
+            log_event("WARNING", "ai.title_fallback", "Пустое название от модели", {"chat_id": chat_id})
+    except Exception as exc:  # noqa: BLE001 - сбой вспомогательной сессии не прерывает основной ход
+        LOGGER.warning("чат %s: название не получено (%s), беру начало запроса", chat_id, exc)
+        log_event("WARNING", "ai.title_fallback", "Ошибка подбора названия чата", {"chat_id": chat_id, "error": type(exc).__name__})
     if owner != _owner_or_empty():
         return ""
     return await durable_write(rename_fresh, chat_id, title or local_title(prompt), previous)
@@ -649,6 +657,20 @@ SOFT_STOP_NOTES = {
 }
 
 
+# сигнал только будит чтение, само решение всегда берём из зафиксированной записи в базе
+_answer_waiters: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
+
+
+def wake_answer(request_id: int) -> None:
+    waiter = _answer_waiters.get(request_id)
+    if waiter:
+        loop, event = waiter
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            pass  # окно закрыто, ответ уже в базе
+
+
 class AgentOrchestrator:
     """Цикл инструментов с удалённой моделью: история провайдера и история интерфейса хранятся отдельно."""
 
@@ -678,6 +700,11 @@ class AgentOrchestrator:
         options.pop("_context_checkpoint", None)
         agent_tools = options.pop("_agent_tools", None)
         background_read_only = options.pop("_background_read_only", False)
+        request = display_message if display_message is not None else user_message
+        research = mode == "research" or (
+            self._depth == 0 and mode in {"development", "debug", "build"} and explicit_read_only(request)
+        )
+        skip_hooks = background_read_only or research
         if config.get("provider") == "dokky":
             options["_chat_id"] = chat_id
         title_task = None
@@ -717,16 +744,18 @@ class AgentOrchestrator:
                 )
             )
             previous_plan = conn.execute(
-                "SELECT steps_json FROM agent_plans JOIN turns ON turns.id=agent_plans.turn_id "
+                "SELECT steps_json, turns.id FROM agent_plans JOIN turns ON turns.id=agent_plans.turn_id "
                 "WHERE turns.chat_id=? ORDER BY turns.id DESC LIMIT 1",
                 (chat_id,),
-            ).fetchone()
+            ).fetchone() if not research and resumes_plan(request) else None
         metrics = TurnMetrics(turn_id=turn_id)
         metric_token = current_metrics.set(metrics)
         client = ObservedClient(client, metrics)
         failures = FailureTracker()
         stop_blocks = 0
         plan: list[dict] = []
+        contract = {}
+        preserve_criteria = False
         calls_since_plan = 0
         created_ids: list[int] = []
 
@@ -745,14 +774,13 @@ class AgentOrchestrator:
             task, title_task = title_task, None
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            request = display_message if display_message is not None else user_message
             try:
                 return await durable_write(rename_fresh, chat_id, local_title(request), NEW_CHAT)
             except sqlite3.OperationalError:
                 LOGGER.exception("чат %s: название не записано", chat_id)
                 return ""
 
-        async def wait_input(kind: str, payload: dict):
+        async def wait_input(kind: str, payload: dict, *, action_tool: str | None = None, action_args: dict | None = None):
             with db() as conn:
                 request_id = int(
                     conn.execute(
@@ -772,37 +800,51 @@ class AgentOrchestrator:
                 parent = conn.execute("SELECT parent_chat_id FROM chats WHERE id=?", (chat_id,)).fetchone()
             shown_chat = parent[0] if parent and parent[0] else chat_id
             await event_bus.publish("agent.request.created", {"chat_id": shown_chat, "request_id": request_id, "kind": kind})
-            polls = 0
-            while True:
-                if cancel_event.is_set():
-                    raise asyncio.CancelledError
-                polls += 1
-                # человек включил «Разрешить всё», пока висел вопрос: он больше не ждёт ответа
-                if kind == "approval" and polls % 5 == 0 and access_profile(project_id) == "full":
-                    granted = {"approved": True}
-                    closed = await durable_write(execute, (
-                        "UPDATE agent_requests SET response_json=? WHERE id=? AND response_json IS NULL",
-                        (json.dumps(granted), request_id),
-                    ))
-                    if closed:
-                        from koddi.remote_control import remote_control
+            answered = asyncio.Event()
+            _answer_waiters[request_id] = (asyncio.get_running_loop(), answered)
+            try:
+                polls = 0
+                while True:
+                    if cancel_event.is_set():
+                        raise asyncio.CancelledError
+                    polls += 1
+                    # при смене профиля закрываем только то, что новая политика действительно разрешает
+                    if kind == "approval" and polls % 5 == 0 and access_profile(project_id) == "full":
+                        from koddi.policy.engine import decide
 
-                        remote_control.resolved(request_id, kind, granted)
-                with db() as conn:
-                    row = conn.execute(
-                        "SELECT response_json FROM agent_requests WHERE id=?", (request_id,)
-                    ).fetchone()
-                if row is None:
-                    raise RuntimeError("Запрос ввода больше не существует")
-                if row[0] is not None:
-                    answer = json.loads(row[0])
-                    if not isinstance(answer, dict):
-                        raise ValueError("Ответ пользователя должен быть объектом")
-                    # меню чатов снимает метку вопроса
-                    await event_bus.publish("agent.request.resolved", {"chat_id": shown_chat, "request_id": request_id})
-                    yield answer
-                    return
-                await asyncio.sleep(0.2)
+                        if action_tool is None or (
+                            await asyncio.to_thread(decide, action_tool, action_args or {}, workspace, project_id)
+                        ).action == "allow":
+                            granted = {"approved": True}
+                            closed = await durable_write(execute, (
+                                "UPDATE agent_requests SET response_json=? WHERE id=? AND response_json IS NULL",
+                                (json.dumps(granted), request_id),
+                            ))
+                            if closed:
+                                from koddi.remote_control import remote_control
+
+                                remote_control.resolved(request_id, kind, granted)
+                    with db() as conn:
+                        row = conn.execute(
+                            "SELECT response_json FROM agent_requests WHERE id=?", (request_id,)
+                        ).fetchone()
+                    if row is None:
+                        raise RuntimeError("Запрос ввода больше не существует")
+                    if row[0] is not None:
+                        answer = json.loads(row[0])
+                        if not isinstance(answer, dict):
+                            raise ValueError("Ответ пользователя должен быть объектом")
+                        # меню чатов снимает метку вопроса
+                        await event_bus.publish("agent.request.resolved", {"chat_id": shown_chat, "request_id": request_id})
+                        yield answer
+                        return
+                    try:
+                        await asyncio.wait_for(answered.wait(), timeout=0.2)
+                    except TimeoutError:
+                        pass
+                    answered.clear()
+            finally:
+                _answer_waiters.pop(request_id, None)
 
         async def with_attachments(text: str, identifiers: list[int]) -> str | list[dict]:
             from koddi.attachments.recognize import user_content
@@ -814,11 +856,16 @@ class AgentOrchestrator:
 
         async def take_corrections() -> list[dict]:
             """Сообщения, которые человек отправил «сейчас» во время работы: агент читает их между шагами."""
+            nonlocal research, skip_hooks, completion_reminded, preserve_criteria
             result = []
             for item in request_queue.waiting_corrections(chat_id, mode) if self._depth == 0 else []:
                 content = await with_attachments(item["content"], item["attachment_ids"]) if item["attachment_ids"] else item["content"]
                 message = await durable_write(request_queue.take_correction, chat_id, turn_id, item, content)
                 if message:
+                    completion_reminded = preserve_criteria = False
+                    if explicit_read_only(item["content"]):
+                        research = skip_hooks = True
+                        allowed_names.intersection_update(RESEARCH_TOOLS | {"task.complete", "task.ask_user"})
                     result.append(message)
             return result
 
@@ -1027,7 +1074,7 @@ class AgentOrchestrator:
                     plan = previous
                     from koddi.quality.gate import inherit_contract
 
-                    await asyncio.to_thread(inherit_contract, chat_id, turn_id)
+                    contract = await asyncio.to_thread(inherit_contract, chat_id, turn_id, source_turn=previous_plan[1])
                     # план переезжает в новый запуск: окно ведёт его дальше, а не показывает старым под прошлым ходом;
                     # в режиме планирования шаги - будущая работа, там свой документ plan.md
                     if mode != "plan":
@@ -1071,7 +1118,7 @@ class AgentOrchestrator:
                     tools = [t for t in tools if t["function"]["name"] not in SMALL_WINDOW_SKIP]
             mcp_bindings = {}
             # сабагенту со своим набором MCP не передаётся: не поднимаем серверы и не спрашиваем о них зря
-            if workspace and agent_tools is None and (
+            if workspace and not research and agent_tools is None and (
                 mode in {"development", "debug"}
                 or (config.get("provider") == "dokky" and mode in {"plan", "review"})
             ):
@@ -1138,6 +1185,11 @@ class AgentOrchestrator:
                     if not discovery.done():
                         discovery.cancel()
                     await asyncio.gather(discovery, return_exceptions=True)
+            if research:
+                # схемы сессии закреплены. Права проверяем отдельно до предзагрузки и исполнения
+                allowed_names &= RESEARCH_TOOLS | {"task.complete", "task.ask_user"}
+                if config.get("provider") != "dokky":
+                    tools = [item for item in tools if item["function"]["name"] in allowed_names]
             if agent_tools is not None:
                 from koddi.agents.subagents import CHILD_CONTROLS
 
@@ -1159,7 +1211,6 @@ class AgentOrchestrator:
             # только просьба человека: поручение вложенному агенту пишет модель
             erased = None
             if self._depth == 0:
-                request = display_message if display_message is not None else user_message
                 erased = await asyncio.to_thread(forget_everything, request)
             memory = await asyncio.to_thread(retrieve_memory, project_id, user_message)
             profile = await asyncio.to_thread(memory_context, project_id)
@@ -1180,8 +1231,8 @@ class AgentOrchestrator:
                 from koddi.agents.hints import turn_hints
 
                 hints = await asyncio.to_thread(
-                    turn_hints, project_id, workspace, user_message, {item["function"]["name"] for item in tools}, chat_id,
-                    run_hooks=not background_read_only,
+                    turn_hints, project_id, workspace, user_message, {item["function"]["name"] for item in tools} & allowed_names, chat_id,
+                    run_hooks=not skip_hooks,
                 )
             current_context = None
             pinned_system = None
@@ -1193,10 +1244,10 @@ class AgentOrchestrator:
                 depth = turn_mode(chat_id)
                 system = compose_coding_system_prompt()
                 # у начатого чата system закреплён сервером: что в нём устарело, доедет снимком
-                started = (load_session(chat_id) or {}).get("messages") or []
+                started = (await asyncio.to_thread(load_session, chat_id) or {}).get("messages") or []
                 pinned_system = str(started[0].get("content") or "") if started and started[0].get("role") == "system" else None
                 current_context = compose_coding_context(
-                    project_id=project_id, mode=mode, workspace=workspace, memory=memory, plan=plan, depth=depth, project_map=project_map,
+                    project_id=project_id, mode="research" if research else mode, workspace=workspace, memory=memory, plan=plan, depth=depth, project_map=project_map,
                     hints=hints, profile=profile, pinned_system=pinned_system,
                 )
             else:
@@ -1205,7 +1256,7 @@ class AgentOrchestrator:
                 tools, _ = fit_request_tools(tools, mcp_bindings)
                 system, _, _ = compose_system_prompt(
                     project_id=project_id,
-                    mode=mode,
+                    mode="research" if research else mode,
                     task=user_message,
                     workspace=workspace,
                     include_tools=bool(tools),
@@ -1370,7 +1421,6 @@ class AgentOrchestrator:
             runner.quality_depth = depth
             reach_checked: set[str] = set()
             if first and config.get("provider") == "dokky":
-                request = display_message if display_message is not None else user_message
                 with db() as conn:
                     title = conn.execute("SELECT title FROM chats WHERE id=?", (chat_id,)).fetchone()[0]
                 # чат назвали руками до первого сообщения - название не трогаем
@@ -1724,15 +1774,29 @@ class AgentOrchestrator:
                 context_checkpoint = False
                 # правки надо сдать через task.complete: там гейт качества. Напоминаем один раз, упрямая модель хода не зациклит
                 remind_complete = False
+                fallback_report = ""
                 if (
-                    not calls and reason != "length" and not completion_reminded and self._depth == 0
+                    not calls and reason != "length" and not research and self._depth == 0
                     and mode in {"development", "debug", "build"} and workspace is not None
                     and not any(item.get("status") in {"pending", "running"} for item in plan)
                     and "task.complete" in allowed_names
                 ):
                     from koddi.quality import gate
 
-                    remind_complete = bool(await asyncio.to_thread(gate.turn_changes, turn_id))
+                    needs_gate = bool(contract.get("acceptance") or await asyncio.to_thread(gate.turn_changes, turn_id))
+                    remind_complete = needs_gate and not completion_reminded
+                    if needs_gate and completion_reminded and not soft_kind and "qa.run" in allowed_names:
+                        decision = await asyncio.to_thread(
+                            gate.evaluate, turn_id=turn_id, workspace=workspace, project_id=project_id,
+                            mode=mode, tool_names=allowed_names, evidence=None, review_enabled=False, final_attempt=True,
+                            blocked_steps=[s["title"] for s in plan if s["status"] == "blocked"],
+                        )
+                        if decision.report:
+                            # локальный отчёт не входит в историю ответов модели, закреплённую на сервере
+                            fallback_report = "\n\n" + decision.report
+                            yield sse("message.delta", {"content": fallback_report, "message_id": message_id,
+                                      "turn_id": turn_id, "offset": len(text.encode("utf-16-le")) // 2})
+                            yield sse("quality.updated", {"turn_id": turn_id, "state": decision.state, "allowed": True})
                 channel = (
                     "commentary"
                     if calls
@@ -1740,7 +1804,7 @@ class AgentOrchestrator:
                     or remind_complete
                     or soft_kind
                     or (
-                        mode != "plan"
+                        mode != "plan" and not research
                         and any(item.get("status") in {"pending", "running"} for item in plan)
                     )
                     else "final"
@@ -1748,7 +1812,7 @@ class AgentOrchestrator:
                 await durable_write(
                     save_message,
                     message_id,
-                    text,
+                    text + fallback_report,
                     {
                         "status": "truncated" if reason == "length" else "completed",
                         "channel": channel,
@@ -1774,6 +1838,7 @@ class AgentOrchestrator:
                 if not calls:
                     if not pending_followup and (corrections := await take_corrections()):
                         messages.extend(corrections)
+                        yield sse("correction.applied", {"turn_id": turn_id})
                         yield sse("agent.status", {"text": "Учитываю уточнение"})
                         continue
                     if pending_followup:
@@ -1783,7 +1848,7 @@ class AgentOrchestrator:
                         pending_followup = None
                         continue
                     if (
-                        soft_kind is None and config.get("provider") == "dokky" and not remind_complete and mode != "plan"
+                        soft_kind is None and config.get("provider") == "dokky" and not remind_complete and mode != "plan" and not research
                         and any(item.get("status") in {"pending", "running"} for item in plan)
                     ):
                         soft_kind = "plan"
@@ -1809,6 +1874,8 @@ class AgentOrchestrator:
                             complete = True
                             break
                         hint = SOFT_NUDGES[soft_kind]
+                        if soft_kind == "plan":
+                            hint += " " + json.dumps(remaining_steps(plan), ensure_ascii=False)
                         if soft_kind == "verify":
                             hint += " Диагностика: " + json.dumps(diagnostics, ensure_ascii=False, default=str)[:3000]
                         nudge = {"role": "user", "content": hint}
@@ -1826,13 +1893,14 @@ class AgentOrchestrator:
                         completion_reminded = True
                         reminder = {
                             "role": "user",
-                            "content": "Files were changed in this turn: finish by calling task.complete with the summary "
-                                       "for the user, it runs the checks. Do not repeat the report as plain text.",
+                            "content": "Check the latest changes with qa.run when available. Resolve any remaining "
+                                       "requirements and call task.complete with summary and evidence for each "
+                                       "acceptance criterion. State actual blockers. Do not repeat the report as plain text.",
                         }
                         messages.append(reminder)
                         await durable_write(journal, chat_id, reminder)
                         continue
-                    elif mode != "plan" and any(
+                    elif mode != "plan" and not research and any(
                         item.get("status") in {"pending", "running"} for item in plan
                     ):
                         continuation = {
@@ -1861,14 +1929,18 @@ class AgentOrchestrator:
                 completion_summary = None
                 viewed: list[int] = []
                 tool_names_now = {t["function"]["name"] for t in tools}
-                prefetched = {} if pending_followup else await prefetch_reads(
+
+                def needs_correction() -> bool:
+                    return self._depth == 0 and bool(request_queue.waiting_corrections(chat_id, mode))
+
+                prefetched = {} if pending_followup or needs_correction() else await prefetch_reads(
                     calls, runner, cancel_event,
                     usable=lambda name, args: (
                         name in tool_names_now and name in allowed_names and name not in mcp_bindings
                         and not self._control_error(name, args) and not failures.needs_approval(name, args)
                     ),
                     hook=lambda name, args: plugin_hook("pre_tool", project_id, workspace, chat_id, name, args, None)
-                    if not background_read_only else asyncio.sleep(0),
+                    if not skip_hooks else asyncio.sleep(0),
                 )
                 announced: dict[str, dict] = {}
                 delegated: dict[str, dict] = {}
@@ -1903,6 +1975,9 @@ class AgentOrchestrator:
                     if pending_followup:
                         result = {"ok": False, "interrupted": True, "skipped": True,
                                   "error": "Восстановлен ответ прежнего запроса. Действие не исполнялось; сначала учтите новое сообщение пользователя и проверьте текущее состояние."}
+                    elif needs_correction() and call["id"] not in prefetched and call["id"] not in delegated:
+                        result = {"ok": False, "interrupted": True, "skipped": True,
+                                  "error": "Пришло уточнение пользователя. Вызов пропущен. Сначала учтите уточнение."}
                     elif complete:
                         result = {
                             "ok": False,
@@ -1921,50 +1996,37 @@ class AgentOrchestrator:
                         result = {"ok": False, "error": "Инструмент недоступен в активном режиме."}
                     elif name in stale_tools:
                         result = {"ok": False, "error": "Инструмент изменился после начала диалога и сейчас недоступен. Используй доступные инструменты текущего хода."}
-                    elif self._control_error(name, args):
-                        result = {"ok": False, "error": self._control_error(name, args)}
+                    elif error := self._control_error(name, args):
+                        result = {"ok": False, "error": error}
                     elif name == "plan.update":
-                        proposed = args.get("steps", [])
-                        valid = isinstance(proposed, list) and all(
-                            isinstance(s, dict)
-                            and s.get("title")
-                            and s.get("status") in {"pending", "running", "completed", "blocked"}
-                            for s in proposed
-                        )
-                        missing_document = (
-                            mode == "plan" and not str(args.get("document") or "").strip()
-                        )
-                        valid = valid and not missing_document
-                        result = (
-                            {"ok": valid, "steps": proposed}
-                            if valid
-                            else {
-                                "ok": False,
-                                "error": (
-                                    "В режиме планирования передайте document: полный Markdown-контракт реализации, а не только список шагов."
-                                    if missing_document
-                                    else "Некорректные шаги плана"
-                                ),
-                            }
-                        )
-                        # документ плана (plan.md) существует только в режиме планирования: в разработке модель
-                        # иногда присылает его сама, хотя её просили искать или исправлять, а не планировать
-                        document = str(args.get("document") or "") if mode == "plan" else ""
-                        if valid and args.get("contract"):
-                            from koddi.quality.gate import save_contract
+                        from koddi.quality.gate import normalize_contract, save_contract
 
-                            result["contract"] = await asyncio.to_thread(save_contract, turn_id, args["contract"])
-                        if valid and any(key in args for key in ("stage", "root_cause", "premise", "decision")) or (
-                            valid and any(isinstance(step, dict) and step.get("check") for step in proposed)
-                        ):
-                            result.update(await asyncio.to_thread(self._workflow_update, turn_id, project_id, workspace, args))
-                        if valid:
+                        proposed = args["steps"]
+                        document = args.get("document", "") if mode == "plan" else ""
+                        update = args.get("contract", {})
+                        revised = normalize_contract({**contract, **update})
+                        keys = {item.casefold() for item in revised.get("acceptance", [])}
+                        dropped = [item for item in contract.get("acceptance", []) if item.casefold() not in keys]
+                        if mode == "plan" and not document.strip():
+                            result = {"ok": False, "error": "В режиме планирования передайте document: полный Markdown-контракт реализации, а не только список шагов."}
+                        elif preserve_criteria and dropped:
+                            result = {"ok": False, "error": "Из плана исчезли критерии. Сохраните их и укажите результат для каждого в task.complete.",
+                                      "missing": dropped}
+                        else:
+                            result = {"ok": True, "steps": proposed, "document": document}
+                            if update:
+                                contract = await asyncio.to_thread(save_contract, turn_id, revised)
+                                result["contract"] = contract
+                            preserve_criteria = True
+                            if any(key in args for key in ("stage", "root_cause", "premise", "decision")) or any(
+                                step.get("check") for step in proposed
+                            ):
+                                result.update(await asyncio.to_thread(self._workflow_update, turn_id, project_id, workspace, args))
                             plan = proposed
                             await durable_write(execute, (
                                 "INSERT INTO agent_plans(turn_id,steps_json,document_markdown) VALUES (?,?,?) ON CONFLICT(turn_id) DO UPDATE SET steps_json=excluded.steps_json,document_markdown=CASE WHEN excluded.document_markdown<>'' THEN excluded.document_markdown ELSE agent_plans.document_markdown END",
                                 (turn_id, json.dumps(plan, ensure_ascii=False), document),
                             ))
-                            result["document"] = document
                             yield sse("plan.updated", result)
                     elif name == "task.ask_user":
                         result = {}
@@ -1973,6 +2035,7 @@ class AgentOrchestrator:
                             if isinstance(value, str):
                                 yield value
                             else:
+                                preserve_criteria = False
                                 result = {"ok": True, "response": value}
                     elif name == "task.complete":
                         diagnostics = getattr(runner, "completion_diagnostics", lambda: [])()
@@ -1980,25 +2043,27 @@ class AgentOrchestrator:
                         quality_report = ""
                         if mode != "plan" and diagnostics:
                             result = {"ok": False, "error": "Исправьте ошибки синтаксиса в изменённых файлах", "checks": diagnostics}
-                        elif mode != "plan" and any(
+                        elif mode != "plan" and not research and any(
                             s.get("status") in {"pending", "running"} for s in plan
                         ):
                             result = {
                                 "ok": False,
                                 "error": "В плане есть незавершённые шаги. Завершите их или отметьте блокировку с объяснением.",
+                                "remaining": remaining_steps(plan),
                             }
                         else:
                             async for value in self._quality_gate(
                                 client, selected, cancel_event, turn_id=turn_id, workspace=workspace, project_id=project_id,
                                 mode=mode, tool_names={t["function"]["name"] for t in tools} & allowed_names,
                                 evidence=args.get("evidence"), task=user_message, runner=runner, depth=depth,
+                                blocked_steps=[s["title"] for s in plan if s["status"] == "blocked"],
                             ):
                                 if isinstance(value, str):
                                     yield value
                                 else:
                                     result, quality_report = value
                         if result is None:
-                            reason = None if background_read_only else await plugin_hook("stop", project_id, workspace, chat_id, stop_blocks)
+                            reason = None if skip_hooks else await plugin_hook("stop", project_id, workspace, chat_id, stop_blocks)
                             if reason:
                                 stop_blocks += 1
                                 result = {"ok": False, "error": "A plugin Stop hook the user approved asks to keep working "
@@ -2135,7 +2200,7 @@ class AgentOrchestrator:
                             hook_block = early_outcome.get("hook_block")
                         else:
                             # хук плагина может только запретить: до вопроса человеку и до исполнения
-                            hook_block = None if background_read_only else await plugin_hook("pre_tool", project_id, workspace, chat_id, name, args, binding)
+                            hook_block = None if skip_hooks else await plugin_hook("pre_tool", project_id, workspace, chat_id, name, args, binding)
                         reach = None if hook_block or early is not None else wide_reach(execution_name, execution_args)
                         if reach and reach.key not in reach_checked:
                             # действие шире одного приложения или проекта: сначала сверяемся с просьбой, выполнится повтор
@@ -2192,12 +2257,18 @@ class AgentOrchestrator:
                                 if verdict and verdict["allowed"]:
                                     yield sse("agent.status", {"text": "Докки проверил и разрешил: " + (verdict["reason"] or action["title"].lower())})
                                 elif not known_site:
-                                    async for value in wait_input("approval", {**data, "action": action, "review": verdict}):
+                                    async for value in wait_input(
+                                        "approval", {**data, "action": action, "review": verdict},
+                                        action_tool=execution_name, action_args=execution_args,
+                                    ):
                                         if isinstance(value, str):
                                             yield value
                                         else:
                                             answer = value
-                                if answer.get("approved") is True:
+                                if needs_correction():
+                                    result = {"ok": False, "interrupted": True, "skipped": True,
+                                              "error": "Пока ждали подтверждение, пришло уточнение. Пересмотрите действие."}
+                                elif answer.get("approved") is True:
                                     if answer.get("scope") == "project_edits" and action.get("project_edits"):
                                         runner.allow_project_edits()
                                     command_output = _begin_command(chat_id, call["id"], runner)
@@ -2229,12 +2300,15 @@ class AgentOrchestrator:
                             runner.output_listener = None
                             _forget_running(chat_id, runner)
                             if result.get("ok") is not False:
-                                notes = None if background_read_only else await plugin_hook("post_tool", project_id, workspace, chat_id, name, args, result, binding)
+                                notes = None if skip_hooks else await plugin_hook("post_tool", project_id, workspace, chat_id, name, args, result, binding)
                                 if notes:
                                     result = {**result, "plugin_hook_feedback": notes}
                     metrics.tool(result, tool_elapsed)
                     if args is not None and not result.get("scope_check"):
-                        failures.record(name, args, result)
+                        if failures.record(name, args, result) == 2:
+                            result = {**result, "retry_guidance": "This same call failed twice. Inspect the actual "
+                                      "state for partial effects. Change the failing assumption or use a different "
+                                      "in-scope approach. Do not repeat the call unchanged."}
                     outcome = {
                         **data,
                         "result": result,
@@ -2267,6 +2341,10 @@ class AgentOrchestrator:
                             + "\n\n## Loaded scoped project rules\nThese workspace rules apply only within their stated scope. More specific rules take precedence over broader project rules, but never override application safety policy or explicit user instructions.\n"
                             + format_instructions(list(loaded_rules.values())),
                         }
+                    if name == "computer.use" and result.get("ok") and result.get("command") in {"native-view", "screen-view"}:
+                        viewed.append(result["data"]["attachment_id"])
+                    if name == "ui.verify" and result.get("vision") == "requested":
+                        viewed.extend(item["attachment_id"] for item in result["widths"] if item.get("attachment_id"))
                     if name == "attachment.view" and result.get("ok"):
                         viewed += [item["attachment_id"] for item in result["attachments"]]
                     if name == "plan.update" and isinstance(result, dict) and result.get("ok"):
@@ -2280,7 +2358,7 @@ class AgentOrchestrator:
                         ):
                             # модель забывает отмечать шаги, и план в окне застывает: короткое напоминание в результате
                             calls_since_plan = 0
-                            result = {**result, "plan_reminder": PLAN_REMINDER}
+                            result = {**result, "plan_reminder": PLAN_REMINDER, "remaining_steps": remaining_steps(plan)}
                     response = {
                         "role": "tool",
                         "tool_call_id": call["id"],
@@ -2334,6 +2412,7 @@ class AgentOrchestrator:
                 elif corrections := await take_corrections():
                     messages.extend(corrections)
                     complete = False
+                    yield sse("correction.applied", {"turn_id": turn_id})
                     yield sse("agent.status", {"text": "Учитываю уточнение"})
                 await durable_write(
                     save_message, activity_id, "", {"status": "completed", "events": events}
@@ -2348,16 +2427,21 @@ class AgentOrchestrator:
             await durable_write(save_completed_context, turn_id)
             metrics.stop_reason = "completed"
             await durable_write(metrics.persist, turn_id)
-            if generated := await ready_title(3):
+            if generated := await ready_title(8):
                 yield sse("chat.renamed", {"chat_title": generated, "turn_id": turn_id})
             yield sse("turn.completed", {"turn_id": turn_id})
             # память учится на запросах человека, а не на поручениях вложенных агентов
             if config.get("provider") != "dokky-test" and self._depth == 0:
-                from koddi.agents.profile_memory import learn_later, should_learn
+                from koddi.agents.profile_memory import learn_later, propose, should_learn
 
-                request = display_message if display_message is not None else user_message
                 # самообучение памяти идёт после ответа и не задерживает ход; ObservedClient уже не нужен
-                if await asyncio.to_thread(should_learn, chat_id, request):
+                proposed = False
+                if not origin and not research:
+                    try:
+                        proposed = await asyncio.to_thread(propose, chat_id, user_id)
+                    except Exception as exc:
+                        audit_event("WARNING", "memory.propose", type(exc).__name__, {"chat_id": chat_id})
+                if not proposed and not research and await asyncio.to_thread(should_learn, chat_id, request):
                     learn_later(getattr(client, "client", client), selected, chat_id=chat_id, project_id=project_id, message=request)
         except (asyncio.CancelledError, GeneratorExit):
             cancel_event.set()
@@ -2402,6 +2486,8 @@ class AgentOrchestrator:
             current_metrics.reset(metric_token)
             if "runner" in locals():
                 _forget_running(chat_id, runner)
+                if session := getattr(runner, "computer_session", None):
+                    await asyncio.to_thread(session.close, chat_id)
             if "runner" in locals() and getattr(runner, "read_cache", None) is not None:
                 metrics.local_read_cache = runner.read_cache.stats()
             try:
@@ -2416,7 +2502,7 @@ class AgentOrchestrator:
 
     async def _quality_gate(self, client, model: str, cancel_event, *, turn_id: int, workspace: Path | None,
                             project_id: int | None, mode: str, tool_names: set[str], evidence: Any, task: str,
-                            runner=None, depth: str | None = None):
+                            runner=None, depth: str | None = None, blocked_steps: list[str] | None = None):
         """Гейт перед task.complete: отдаёт события SSE и последним - (отказ или None, отчёт для итога)."""
         from koddi.quality import gate
         from koddi.quality.reviewer import needed, review_changes
@@ -2429,7 +2515,8 @@ class AgentOrchestrator:
 
         def evaluate():
             return gate.evaluate(turn_id=turn_id, workspace=workspace, project_id=project_id, mode=mode,
-                                 tool_names=tool_names, evidence=evidence, review_enabled=review_enabled)
+                                 tool_names=tool_names, evidence=evidence, review_enabled=review_enabled,
+                                 blocked_steps=blocked_steps)
 
         decision = await asyncio.to_thread(evaluate)
         quality_results: list = []
@@ -2533,6 +2620,8 @@ class AgentOrchestrator:
         error = next(Draft202012Validator(schema).iter_errors(args), None)
         if error:
             return error.message
+        if name == "plan.update":
+            return plan_error(args["steps"])
         if name == "task.ask_user":
             return None if normalize_questions(args) else "Передайте хотя бы один вопрос"
         if name == "task.complete" and not args["summary"].strip():

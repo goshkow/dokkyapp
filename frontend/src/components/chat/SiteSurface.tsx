@@ -3,14 +3,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { atRest, LEAD, stepEdge, TRAIL, type SpringEdge } from '../../lib/spring';
 import { reducedMotion } from '../../lib/motion';
 import { createPortal } from 'react-dom';
-import { appColor, glassActive, nextFade, useNativeTiles, type GlassFade } from '../../lib/glass';
+import { appColor, flushSiteGlass, glassActive, nextFade, resendGlass, useNativeTiles, type GlassFade } from '../../lib/glass';
 import { useFieldHost } from '../../state/field';
 import { SurfaceIcon } from '../sidebar/SurfaceIcon';
 import { siteFieldHeight } from '../../state/siteField';
 import { setWide } from '../../state/panels';
 import { leftShown, useUi } from '../../state/ui';
 import { useConnection } from '../../state/connection';
-import { bindFrame, closeSurfaceOverlay, command, openSurfaceWorkspace, pressSurfaceTab, reloadSurface, sendLayout, setLayoutProvider, setSurfaceProduct, surface, useSurface, type SiteTabs, type SurfaceBox } from '../../state/surface';
+import { bindFrame, closeSurfaceOverlay, command, openSurfaceWorkspace, pressSurfaceTab, reloadSurface, sendLayout, setLayoutProvider, setSurfaceProduct, surface, useSurface, wakeSiteField, type SiteTabs, type SurfaceBox } from '../../state/surface';
 
 /** Загрузка затянулась: заставка держится 12 с, поэтому подпись появляется чуть раньше, чем станет видна. */
 function useSlow(loading: boolean): boolean {
@@ -171,6 +171,16 @@ function SiteFieldSlots() {
   const product = site?.product && site.product.o > 0.5 ? site.product : null;
   const pill = site?.pill && site.pill.o > 0.5 && site.workspace ? site.pill : null;
   const fieldHeight = height || field?.h || 0;
+  const missing = !field;
+  useEffect(() => {
+    // повторяем замер на стороне сайта. Старая рамка могла принадлежать другому чату или окну
+    if (!missing) return;
+    const timers = [120, 480, 1500].map((ms) => window.setTimeout(() => {
+      if (!document.hidden && surface.get().field && !surface.get().overlay) wakeSiteField();
+    }, ms));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [missing]);
+  useLayoutEffect(flushSiteGlass, [field?.x, field?.y, field?.w, field?.h, field?.r, fieldHeight, expanded, pill, product]);
   return (
     <>
       {field && (
@@ -398,9 +408,10 @@ export function SiteSurface({ shown }: { shown: boolean }) {
     const timer = window.setTimeout(() => { live.current = false; relayout.current(); }, HIDDEN_GLASS_MS);
     return () => window.clearTimeout(timer);
   }, [shown]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     surface.set({ field });
-    relayout.current();
+    if (field) wakeSiteField();
+    else relayout.current();
   }, [field, pillCapable, underCapable, whole]);
 
   useEffect(() => {
@@ -432,8 +443,30 @@ export function SiteSurface({ shown }: { shown: boolean }) {
     if (shell) classes.observe(shell, { attributes: true, attributeFilter: ['class'] });
     classes.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-surface', 'data-caption-mode'] });
     // панели едут анимацией: после неё кнопки окна стоят на новом месте
-    const settle = window.setInterval(schedule, 1000);
+    const settle = window.setInterval(() => {
+      if (live.current && !document.hidden) schedule();
+    }, 1000);
+    // возврат в окно после Alt-Tab или из фона: будим замер поля сайта и заново отправляем рамки стекла
+    let settled = 0;
+    const resume = () => {
+      window.clearTimeout(settled);
+      if (frameId) cancelAnimationFrame(frameId);
+      frameId = 0;
+      if (document.hidden || !live.current) return;
+      wakeSiteField();
+      // после возврата WebKit пересчитывает высоту фрейма позже главного вида
+      settled = window.setTimeout(() => {
+        if (document.hidden || !live.current || !surface.get().field) return;
+        wakeSiteField();
+        resendGlass();
+      }, 180);
+    };
+    const onActive = (event: Event) => { if ((event as CustomEvent<boolean>).detail) resume(); };
     window.addEventListener('resize', schedule);
+    window.addEventListener('focus', resume);
+    window.addEventListener('pageshow', resume);
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('koddi:window-active', onActive);
     return () => {
       setLayoutProvider(() => undefined);
       relayout.current = () => undefined;
@@ -441,7 +474,12 @@ export function SiteSurface({ shown }: { shown: boolean }) {
       resize.disconnect();
       classes.disconnect();
       window.clearInterval(settle);
+      window.clearTimeout(settled);
       window.removeEventListener('resize', schedule);
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('pageshow', resume);
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('koddi:window-active', onActive);
       cancelAnimationFrame(frameId);
     };
   }, []);

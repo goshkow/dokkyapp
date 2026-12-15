@@ -29,7 +29,9 @@ export function Composer() {
   const scope = useUi((s) => s.scope);
   const development = scope === 'development';
   const search = scope === 'search';
-  const planning = useComposer((s) => s.agentMode === 'plan');
+  const mode = useComposer((s) => s.agentMode);
+  const planning = mode === 'plan' || mode === 'research';
+  const label = mode === 'research' ? 'Исследование без правок' : mode === 'review' ? 'Проверка' : 'Планирование';
   const recording = useComposer((s) => s.recording);
   const transcribing = useComposer((s) => s.transcribing);
   const voicePreview = useComposer((s) => s.voicePreview);
@@ -190,13 +192,13 @@ export function Composer() {
           id="planning-chip"
           type="button"
           className="planning-chip"
-          title="Выключить планирование"
-          hidden={!planning}
+          title={mode === 'plan' ? 'Выключить планирование' : `Выключить режим «${label}»`}
+          hidden={!planning && mode !== 'review'}
           disabled={running}
           onClick={() => composer.set({ agentMode: 'development' })}
         >
           <ListTodo aria-hidden="true" />
-          <span>Планирование</span>
+          <span>{label}</span>
           <X aria-hidden="true" />
         </button>
       )}

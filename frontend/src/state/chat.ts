@@ -1,5 +1,6 @@
 /* Работа с открытым чатом: открытие, синхронизация, отправка, остановка. Режимы разработки и Докки (чат) делят одну ленту. */
 import { api, cloudPath, patch, post } from '../lib/api';
+import { RecentHistory } from '../lib/recentHistory';
 import { cacheGet, cacheSet } from '../lib/cache';
 import { cloudMessage } from '../lib/cloud';
 import { serverTime } from '../lib/format';
@@ -70,7 +71,7 @@ function resetForView(): void {
 
 const initialMode = (current: Chat | null): AgentMode => {
   const mode = current?.mode === 'build' ? 'development' : current?.mode;
-  return (['development', 'chat', 'plan', 'debug', 'review'] as const).find((value) => value === mode) ?? 'development';
+  return (['development', 'chat', 'plan', 'debug', 'review', 'research'] as const).find((value) => value === mode) ?? 'development';
 };
 
 async function enter(version: number): Promise<void> {
@@ -96,9 +97,14 @@ view.subscribe(() => {
 });
 
 /** Выход из аккаунта или отзыв сессии: открытый чат и всё, что с ним связано, сбрасывается. */
+const recent = new RecentHistory();
+const historyOwner = () => String(data.get().account?.user?.id ?? '');
+let previousOwner = historyOwner();
 let wasReady = false;
 data.subscribe(() => {
   const ready = isReady(data.get().account);
+  if (!ready || previousOwner !== historyOwner()) recent.clear();
+  previousOwner = historyOwner();
   if (wasReady && !ready) {
     resetForView();
     composer.set({ text: '' });
@@ -122,74 +128,84 @@ const CLOUD_PAGE = 40;
 const KEPT = 3000;
 const localOlder = { exhausted: false };
 
-function showLocal(messages: Message[]): void {
+function showLocal(messages: Message[], replace = false): void {
   // показанное раньше остаётся: иначе после нового ответа верх ленты съезжал бы на размер страницы
   const oldest = Number(messages[0]?.id ?? -Infinity);
-  const earlier = chat.get().messages.filter((item) => Number(item.id) < oldest);
+  const earlier = replace ? [] : chat.get().messages.filter((item) => Number(item.id) < oldest);
   if (!earlier.length && messages.length < LOCAL_PAGE) localOlder.exhausted = true;
   const combined = [...earlier, ...messages];
   applyMessages(combined);
   chat.set({ olderAvailable: !localOlder.exhausted && combined.length > 0 && combined.length < KEPT });
 }
 
-async function openLocal(current: Chat, version: number): Promise<void> {
+let localRequest = 0;
+let syncAfterOpen = -1;
+
+async function readLocal(current: Chat, version: number, opening: boolean): Promise<void> {
   const signal = ctl.view.signal;
-  chat.set({ load: 'loading', loadError: '' });
-  setRunning(false);
-  let loaded: [Message[], TurnState, PlanSnapshot, Change[]];
-  try {
-    loaded = await Promise.all([
-      api<Message[]>(`/api/chats/${current.id}/messages?limit=${LOCAL_PAGE}`, { signal }),
-      api<TurnState>(`/api/chats/${current.id}/turn`, { signal }),
-      api<PlanSnapshot>(`/api/chats/${current.id}/plan`, { signal }),
-      api<Change[]>(`/api/chats/${current.id}/changes`, { signal }),
-    ]);
-  } catch (error) {
-    if ((error as Error).name === 'AbortError' || signal.aborted || stale(version, current.id)) return;
-    chat.set({ load: 'failed', loadError: (error as Error).message });
-    setStatus('Не удалось загрузить историю чата');
-    return;
+  const owner = historyOwner();
+  const ticket = ++localRequest;
+  const obsolete = () => signal.aborted || ticket !== localRequest || owner !== historyOwner() || stale(version, current.id);
+  const base = `/api/chats/${current.id}`;
+  if (opening) {
+    chat.set({ load: 'loading', loadError: '', messages: recent.get(owner, current) });
+    setRunning(false);
   }
-  if (signal.aborted || stale(version, current.id)) return;
-  const [messages, turn, plan, changes] = loaded;
-  chat.set({ load: 'ready' });
-  showLocal(messages);
-  setPlan(plan);
-  setPlanTurnState(turn);
-  setChanges(changes);
+  // задержка сессии или панели не должна удерживать ленту и ответы на вопросы
+  const snapshot = chat.get();
+  const plan = api<PlanSnapshot>(base + '/plan', { signal }).catch(() => null);
+  const changes = api<Change[]>(base + '/changes', { signal }).catch(() => null);
+  if (opening) void showRequests().catch(() => undefined);
+  const [messages, turn] = await Promise.all([
+    api<Message[]>(`${base}/messages?limit=${LOCAL_PAGE}&compact=true`, { signal }),
+    api<TurnState>(base + '/turn?compact=true', { signal }),
+  ]);
+  if (obsolete()) return;
+  recent.put(owner, current, messages);
+  if (opening) clearStreamState();
+  showLocal(messages, opening);
   setRunning(turn.active);
-  await loadCodingSession(current.id, version);
-  if (stale(version, current.id)) return;
-  clearStreamState();
-  if (turn.turn?.status === 'failed') setStatus(`Ошибка: ${turn.turn.summary || 'ответ прерван'}`);
-  else setStatus(turn.active ? 'Агент работает…' : 'Готово');
-  await showRequests();
-  if (stale(version, current.id)) return;
+  if (!turn.active) chat.set({ optimistic: null });
+  if (opening) {
+    chat.set({ load: 'ready' });
+    if (syncAfterOpen === version) {
+      syncAfterOpen = -1;
+      scheduleSyncNow();
+    }
+    if (turn.turn?.status === 'failed') setStatus(`Ошибка: ${turn.turn.summary || 'ответ прерван'}`);
+    else setStatus(turn.active ? 'Агент работает…' : 'Готово');
+    if (turn.active) void attachLocal(current.id);
+  } else if (turn.active || chat.get().requests.length) {
+    void showRequests().catch(() => undefined);
+  }
+  void plan.then((value) => {
+    if (value && !obsolete() && chat.get().plan === snapshot.plan) {
+      setPlan(value);
+      setPlanTurnState(turn);
+    }
+  });
+  void changes.then((value) => {
+    if (value && !obsolete() && chat.get().changes === snapshot.changes) setChanges(value);
+  });
+  void loadCodingSession(current.id, version);
   void refreshQueue().catch(() => undefined);
-  if (turn.active) void attachLocal(current.id);
+}
+
+async function openLocal(current: Chat, version: number): Promise<void> {
+  try {
+    await readLocal(current, version, true);
+  } catch (error) {
+    if ((error as Error).name === 'AbortError' || stale(version, current.id)) return;
+    chat.set({ load: 'failed', loadError: (error as Error).message, messages: [] });
+    setStatus('Не удалось загрузить историю чата');
+  }
 }
 
 export async function syncLocal(): Promise<void> {
-  const current = view.get().chat;
-  const version = view.get().version;
-  if (!current || view.get().page !== 'chat' || !isDevelopment()) return;
-  const [messages, turn, plan, changes] = await Promise.all([
-    api<Message[]>(`/api/chats/${current.id}/messages?limit=${LOCAL_PAGE}`),
-    api<TurnState>(`/api/chats/${current.id}/turn`),
-    api<PlanSnapshot>(`/api/chats/${current.id}/plan`),
-    api<Change[]>(`/api/chats/${current.id}/changes`),
-  ]);
-  if (stale(version, current.id)) return;
-  showLocal(messages);
-  setPlan(plan);
-  setPlanTurnState(turn);
-  setChanges(changes);
-  setRunning(turn.active);
-  if (!turn.active) chat.set({ optimistic: null });
-  // ход мог начаться без подключённого потока (очередь, телефон): карточка подтверждения не должна теряться
-  if (turn.active || chat.get().requests.length) await showRequests();
-  await loadCodingSession(current.id, version);
-  await refreshQueue();
+  const { chat: current, version, page } = view.get();
+  if (!current || page !== 'chat' || !isDevelopment()) return;
+  if (chat.get().load === 'loading') { syncAfterOpen = version; return; }
+  await readLocal(current, version, false);
 }
 
 export async function attachLocal(chatId: Id, after: string | number = 0): Promise<void> {
@@ -226,7 +242,7 @@ export async function loadOlderLocal(limit = OLDER_PAGE): Promise<void> {
   const version = view.get().version;
   chat.set({ olderBusy: true });
   try {
-    const previous = await api<Message[]>(`/api/chats/${current.id}/messages?before=${first.id}&limit=${limit}`);
+    const previous = await api<Message[]>(`/api/chats/${current.id}/messages?before=${first.id}&limit=${limit}&compact=true`);
     if (stale(version, current.id)) return;
     localOlder.exhausted = previous.length < limit;
     const known = new Set(previous.map((item) => item.id));
@@ -806,8 +822,8 @@ export async function savePermission(value: 'ask' | 'trusted' | 'full'): Promise
   if (value === 'full') {
     const choice = await choiceDialog(
       'Разрешить Докки всё?',
-      'В этом режиме Докки выполняет любые действия без подтверждений: изменяет любые файлы на компьютере, в том числе вне проекта, запускает любые команды и программы, меняет настройки. Откатить сделанное получится только там, где сохранена резервная копия.'
-        + '\n\nРекомендуем вместо этого автоматический режим: Докки сам проверит каждое действие на нужность для задачи и безопасность перед выполнением, а в сомнительных случаях спросит вас.',
+      'В этом режиме Докки выполняет любые действия без подтверждений: изменяет любые файлы на компьютере, в том числе вне проекта, запускает любые команды и программы, меняет настройки. Доступ к окну или всему экрану по-прежнему нужно дать отдельно. Откат возможен только при наличии резервной копии.'
+        + '\n\nРекомендуем вместо этого автоматический режим. Докки проверит команды и правки, а в сомнительных случаях спросит вас.',
       'Разрешить всё',
       'Включить автоматический режим',
       'alternative',

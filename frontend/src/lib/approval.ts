@@ -9,7 +9,7 @@ const labels: Record<string, string> = {
   'file.create': 'Создать файл', 'file.write_patch': 'Изменить файл', 'file.edit': 'Изменить файл',
   'file.search_replace': 'Заменить текст в файле', 'file.delete': 'Удалить файл',
   'file.move': 'Переместить файл', 'file.copy': 'Скопировать файл', 'file.restore': 'Восстановить файлы',
-  'patch.apply': 'Применить изменения к файлам', 'patch.preview': 'Проверить изменения файлов',
+  'patch.apply': 'Изменить файлы', 'patch.preview': 'Проверить изменения файлов',
   'workspace.open': 'Открыть рабочую папку', 'workspace.create': 'Создать рабочую папку',
   'agent.continue': 'продолжить работу', 'workspace.snapshot': 'Сохранить резервную копию проекта', 'mcp.tools_list': 'Подключить внешние инструменты',
   'mcp.tool_call': 'Выполнить действие внешнего инструмента', 'process.kill': 'Остановить процесс',
@@ -23,6 +23,9 @@ const labels: Record<string, string> = {
   'qa.run': 'Запустить проверки проекта', 'quality.run': 'Проверить качество кода',
 };
 const computerActions: Record<string, string> = {
+  'native-view': 'Разрешить управление окном', 'native-open': 'Открыть приложение и разрешить управление окном',
+  'native-click': 'Нажать элемент окна', 'native-fill': 'Заполнить пустое поле',
+  'native-screen': 'Разрешить управление всем экраном', 'screen-view': 'Сохранить весь экран в чате и передать модели',
   guide: 'Прочитать правила управления приложениями', status: 'Проверить доступ к управлению приложениями',
   'list-apps': 'Посмотреть запущенные приложения', 'list-windows': 'Посмотреть окна приложений', 'list-displays': 'Посмотреть экраны',
   snapshot: 'Прочитать окно приложения', find: 'Найти элемент в приложении', get: 'Прочитать свойство элемента', is: 'Проверить состояние элемента',
@@ -40,6 +43,50 @@ const computerActions: Record<string, string> = {
   batch: 'Выполнить несколько действий в приложении',
 };
 
+function pageAddress(value: string) {
+  try {
+    const url = new URL(value);
+    return url.host ? text(`${url.protocol}//${url.host}${url.pathname}`, 240) : '';
+  } catch { return ''; }
+}
+
+/** сверяем подпись сервера с разобранными аргументами, не теряя дополнительные цели */
+export function approvalTargets(tool: string, scope: string[], target?: string): string[] {
+  if (!target) return scope;
+  // путь сам может содержать запятую, поэтому сравниваем собранную строку целиком
+  if (tool === 'patch.apply') {
+    const files = [...scope].sort().slice(0, 8).join(', ');
+    // describe_action ограничивает сводку 400 символами Unicode
+    const chars = Array.from(files);
+    if (target === files || (chars.length > 400 && target === chars.slice(0, 399).join('') + '…')) return scope;
+  }
+  if (tool === 'file.read_many' && target === scope.slice(0, 8).join(', ')) return scope;
+  if ((tool === 'file.move' || tool === 'file.copy') && target === scope.join(' → ')) return [target];
+  if (tool === 'git.add' && target === scope.join(', ')) return scope;
+  const label = tool === 'ui.verify' ? pageAddress(target) : target;
+  return label ? [...new Set([label, ...scope])] : scope;
+}
+
+export function approvalGrant(scope: string, targets: string[]) {
+  // сокращаем только точный повтор списка файлов, другой путь может означать более широкий доступ
+  const files = targets.slice(0, 3).map(path => `правки файла ${path}`).join(', ');
+  const rest = targets.length > 3 ? ` и ещё ${targets.length - 3}` : '';
+  if (scope === files + rest) {
+    return targets.length === 1 ? 'Правки этого файла без запросов до конца чата.'
+      : 'Правки этих файлов без запросов до конца чата.';
+  }
+  return `Дальше без вопросов в этом чате: ${scope}`;
+}
+
+export function windowDetail(detail: string, args: Record<string, unknown>) {
+  // сервер дублирует в описании служебное имя действия и ссылку на кадр
+  if (typeof args.command !== 'string' || !Object.hasOwn(computerActions, args.command)) return detail;
+  const ref = typeof args.window_id === 'string' ? args.window_id : '';
+  const app = typeof args.app === 'string' ? args.app : '';
+  return detail.split('\n').filter(line => line !== `действие: ${args.command}` && line !== `${app} · ${ref}`).join('\n')
+    .replace(/(x: \d+)\ny: (\d+)/, '$1, y: $2');
+}
+
 /** описание строится по структуре вызова, содержимое файлов и произвольный JSON в подтверждение не попадают */
 export function summarizeApproval(name: unknown, raw: unknown): ApprovalSummary {
   const tool = text(name, 100).replaceAll('__', '.');
@@ -48,7 +95,11 @@ export function summarizeApproval(name: unknown, raw: unknown): ApprovalSummary 
   const details: string[] = [];
   const description = text(args.description);
   if (description) details.push(description);
-  const add = (value: unknown) => { const label = text(value, 240); if (label && !scope.includes(label)) scope.push(label); };
+  const add = (value: unknown) => {
+    if (scope.length >= 100) return;
+    const label = text(value, tool === 'patch.apply' ? 4096 : 240);
+    if (label && !scope.includes(label)) scope.push(label);
+  };
   for (const key of ['path', 'source', 'destination', 'working_directory', 'cwd']) add(args[key]);
   if (Array.isArray(args.paths)) args.paths.slice(0, 100).forEach(add);
   const patch = typeof args.patch === 'string' ? args.patch : tool.startsWith('patch.') && typeof args.content === 'string' ? args.content : '';
@@ -57,15 +108,16 @@ export function summarizeApproval(name: unknown, raw: unknown): ApprovalSummary 
   if (tool === 'computer.use') {
     title = computerActions[text(args.command)] ?? 'Управлять приложением';
     add(args.app);
-    if (typeof args.window_id === 'string') add(`Окно ${text(args.window_id, 64)}`);
+    if (typeof args.window_id === 'string') {
+      if (!text(args.command).startsWith('native-')) add(`Окно ${text(args.window_id, 64)}`);
+      else if (!args.app) add('Выбранное окно');
+    }
     if (typeof args.text === 'string') details.push(`Текст: ${args.text.length.toLocaleString('ru-RU')} символов`);
     if (typeof args.combo === 'string') details.push(`Клавиши: ${text(args.combo, 60)}`);
     if (Array.isArray(args.items)) details.push(`Действий: ${args.items.length.toLocaleString('ru-RU')}`);
     if (args.headed === true) details.push('Физический ввод: мышь и клавиатура двигаются на экране');
   }
-  if (typeof args.url === 'string') {
-    try { const url = new URL(args.url); add(`${url.protocol}//${url.host}${url.pathname}`); } catch { /* некорректный адрес не выводим */ }
-  }
+  if (typeof args.url === 'string') add(pageAddress(args.url));
   if (tool === 'shell.run' || (tool !== 'computer.use' && typeof args.command === 'string')) {
     if (tool === 'shell.run') title = 'Выполнить команды в терминале';
     const command = typeof args.command === 'string' ? args.command : '';
@@ -90,6 +142,7 @@ export function summarizeApproval(name: unknown, raw: unknown): ApprovalSummary 
   if (typeof args.branch === 'string') add(`Ветка: ${text(args.branch)}`);
   if (typeof args.server === 'string') add(`Сервер: ${text(args.server)}`);
   if (!labels[tool] && tool !== 'shell.run' && tool !== 'computer.use') details.push(`Инструмент: ${tool || 'внешний'}`);
+  if (tool === 'computer.use' && args.command === 'native-screen') return { title, scope, details };
   if (scope.length === 0) scope.push(tool === 'computer.use' ? 'Локальное приложение' : tool === 'shell.run' ? 'Терминал на этом компьютере' : labels[tool] ? 'Текущий проект' : `Инструмент: ${tool || 'внешний'}`);
   return { title, scope: scope.slice(0, 100), details };
 }

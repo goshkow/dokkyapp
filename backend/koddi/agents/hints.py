@@ -76,6 +76,16 @@ def turn_hints(project_id: int | None, workspace: Path | None, user_message: str
                 }
         except Exception as exc:
             audit_event("WARNING", "hints.skills", str(exc)[:300], {"project_id": project_id})
+    if "project.map" in tool_names:
+        try:
+            from koddi.projectmap import service, views
+
+            if service.state(project_id).get("built_at"):
+                related = views.task_context(service.graph(project_id, owner), text)
+                if related:
+                    hints["task_files"] = related
+        except Exception as exc:
+            audit_event("WARNING", "hints.map", type(exc).__name__, {"project_id": project_id})
     if "project.knowledge" in tool_names:
         try:
             from koddi.knowledge.service import search

@@ -84,9 +84,9 @@ def test_full_access_keeps_path_guards_and_computer_consent(profile):
     assert decide('file.create', {'path': '../private.txt'}, root, project).action == 'block'
     assert decide('file.create', {'path': 'file.txt'}, None, project).action == 'block'
     assert decide('unknown.tool', {}, root, project).action == 'block'
-    assert decide('computer.use', {'action': 'observe', 'pid': 1}, root, project).action == 'allow'
+    assert decide('computer.use', {'command': 'native-windows'}, root, project).action == 'allow'
     assert client.put('/api/computer/consent', json={'enabled': False}).status_code == 200
-    assert decide('computer.use', {'action': 'observe', 'pid': 1}, root, project).action == 'block'
+    assert decide('computer.use', {'command': 'native-windows'}, root, project).action == 'block'
 
 
 def test_activity_lease_is_chat_and_account_scoped_and_expires(profile, monkeypatch):

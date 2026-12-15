@@ -8,6 +8,7 @@ const OPEN_LIMIT_MS = 1500;
 
 let opened: Promise<IDBDatabase | null> | null = null;
 let owner = '';
+let epoch = 0;
 
 function open(): Promise<IDBDatabase | null> {
   opened ??= new Promise((resolve) => {
@@ -27,17 +28,18 @@ function open(): Promise<IDBDatabase | null> {
 }
 
 /** Кому принадлежит кэш: у другого аккаунта чужие данные не показываются. */
-export const setCacheOwner = (id: string): void => { owner = id; };
+export const setCacheOwner = (id: string): void => { if (owner !== id) epoch++; owner = id; };
 const keyOf = (name: string): string => `${owner}:${name}`;
 
 export async function cacheGet<T>(name: string): Promise<T | undefined> {
   if (!owner) return undefined;
+  const ticket = epoch;
   const db = await open();
-  if (!db) return undefined;
+  if (!db || ticket !== epoch) return undefined;
   return new Promise((resolve) => {
     try {
       const request = db.transaction(STORE, 'readonly').objectStore(STORE).get(keyOf(name));
-      request.onsuccess = () => resolve((request.result as { value: T } | undefined)?.value);
+      request.onsuccess = () => resolve(ticket !== epoch ? undefined : (request.result as { value: T } | undefined)?.value);
       request.onerror = () => resolve(undefined);
     } catch {
       resolve(undefined);
@@ -47,8 +49,9 @@ export async function cacheGet<T>(name: string): Promise<T | undefined> {
 
 export function cacheSet(name: string, value: unknown): void {
   if (!owner) return;
+  const ticket = epoch;
   void open().then((db) => {
-    if (!db) return;
+    if (!db || ticket !== epoch) return;
     try {
       const store = db.transaction(STORE, 'readwrite').objectStore(STORE);
       store.put({ value, at: Date.now() }, keyOf(name));
@@ -88,6 +91,7 @@ function prune(db: IDBDatabase): void {
 }
 
 export function cacheClear(): void {
+  epoch++;
   void open().then((db) => {
     try {
       db?.transaction(STORE, 'readwrite').objectStore(STORE).clear();

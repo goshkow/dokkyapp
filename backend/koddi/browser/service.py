@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse, urlsplit
 
 import httpx
 
+from koddi.policy.account import local_owner
 from koddi.policy.network import (
     DEFAULT_LIMITS,
     REDIRECT_STATUSES,
@@ -298,19 +299,23 @@ def meta_of(session_id: int) -> dict[str, Any]:
     return _META.setdefault(session_id, {})
 
 
+def _mine(session_id: int) -> bool:
+    return session_id in _PAGES and _META.get(session_id, {}).get("owner") == local_owner()
+
+
 def session_info(session_id: int | None) -> dict[str, Any] | None:
     """Описание живой страницы (без обращения к Playwright: можно вызывать из любого потока)."""
-    if session_id is None or session_id not in _PAGES:
+    if session_id is None or not _mine(session_id):
         return None
     return _info(session_id)
 
 
 def live_sessions() -> list[dict[str, Any]]:
-    return [_info(session_id) for session_id in list(_PAGES)]
+    return [_info(session_id) for session_id in list(_PAGES) if _mine(session_id)]
 
 
 def latest_session_id() -> int | None:
-    return next(reversed(_PAGES), None) if _PAGES else None
+    return next((sid for sid in reversed(_PAGES) if _mine(sid)), None)
 
 
 def _short_error(exc: BaseException) -> str:
@@ -421,8 +426,9 @@ def browser_open(
     else:
         target = validate_url(url)
         target_url = str(target)
+    owner = local_owner()
     if replace and project_id is not None:
-        for old_id in [key for key, meta in _META.items() if meta.get("project_id") == project_id]:
+        for old_id in [key for key, meta in _META.items() if meta.get("project_id") == project_id and meta.get("owner") == owner]:
             _close_session(old_id)
     if len(_PAGES) >= _MAX_PAGES:
         raise NetworkAccessError("browser page limit exceeded: close an old page with browser.close")
@@ -435,7 +441,7 @@ def browser_open(
     session_id = next(_SESSION_IDS)
     events: dict[str, list[dict[str, Any]]] = {"console": [], "network": []}
     meta = {
-        "project_id": project_id, "url": target_url, "title": "", "native": native, "file": file_mode,
+        "owner": owner, "project_id": project_id, "url": target_url, "title": "", "native": native, "file": file_mode,
         "allow_private": allow_private,
         "workspace": str(workspace) if workspace is not None else None,
         "seq": 0, "shots": 0, "by_request": {},
@@ -811,7 +817,7 @@ def browser_event(session_id: int | None, action: str, payload: dict | None = No
     payload = dict(payload or {})
     session_id = _resolve_id(session_id)
     page = _PAGES.get(session_id) if session_id else None
-    if page is None:
+    if page is None or not _mine(session_id):
         return {"ok": False, "error": "browser session not found: open a page with browser.open", "session_id": session_id}
     events = _SESSION_EVENTS.get(session_id, {})
     meta = _META.get(session_id, {})
@@ -991,7 +997,7 @@ def _close_session(session_id: int) -> None:
 def browser_frame(session_id: int, quality: int = 55, *, raw: bool = False) -> dict:
     """Кадр живого окна; raw отдаёт байты JPEG без base64 - панель берёт кадры потоком, лишняя перекодировка заметна."""
     page = _PAGES.get(session_id)
-    if page is None:
+    if page is None or not _mine(session_id):
         return {"ok": False, "error": "browser session not found"}
     try:
         data = page.screenshot(type="jpeg", quality=max(20, min(int(quality), 90)), timeout=5000, animations="allow", caret="initial")
@@ -1013,7 +1019,7 @@ def browser_frame(session_id: int, quality: int = 55, *, raw: bool = False) -> d
         return {"ok": False, "error": _short_error(exc)}
 
 
-_INPUT_KINDS = {"click", "dblclick", "wheel", "move", "down", "up", "type", "key", "navigate", "back", "forward", "reload", "resize"}
+_INPUT_KINDS = {"pick", "click", "dblclick", "wheel", "move", "down", "up", "type", "key", "navigate", "back", "forward", "reload", "resize"}
 _MOUSE_BUTTONS = {"left", "middle", "right"}
 
 
@@ -1022,15 +1028,37 @@ def browser_input(session_id: int, payload: dict) -> dict:
     """Действие пользователя в живом окне. Координаты - доли ширины и высоты кадра, чтобы не зависеть от масштаба."""
     page = _PAGES.get(session_id)
     kind = payload.get("kind")
-    if page is None:
+    if page is None or not _mine(session_id):
         return {"ok": False, "error": "browser session not found"}
     if kind not in _INPUT_KINDS:
         return {"ok": False, "error": "unsupported input"}
     size = page.viewport_size or dict(_VIEWPORT)
     try:
-        if kind in {"click", "dblclick", "wheel", "move", "down", "up"}:
+        if kind in {"pick", "click", "dblclick", "wheel", "move", "down", "up"}:
             x = min(max(float(payload.get("x", 0.5)), 0.0), 1.0) * size["width"]
             y = min(max(float(payload.get("y", 0.5)), 0.0), 1.0) * size["height"]
+            if kind == "pick":
+                if (payload.get("url"), payload.get("width"), payload.get("height")) != (
+                    page.url, size["width"], size["height"]
+                ):
+                    return {"ok": False, "error": "Страница изменилась. Выберите элемент ещё раз"}
+                # только структура, без текста, значений полей и пользовательских атрибутов
+                path = page.evaluate("""([x,y]) => {
+                    let el = document.elementFromPoint(x,y);
+                    const parts = [];
+                    while (el && parts.length < 20) {
+                        let n = 1;
+                        for (let p = el.previousElementSibling; p; p = p.previousElementSibling) n++;
+                        parts.unshift(el.localName + ':nth-child(' + n + ')');
+                        el = el.parentElement;
+                    }
+                    return parts.join(' > ');
+                }""", [x, y])
+                if not isinstance(path, str) or len(path) > 1024 or not re.fullmatch(
+                    r"[a-z][a-z0-9-]*:nth-child\(\d+\)(?: > [a-z][a-z0-9-]*:nth-child\(\d+\))*", path
+                ):
+                    return {"ok": False, "error": "Элемент не найден"}
+                return {"ok": True, "selector": path}
             button = payload.get("button", "left")
             if button not in _MOUSE_BUTTONS:
                 return {"ok": False, "error": "invalid button"}
@@ -1072,7 +1100,7 @@ def browser_input(session_id: int, payload: dict) -> dict:
 
 @browser_thread
 def browser_close(session_id: int) -> dict:
-    if session_id not in _PAGES:
+    if not _mine(session_id):
         return {"ok": False, "error": "browser session not found"}
     _close_session(session_id)
     return {"ok": True, "session_id": session_id}

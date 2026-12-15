@@ -5,7 +5,7 @@ import { isMirror } from './mirror';
 
 const KEY = 'koddi.liquid-glass';
 const root = document.documentElement;
-const IDLE_FRAMES = 24;
+const IDLE_MS = 450;
 
 interface Box { x: number; y: number; w: number; h: number }
 interface Region extends Box { id: string; r: number; o?: number; fade?: GlassFade; to?: Box; ms?: number; c?: number[]; at?: number }
@@ -23,7 +23,7 @@ export function glassPreferred(): boolean {
 
 let active = false;
 let frame = 0;
-let idle = 0;
+let idleSince = 0;
 let sent = '';
 const listeners = new Set<() => void>();
 
@@ -199,6 +199,7 @@ export function appColor(variable = '--bg'): number[] | null {
 let cachedColor: number[] | null = null;
 
 function push(force = false): void {
+  if (active && (document.hidden || innerWidth < 2 || innerHeight < 2)) return;
   // вид плитки сообщает хосту только рамки своих блоков, главный вид - ещё включённость, тему и цвет
   const send = isMirror ? window.koddiWindowBridge?.regions : window.koddiWindowBridge?.setGlass;
   if (!send) return;
@@ -209,22 +210,39 @@ function push(force = false): void {
   const payload = JSON.stringify(isMirror
     ? { regions: active ? collect() : [], ...size }
     : { enabled: active, theme, color: active ? cachedColor : null, regions: active ? collect() : [], ...size });
-  if (!force && payload === sent) { idle += 1; return; }
-  idle = 0;
+  if (!force && payload === sent) {
+    if (!idleSince) idleSince = performance.now();
+    return;
+  }
+  idleSince = 0;
   sent = payload;
   send.call(window.koddiWindowBridge, payload);
 }
 
 function loop(): void {
+  frame = 0;
+  if (!active || document.hidden) return;
   push();
-  frame = idle < IDLE_FRAMES && active ? requestAnimationFrame(loop) : 0;
+  frame = active && (!idleSince || performance.now() - idleSince < IDLE_MS) ? requestAnimationFrame(loop) : 0;
 }
 
 /** Любое событие, после которого блоки могли сдвинуться: следим кадр за кадром, пока всё не успокоится. */
 export function kickGlass(): void {
-  if (!active) return;
-  idle = 0;
+  if (!active || document.hidden) return;
+  idleSince = 0;
   if (!frame) frame = requestAnimationFrame(loop);
+}
+
+/** Рамка из фрейма уже измерена в его кадре. Передаём её сразу после раскладки React. */
+export function flushSiteGlass(): void {
+  if (nativeTiles() && !document.hidden) push();
+}
+
+/** Принудительная повторная отправка рамок (возврат в окно после Alt-Tab, выход из фона). */
+export function resendGlass(): void {
+  if (!active) return;
+  push(true);
+  kickGlass();
 }
 
 export function glassActive(): boolean { return active; }
@@ -249,8 +267,18 @@ export function setGlassEnabled(enabled: boolean, remember = true): void {
 
 /** Слежение за блоками: любое событие, после которого они могли сдвинуться, запускает покадровую проверку. */
 function watch(): void {
+  const wake = () => {
+    // в фоне WebKit может заморозить уже запрошенный кадр с устаревшими размерами
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    if (!document.hidden) resendGlass();
+  };
   addEventListener('resize', kickGlass);
-  for (const type of ['transitionstart', 'transitionrun', 'animationstart', 'pointerdown', 'keydown', 'scroll']) document.addEventListener(type, kickGlass, true);
+  addEventListener('focus', wake);
+  addEventListener('pageshow', wake);
+  document.addEventListener('visibilitychange', wake);
+  addEventListener('koddi:window-active', (event) => { if ((event as CustomEvent<boolean>).detail) wake(); });
+  for (const type of ['transitionstart', 'transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel', 'pointerdown', 'keydown', 'scroll']) document.addEventListener(type, kickGlass, true);
   new MutationObserver(kickGlass).observe(document.getElementById('root') ?? document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-open', 'aria-expanded', 'data-focus', 'data-glass-fade'] });
   new MutationObserver(() => { push(true); kickGlass(); }).observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-surface'] });
   // после ресайза мышью блоки сообщаются заново

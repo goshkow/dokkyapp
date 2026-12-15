@@ -455,3 +455,97 @@ def test_app_window_is_not_zoomable():
     assert "ctrlKey" in NO_ZOOM_SOURCE and "gesturestart" in NO_ZOOM_SOURCE and "passive: false" in NO_ZOOM_SOURCE
     menu = (Path(__file__).parents[1] / "backend/koddi/desktop/macos_menu.py").read_text(encoding="utf-8")
     assert "text-bigger" not in menu and "Ctrl+=" not in menu
+
+
+def test_region_glass_restore_reattaches_visible_tiles_and_skips_hidden(monkeypatch):
+    """Возврат в окно восстанавливает порядок и рамку содержимого видимых плиток, скрытые не трогает."""
+    from koddi.desktop import macos_glass
+
+    calls = []
+
+    class Inner:
+        def __init__(self):
+            self._frame = (-10000, -10000, 400, 80)
+            self.mask = None
+
+        def frame(self):
+            return self._frame
+
+        def setFrame_(self, rect):  # noqa: N802
+            self._frame = rect
+            calls.append(("frame", rect))
+
+        def setAutoresizingMask_(self, mask):  # noqa: N802
+            self.mask = mask
+
+    class Glass:
+        def __init__(self, inner):
+            self._inner = None
+            self._bounds = (0, 0, 600, 56)
+
+        def contentView(self):  # noqa: N802
+            return self._inner
+
+        def setContentView_(self, inner):  # noqa: N802
+            self._inner = inner
+            calls.append(("content", inner))
+
+        def bounds(self):
+            return self._bounds
+
+    class View:
+        def __init__(self, hidden, glass):
+            self._hidden = hidden
+            self._glass = glass
+
+        def isHidden(self):  # noqa: N802
+            return self._hidden
+
+        def subviews(self):
+            return [self._glass]
+
+    class Container:
+        def addSubview_positioned_relativeTo_(self, view, pos, anchor):  # noqa: N802
+            calls.append(("order", view, pos, anchor))
+
+    inner = Inner()
+    visible = View(False, Glass(inner))
+    hidden = View(True, Glass(inner))
+    anchor = object()
+    regions = macos_glass.RegionGlass(lambda: Container(), lambda _c: anchor, lambda: "dark", above=True, content=lambda: inner)
+    regions.views = {"composer": visible, "hidden": hidden}
+
+    # подменяем AppKit на заглушку, чтобы тест работал и без macOS
+    import types
+
+    monkeypatch.setitem(sys.modules, "AppKit", types.SimpleNamespace(NSViewWidthSizable=2, NSViewHeightSizable=16))
+    regions.restore()
+    assert ("order", visible, 1, anchor) in calls
+    assert all(call[1] is not hidden for call in calls if call[0] == "order")
+    assert inner.frame() == (0, 0, 600, 56)
+    assert ("content", inner) in calls
+
+
+def test_web_preview_only_trusted_origin_restores_maximized_window():
+    from unittest.mock import Mock
+
+    from PySide6.QtCore import QUrl, Qt
+
+    from koddi.desktop.web_host import WebHost, site_origin
+
+    host = Mock(api_base="http://127.0.0.1:3100", _before_preview=None)
+    host._leave_preview.side_effect = lambda: WebHost._leave_preview(host)
+    host.windowState.return_value = Qt.WindowState.WindowMaximized
+    request = Mock()
+    request.toggleOn.return_value = True
+    request.origin.return_value = QUrl("https://untrusted.example")
+    WebHost._preview_fullscreen(host, request)
+    request.reject.assert_called_once()
+    host.showFullScreen.assert_not_called()
+    request.origin.return_value = site_origin()
+    WebHost._preview_fullscreen(host, request)
+    host.showFullScreen.assert_called_once()
+    request.toggleOn.return_value = False
+    WebHost._preview_fullscreen(host, request)
+    host.setWindowState.assert_called_once_with(Qt.WindowState.WindowMaximized)
+    assert request.accept.call_count == 2

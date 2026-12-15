@@ -23,3 +23,6 @@ class DesktopApiServer(uvicorn.Server):
         if self.stop_requested.is_set():
             self.should_exit = True
         await super().main_loop()
+        from koddi.events.bus import event_bus
+
+        event_bus.disconnect()

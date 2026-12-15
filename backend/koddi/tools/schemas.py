@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from koddi.tools.read_tools import RESEARCH_TOOLS
+
 import json
 import os
 from collections.abc import Collection
@@ -10,7 +12,7 @@ COMMAND_BYTES = 8 * 1024
 
 TOOL_DEFINITIONS: list[dict] = [
     ("computer.status", "Check agent-desktop availability and OS permissions (macOS Accessibility, Screen Recording) without capturing the desktop or requesting permissions. If a permission is missing, ask the user to enable it in System Settings - Privacy and Security.", {}),
-    ("computer.use", "Control local desktop apps through agent-desktop after account consent and approval of every exact call. Before first use call command=guide (usage rules for the snapshot/ref loop and this OS). Loop: snapshot app (or window_id from list-windows) -> act on a ref like @abc:e3 -> snapshot again; refs expire when the UI changes. command: guide, status, list-apps, list-windows, list-displays, snapshot, find, get, is, screenshot, list-surfaces, click, double-click, right-click, type, set-value, clear, focus, select, toggle, check, uncheck, expand, collapse, scroll, scroll-to, press, hover, drag, mouse-click, mouse-move, mouse-wheel, launch, close-app, focus-window, resize-window, move-window, minimize, maximize, restore, wait, clipboard-get, clipboard-set, list-notifications, batch. Fields: app, ref, text (type, clipboard-set), value (set-value, select, get/is property), combo (press, e.g. cmd+c), window_id, query/role/name (find), direction/amount (scroll), x/y, to_ref (drag target), headed (physical input), options (extra flags allowed for that command, e.g. max_depth, interactive_only, timeout_ms), items (batch: up to 64 ref actions as {command,ref,...}, no text commands, no nesting). On failure read error_code and hint. Screenshots are private attachments. Never use it to send messages, publish, pay or delete without explicit user authorization.", {"command":"string", "app":"string", "ref":"string", "text":"string", "combo":"string", "window_id":"string", "query":"string", "role":"string", "name":"string", "direction":"string", "amount":"integer", "x":"integer", "y":"integer", "to_ref":"string", "value":"string", "headed":"boolean", "options":"object", "items":"array"}),
+    ("computer.use", "Prefer native-windows -> native-view(app, window_id) to request access once per window per turn (includes sharing views with the model, clicks and fills) -> native-click or native-fill (empty plain field only, text up to 120 chars) with app and NEW one-use window_id from view, x/y normalized 0..999 from top left. Verify with a new view using the original window ID. Do not separately ask for each action. Never fill secrets. On macOS native-open(app=bundle id) requests background launch and access if only one window is returned. Never switch to the desktop for background work. For explicit whole-screen work only: request native-screen (until end of turn, max 5 min, revoked by native window commands), then screen-view to share the desktop, or use the following adapter. Before first use call command=guide (usage rules for the snapshot/ref loop and this OS). Loop: snapshot app (or window_id from list-windows) -> act on a ref like @abc:e3 -> snapshot again; refs expire when the UI changes. command: guide, status, list-apps, list-windows, list-displays, snapshot, find, get, is, screenshot, list-surfaces, click, double-click, right-click, type, set-value, clear, focus, select, toggle, check, uncheck, expand, collapse, scroll, scroll-to, press, hover, drag, mouse-click, mouse-move, mouse-wheel, launch, close-app, focus-window, resize-window, move-window, minimize, maximize, restore, wait, clipboard-get, clipboard-set, list-notifications, batch. Fields: app, ref, text (type, clipboard-set), value (set-value, select, get/is property), combo (press, e.g. cmd+c), window_id, query/role/name (find), direction/amount (scroll), x/y, to_ref (drag target), headed (physical input), options (extra flags allowed for that command, e.g. max_depth, interactive_only, timeout_ms), items (batch: up to 64 ref actions as {command,ref,...}, no text commands, no nesting). On failure read error_code and hint. Legacy screenshot only saves a private attachment. Never use it to send messages, publish, pay or delete without explicit user authorization.", {"command":"string", "app":"string", "ref":"string", "text":"string", "combo":"string", "window_id":"string", "query":"string", "role":"string", "name":"string", "direction":"string", "amount":"integer", "x":"integer", "y":"integer", "to_ref":"string", "value":"string", "headed":"boolean", "options":"object", "items":"array"}),
     (
         "project.map",
         "Read the always-updated project map instead of listing folders or opening many files: folders, files with "
@@ -233,10 +235,9 @@ TOOL_DEFINITIONS: list[dict] = [
         "Verify a page of this project in the built-in browser: optional steps (click, type, press, select, wait, "
         "navigate), assertions (text/selector present or absent), then for each width layout checks (horizontal "
         "overflow, unlabeled controls), console errors, failed requests and a screenshot for the user, optionally "
-        "compared with a saved baseline. Only localhost after devserver.start or project files. The model does not "
-        "see screenshots. Returns check_id for task.complete evidence.",
+        "compared with a saved baseline. Only localhost after devserver.start or project files. Set vision=true for visual checks after UI changes. With approval screenshots follow as images. Returns check_id for task.complete evidence.",
         {"url": "string", "name": "string", "steps": "array", "expect": "array", "widths": "array", "baseline": "string",
-         "tolerance": "number", "full_page": "boolean", "keep_open": "boolean"},
+         "tolerance": "number", "full_page": "boolean", "keep_open": "boolean", "vision": "boolean"},
     ),
     (
         "code.symbol_edit",
@@ -911,6 +912,7 @@ def validate_tool_arguments(name: str, arguments: object) -> dict | None:
 
 
 MODE_TOOL_NAMES = {
+    "research": RESEARCH_TOOLS,
     # основной режим агента: весь локальный набор, а нужно ли подтверждение или запрет решает ToolRunner
     "development": {
         # создание автоматизаций по просьбе пользователя (подтверждается человеком в чате)
@@ -1213,7 +1215,7 @@ def tool_schemas_for_mode(mode: str) -> list[dict]:
     names = MODE_TOOL_NAMES.get(normalized)
     if normalized in {"development", "debug"}:
         names = names | {"computer.status", "computer.use"}
-    if names is not None:
+    if names is not None and normalized != "research":
         names = names | {"project.instructions", "tool.output_read", "chat.search", "chat.read", "attachment.read", "attachment.view", "workspace.inspect", "system.info", "task.history", "project.map", "project.map_update", "project.knowledge", "skill.load", "skill.search"}
     if names is None:
         from koddi.storage.db import get_setting

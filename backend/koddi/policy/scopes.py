@@ -325,6 +325,8 @@ def action_scopes(tool: str, args: dict, workspace: Path | None, *, dangerous: b
     if tool == "computer.use":
         from koddi.computer_use.service import app_key, runs_commands, sensitive_app, target_app
 
+        if args.get("command") == "screen-view" or str(args.get("command", "")).startswith("native-"):
+            return []
         app = target_app(args, chat_id)
         # терминалы, пароли, настройки системы и сама Докки - только по одному действию
         if not app or sensitive_app(app):

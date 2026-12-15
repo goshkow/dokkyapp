@@ -175,3 +175,18 @@ def test_the_development_agent_can_create_automations():
 
     tools = next(mode for mode in list_modes() if mode["id"] == "development")["tools"]
     assert "automation.create" in tools
+
+
+def test_runs_preserve_earlier_waiting_turn_and_project_scope():
+    pid = project()
+    client = TestClient(create_app())
+    chat = client.post("/api/chats", json={"title": "Ждём", "project_id": pid, "mode": "development"}).json()
+    with storage.db() as conn:
+        turn = conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'running')", (chat["id"],)).lastrowid
+        conn.execute("INSERT INTO agent_requests(turn_id,kind,payload_json) VALUES (?,'approval','{}')", (turn,))
+        conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'completed')", (chat["id"],))
+    item = client.get(f"/api/runs?project_id={pid}&limit=1").json()[0]
+    assert item["id"] == f"t:{turn}" and item["asking"]
+    with storage.db() as conn:
+        conn.execute("UPDATE agent_requests SET response_json='{}' WHERE turn_id=?", (turn,))
+    assert not client.get(f"/api/runs?project_id={pid}&limit=1").json()[0]["asking"]

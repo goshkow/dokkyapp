@@ -6,7 +6,6 @@ import atexit
 import io
 import json
 import os
-import random
 import re
 import subprocess
 import sys
@@ -19,30 +18,18 @@ from pathlib import Path
 
 from koddi.config import app_dir, data_dir, is_packaged_build
 from koddi.policy.account import local_owner, require_chat
-from koddi.computer_use import macos_permissions
+from koddi.computer_use import macos_permissions, windows
 from koddi.storage.db import db, get_setting, set_setting
 
 
 _device_lock = threading.Lock()
 _revoked = threading.Event()
 NATIVE = Path(__file__).with_name("native")
-# не больше 6 слов (ограничение agent-desktop); фраза случайная и иногда меняется по ходу работы
-CURSOR_LABELS = (
-    "Докки за работой",
-    "Сейчас всё сделаю",
-    "Минутку, я тут кликаю",
-    "Аккуратно жму кнопки",
-    "Докки разбирается",
-    "Не мешайте, я печатаю",
-    "Хожу по окнам",
-    "Докки ведёт мышку",
-    "Почти готово",
-    "Одну секунду",
-)
-CURSOR_LABEL_EVERY = 30.0
+CURSOR_LABEL = "Докки"
+CURSOR_SIZE = 0.5
 # свой курсор обязателен: без --image agent-desktop при включении пишет своё английское приветствие
 CURSOR_IMAGE_NAME = "cursor.png"
-CURSOR_HOTSPOT = "2,2"
+CURSOR_HOTSPOT = "6,6"
 # --accent из frontend/src/styles/tokens.css
 CURSOR_ACCENT = "#438dff"
 MAX_OUTPUT = 4_000_000
@@ -54,7 +41,7 @@ GUIDE_TOPICS = {"commands-observation", "commands-interaction", "commands-system
 SETTINGS_LINKS = macos_permissions.SETTINGS_LINKS
 
 # команды без побочных действий над чужими приложениями
-READ_COMMANDS = frozenset({"status", "list-apps", "list-windows", "list-displays", "guide"})
+READ_COMMANDS = frozenset({"status", "list-apps", "list-windows", "list-displays", "guide", "native-windows"})
 PROPERTIES = {
     "get": frozenset({"text", "value", "title", "bounds", "role", "states"}),
     "is": frozenset({"visible", "enabled", "checked", "focused", "expanded", "selected"}),
@@ -264,7 +251,7 @@ COMMANDS: dict[str, Spec] = {
     "list-notifications": Spec(flags={"app": "app", "query": "text"}, opts={"limit": "int"}),
     "batch": Spec(timeout=60, opts={"stop_on_error": "bool", "timeout_ms": "int"}),
 }
-COMMAND_NAMES = ("guide", *COMMANDS)
+COMMAND_NAMES = ("guide", "native-screen", "screen-view", *COMMANDS, *windows.COMMANDS)
 # команды batch: serde-имена полей agent-desktop (ref -> ref_id); команд с текстом здесь нет,
 # чтобы текст не попадал в argv
 BATCH_COMMANDS = {
@@ -415,12 +402,25 @@ def build_invocation(args: dict) -> Invocation:
     command = args.get("command")
     if command not in COMMAND_NAMES:
         raise ValueError("command: одна из " + ", ".join(COMMAND_NAMES))
+    if command == "native-screen":
+        if set(args) != {"command"}:
+            raise ValueError("Для доступа к экрану не нужны параметры")
+        return Invocation(command, [], None, 0)
+    if command == "screen-view":
+        if set(args) != {"command"}:
+            raise ValueError("Для снимка экрана не нужны параметры")
+        shot = build_invocation({"command": "screenshot", "options": {"screen": 0}})
+        shot.command = command
+        return shot
     if command == "guide":
         extra = set(args) - {"command", "query"}
         topic = args.get("query")
         if extra or (topic is not None and topic not in GUIDE_TOPICS):
             raise ValueError("guide: необязательный query из " + ", ".join(sorted(GUIDE_TOPICS)))
         return Invocation("guide", [], None, 20)
+    if command in windows.COMMANDS:
+        windows.validate(args)
+        return Invocation(command, [], None, 12)
     spec = COMMANDS[command]
     given = set(args) - {"command", "headed", "options"}
     if command == "batch":
@@ -519,6 +519,39 @@ def _environment() -> dict:
     return env
 
 
+_pointer_lock = threading.Lock()
+_pointer: subprocess.Popen | None = None
+_pointer_cancel: threading.Event | None = None
+
+
+def _hide_pointer(cancel_event: threading.Event | None = None) -> None:
+    with _pointer_lock:
+        if cancel_event is not None and cancel_event is not _pointer_cancel:
+            return
+        if _pointer is not None and _pointer.poll() is None:
+            _pointer.kill()
+
+
+def _finish_pointer(process: subprocess.Popen, cancelled: threading.Event) -> None:
+    global _pointer, _pointer_cancel
+    deadline = time.monotonic() + 4
+    try:
+        while process.poll() is None:
+            if _revoked.is_set() or time.monotonic() > deadline or cancelled.wait(0.06):
+                process.kill()
+                break
+        process.wait(timeout=2)
+    finally:
+        with _pointer_lock:
+            if _pointer is process:
+                _pointer = None
+                _pointer_cancel = None
+
+
+class ComputerUseTimeout(ValueError):
+    """Истекло время ожидания запущенного процесса."""
+
+
 def run_process(
     argv: list,
     *,
@@ -526,16 +559,29 @@ def run_process(
     timeout: int = 20,
     cancel_event: threading.Event | None = None,
     owner: str | None = None,
+    native: bool = False,
 ) -> dict:
     """Запускает agent-desktop и возвращает его JSON-конверт; без shell, с лимитами времени и вывода."""
+    global _pointer, _pointer_cancel
     cancel_event = cancel_event or threading.Event()
+    show_pointer = native and argv[0] in ("native-click", "native-fill")
     encoded = stdin.encode("utf-8") if stdin is not None else b""
     if len(encoded) > MAX_STDIN_BYTES:
         raise ValueError("Слишком большой текст")
-    command = [str(binary_path()), *argv]
+    if native:
+        base = app_dir() / "koddi" / "computer_use" / "native" if is_packaged_build() else NATIVE
+        helper = base / ("DokkyWindow.exe" if sys.platform == "win32" else "DokkyWindow")
+        if not helper.is_file() or helper.is_symlink():
+            raise ValueError("Модуль управления окнами не собран")
+    else:
+        helper = binary_path()
+    command = [str(helper), *argv]
     options = {}
     if sys.platform == "win32":
         options["creationflags"] = subprocess.CREATE_NO_WINDOW
+    if show_pointer:
+        _hide_pointer()
+    animating = False
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         process = subprocess.Popen(
             command,
@@ -557,9 +603,12 @@ def run_process(
                 ):
                     raise ValueError("Управление остановлено")
                 if time.monotonic() > deadline:
-                    raise ValueError("agent-desktop не ответил за отведённое время")
+                    raise ComputerUseTimeout("Модуль управления не ответил за отведённое время")
                 if output.tell() > MAX_OUTPUT or errors.tell() > MAX_STDERR:
                     raise ValueError("agent-desktop превысил лимит вывода")
+                # DokkyWindow пишет один законченный ответ до начала анимации
+                if show_pointer and output.tell():
+                    break
                 cancel_event.wait(0.05)
             output.seek(0)
             data = output.read(MAX_OUTPUT + 1)
@@ -571,13 +620,23 @@ def run_process(
                 raise ValueError("Некорректный ответ agent-desktop") from None
             if not isinstance(result, dict) or type(result.get("ok")) is not bool:
                 raise ValueError("Некорректный ответ agent-desktop")
+            if show_pointer and result == {"ok": True, "cursor": "point"} and process.poll() is None:
+                with _pointer_lock:
+                    _pointer = process
+                    _pointer_cancel = cancel_event
+                    threading.Thread(target=_finish_pointer, args=(process, cancel_event), daemon=True).start()
+                    animating = True
+                return result
+            if process.poll() is None:
+                process.wait(timeout=2)
             if process.returncode and result.get("ok"):
                 raise ValueError("agent-desktop завершился с ошибкой")
             return result
         finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=3)
+            if not animating:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=3)
             writer.join(timeout=1)
 
 
@@ -597,6 +656,18 @@ def consent_enabled() -> bool:
     return get_setting("computer_use:" + local_owner(), True) is True
 
 
+def screen_requests_enabled() -> bool:
+    return get_setting("computer_screen:" + local_owner(), False) is True
+
+
+def set_screen_requests(enabled: bool) -> None:
+    if type(enabled) is not bool or (enabled and not consent_enabled()):
+        raise ValueError("Сначала включите управление приложениями")
+    _revoked.set()
+    set_setting("computer_screen:" + local_owner(), enabled)
+    end_sessions()
+
+
 def set_consent(enabled: bool) -> None:
     if type(enabled) is not bool:
         raise ValueError("Ожидалось логическое значение")
@@ -604,6 +675,7 @@ def set_consent(enabled: bool) -> None:
     _revoked.set()
     set_setting("computer_use:" + local_owner(), enabled)
     if not enabled:
+        set_setting("computer_screen:" + local_owner(), False)
         end_sessions()
 
 
@@ -611,8 +683,6 @@ def set_consent(enabled: bool) -> None:
 
 _state_lock = threading.Lock()
 _sessions: dict[int, str] = {}
-# фраза у курсора сессии и когда её поставили
-_cursor_labels: dict[str, tuple[str, float]] = {}
 _snapshot_apps: dict[int, dict[str, str]] = {}
 _window_apps: dict[int, dict[str, str]] = {}
 # разные имена одного приложения в чате (bundle id, имя из launch, имя окна) -> одно имя для разрешения
@@ -675,18 +745,23 @@ def app_key(name: str, chat_id: int | None) -> str:
 
 def end_sessions() -> None:
     """Закрывает сессии agent-desktop (с ними исчезает и курсор агента)."""
+    global _screen_epoch
     with _state_lock:
+        _screen_epoch = object()
+        windows.clear()
         ids = list(_sessions.values())
         _sessions.clear()
-        _cursor_labels.clear()
         _snapshot_apps.clear()
         _window_apps.clear()
         _app_aliases.clear()
-    for session_id in ids:
-        try:
-            run_process(["session", "end", session_id], timeout=10)
-        except (OSError, ValueError):
-            pass
+    try:
+        _hide_pointer()
+    finally:
+        for session_id in ids:
+            try:
+                run_process(["session", "end", session_id], timeout=10)
+            except (OSError, ValueError):
+                pass
 
 
 atexit.register(end_sessions)
@@ -721,35 +796,35 @@ def cursor_image() -> Path:
     return base / CURSOR_IMAGE_NAME
 
 
-def _cursor_label(previous: str | None = None) -> str:
-    choices = [label for label in CURSOR_LABELS if label != previous] or list(CURSOR_LABELS)
-    return random.choice(choices)
+def cursor_command(session_id: str) -> list[str]:
+    return ["--session", session_id, "cursor-overlay", "enable", f"--label={CURSOR_LABEL}",
+            f"--size={CURSOR_SIZE}", f"--accent={CURSOR_ACCENT}", f"--image={cursor_image()}",
+            f"--hotspot={CURSOR_HOTSPOT}", "--travel-ms=90,240", "--tremor=0", "--no-highlight"]
 
 
 def _show_cursor(session_id: str, cancel_event: threading.Event, owner: str) -> None:
-    """Включает курсор со своей картинкой и новой фразой; сбой оформления не мешает работе."""
     image = cursor_image()
     if not image.is_file() or image.is_symlink():
-        # без картинки курсор выйдет с английским приветствием - лучше без курсора
         return
-    with _state_lock:
-        label = _cursor_label(_cursor_labels.get(session_id, (None, 0.0))[0])
-        _cursor_labels[session_id] = (label, time.monotonic())
     try:
-        run_process(
-            ["--session", session_id, "cursor-overlay", "enable", f"--label={label}",
-             f"--accent={CURSOR_ACCENT}", f"--image={image}", f"--hotspot={CURSOR_HOTSPOT}"],
-            timeout=10, cancel_event=cancel_event, owner=owner,
-        )
+        run_process(cursor_command(session_id), timeout=10, cancel_event=cancel_event, owner=owner)
     except (OSError, ValueError):
         pass
 
 
-def _refresh_cursor(session_id: str, cancel_event: threading.Event, owner: str) -> None:
-    with _state_lock:
-        shown = _cursor_labels.get(session_id)
-    if shown is None or time.monotonic() - shown[1] >= CURSOR_LABEL_EVERY:
-        _show_cursor(session_id, cancel_event, owner)
+def _primary_bounds(displays) -> dict | None:
+    # на Retina координаты мыши задаются в точках, размеры PNG приходят в пикселях
+    if isinstance(displays, list):
+        for display in displays:
+            if not isinstance(display, dict) or display.get("is_primary") is not True:
+                continue
+            bounds = display.get("bounds")
+            if isinstance(bounds, dict) and all(
+                type(bounds.get(key)) in (int, float) and abs(bounds[key]) <= 100000
+                for key in ("x", "y", "width", "height")
+            ) and bounds["width"] > 0 and bounds["height"] > 0:
+                return {key: bounds[key] for key in ("x", "y", "width", "height")}
+    return None
 
 
 def _ensure_session(chat_id: int, cancel_event: threading.Event, owner: str) -> str | None:
@@ -826,6 +901,8 @@ def _is_admin() -> bool | None:
 def status() -> dict:
     result = {
         "enabled": consent_enabled(),
+        "default_scope": "window",
+        "screen_requests": screen_requests_enabled(),
         "platform": sys.platform,
         "vision_transport": "not_confirmed",
         "ok": False,
@@ -896,12 +973,49 @@ def restart_elevated() -> None:
 # --- сессия инструмента ------------------------------------------------------------
 
 _guide_cache: dict[str, str] = {}
+_screen_epoch = object()
 
 
 class ComputerSession:
     def __init__(self, turn_id: int | None, project_id: int | None, cancel_event: threading.Event):
         self.turn_id, self.project_id, self.cancel_event = turn_id, project_id, cancel_event
         self.owner = local_owner()
+        self._screen_grant = None
+        self._screen_until = 0.0
+        self._desktop_id = None
+
+    def close(self, chat_id: int) -> None:
+        windows.close((self.owner, chat_id, self.turn_id))
+        try:
+            _hide_pointer(self.cancel_event)
+        finally:
+            self._close_desktop(chat_id)
+
+    def _close_desktop(self, chat_id: int) -> None:
+        self._screen_grant = None
+        session_id, self._desktop_id = self._desktop_id, None
+        if session_id is None:
+            return
+        with _state_lock:
+            if _sessions.get(chat_id) != session_id:
+                return
+            _sessions.pop(chat_id, None)
+            for cache in (_snapshot_apps, _window_apps, _app_aliases):
+                cache.pop(chat_id, None)
+        try:
+            run_process(["session", "end", session_id], timeout=3)
+        except (OSError, ValueError):
+            pass
+
+    def permission(self, args: dict, chat_id: int | None) -> bool | None:
+        if self.cancel_event.is_set() or not chat_id or not self.turn_id or self.owner != local_owner():
+            return None
+        if args["command"] in {"native-view", "native-click", "native-fill"}:
+            return windows.permission((self.owner, chat_id, self.turn_id), args)
+        return self._has_screen()
+
+    def _has_screen(self) -> bool:
+        return self._screen_grant is _screen_epoch and time.monotonic() < self._screen_until and screen_requests_enabled()
 
     def _check(self) -> int:
         if self.cancel_event.is_set() or local_owner() != self.owner or not consent_enabled():
@@ -929,7 +1043,7 @@ class ComputerSession:
             _guide_cache[key] = "\n\n".join(parts)
         return {"ok": True, "command": "guide", "data": {"guide": _guide_cache[key]}}
 
-    def run(self, args: dict, _retry: bool = False) -> dict:
+    def run(self, args: dict, *, approved: bool = False, _retry: bool = False) -> dict:
         chat_id = self._check()
         invocation = build_invocation(args)
         try:
@@ -941,17 +1055,50 @@ class ComputerSession:
             try:
                 self._check()
                 _revoked.clear()
+                if invocation.command == "native-screen":
+                    epoch = _screen_epoch
+                    if not screen_requests_enabled():
+                        raise ValueError("Запросы на управление всем экраном выключены в настройках")
+                    if self._has_screen():
+                        return {"ok": True, "command": invocation.command, "scope": "screen",
+                                "max_seconds": max(0, int(self._screen_until - time.monotonic()))}
+                    if not approved:
+                        raise ValueError("Нужно разрешение на весь экран")
+                    _hide_pointer()
+                    self._screen_grant = epoch
+                    self._screen_until = time.monotonic() + 300
+                    return {"ok": True, "command": invocation.command, "scope": "screen", "max_seconds": 300}
+                if invocation.command in windows.COMMANDS:
+                    self._close_desktop(chat_id)
+                    return windows.execute(self, chat_id, args, approved=approved)
+                if invocation.command not in READ_COMMANDS and not self._has_screen():
+                    raise ValueError("Доступно только отдельное окно (native-windows). Для всего экрана нужно отдельное "
+                                     "разрешение native-screen. Если запрошена фоновая работа, остановитесь.")
+
                 argv = list(invocation.argv)
-                if invocation.command != "status":
+                if invocation.command != "status" and self._has_screen():
                     session_id = _ensure_session(chat_id, self.cancel_event, self.owner)
+                    self._desktop_id = session_id
                     if session_id:
-                        if invocation.command not in READ_COMMANDS:
-                            _refresh_cursor(session_id, self.cancel_event, self.owner)
                         argv = ["--session", session_id, *argv]
+                bounds = None
+                if invocation.command == "screen-view":
+                    try:
+                        displays = run_process(["list-displays"], timeout=3, cancel_event=self.cancel_event, owner=self.owner)
+                        bounds = _primary_bounds(displays.get("data"))
+                    except (OSError, ValueError):
+                        pass
+                    self._check()
+                timeout = invocation.timeout
+                if invocation.command not in READ_COMMANDS:
+                    # запуск сессии и курсора тоже расходует время разрешения
+                    timeout = min(timeout, int(self._screen_until - time.monotonic()))
+                    if timeout <= 0 or not self._has_screen():
+                        raise ValueError("Разрешение на весь экран истекло")
                 reply = run_process(
                     argv,
                     stdin=invocation.stdin,
-                    timeout=invocation.timeout,
+                    timeout=timeout,
                     cancel_event=self.cancel_event,
                     owner=self.owner,
                 )
@@ -959,6 +1106,8 @@ class ComputerSession:
             finally:
                 _device_lock.release()
             result = self._result(invocation, reply, chat_id, args)
+            if bounds and result.get("ok"):
+                result["data"]["screen_bounds"] = bounds
             if result.get("error_code") == "PERM_DENIED" and sys.platform == "darwin" and not _retry:
                 kind = permission_kind(invocation.command)
                 if macos_permissions.ensure(kind, self.cancel_event):
@@ -1010,8 +1159,10 @@ class ComputerSession:
         result = {"ok": True, "command": command, "data": data}
         if isinstance(data, (dict, list)):
             self._learn(command, data, args, chat_id)
-        if command == "screenshot":
+        if command in {"screenshot", "screen-view"}:
             result["data"] = self._attach_screenshot(invocation, data, chat_id)
+            if command == "screen-view":
+                result["data"]["vision_transport"] = "requested"
         return result
 
     @staticmethod

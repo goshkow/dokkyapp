@@ -263,6 +263,12 @@ export function setSiteLayer(open: boolean, menu: SurfaceBox | null = null): voi
   if (surface.get().features.includes('under')) command('field-layer', next);
 }
 
+/** Будит замер поля на странице сайта после возврата в окно: шлёт свежий layout и подтверждает состояние слоя. */
+export function wakeSiteField(): void {
+  layoutProvider();
+  if (surface.get().features.includes('under')) command('field-layer', siteLayer ?? { open: false, menu: null });
+}
+
 function parseBox(value: unknown): SurfaceBox | null {
   const box = record(value);
   const [x, y, w, h, r, o] = [box.x, box.y, box.w, box.h, box.r, box.o ?? 1].map(Number) as [number, number, number, number, number, number];
@@ -426,6 +432,7 @@ function onMessage(event: MessageEvent): void {
       return;
     case 'field':
       surface.set({ siteField: parseField(message.field) });
+      kickGlass();
       // текст приходит, только когда его поменяла сама страница: отправка, другой чат, правка сообщения
       if (typeof message.text === 'string' && surface.get().field) fieldText(message.text.slice(0, 100_000));
       return;

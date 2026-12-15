@@ -42,6 +42,10 @@ def main():
     app.setApplicationName("Докки")
     port = web_host._available_port()
     backend = web_host.DesktopBackend(port)
+    site = None
+    if "--site" in sys.argv:
+        from smoke_surface import fixture
+        site = fixture(backend, sys.argv[sys.argv.index("--site") + 1], web_host)
     init = backend.server.config.app
     # задержка до uvicorn.startup воспроизводит запуск с медленным профилем
     migrate = web_host.desktop_server.migrate_legacy_data
@@ -67,7 +71,7 @@ def main():
     reference = {}
 
     def committed_lights(_observer, _activity):
-        if "geometry" not in reference or host.isFullScreen():
+        if "geometry" not in reference or host.isFullScreen() or getattr(host, "_mac_fullscreen", False):
             return
         geometry = macos_frame.lights_geometry(host)
         if geometry is None:
@@ -154,7 +158,7 @@ def main():
                     result["violations"].append(f"{label}: стекло поля ввода {got_box} при рамке {want}")
             then()
 
-        host.view.page().runJavaScript("(() => { const r = document.querySelector('.composer-field')?.getBoundingClientRect(); return r ? JSON.stringify({x: r.left, y: r.top, w: r.width, h: r.height}) : ''; })()", guarded(got))
+        host.view.page().runJavaScript("(() => { const r = document.querySelector('.site-field-slot, .composer-field')?.getBoundingClientRect(); return r ? JSON.stringify({x: r.left, y: r.top, w: r.width, h: r.height}) : ''; })()", guarded(got))
 
     def animate(name, action, then):
         """Запускает действие страницы, пишет кадры страницы и сверяет окно каждые 8 мс."""
@@ -187,7 +191,7 @@ def main():
     def ready():
         if time.monotonic() > deadline:
             raise RuntimeError("Не загрузилось окно Mac")
-        host.view.page().runJavaScript("Boolean(document.visibilityState === 'visible' && document.querySelector('#toggle-left') && window.koddiMenu)", guarded(loaded))
+        host.view.page().runJavaScript("Boolean(document.visibilityState === 'visible' && document.querySelector('#toggle-left') && window.koddiMenu" + (" && document.querySelector('.site-field-slot')" if site else "") + ")", guarded(loaded))
 
     @guarded
     def loaded(ok):
@@ -200,7 +204,7 @@ def main():
         reference["geometry"] = macos_frame.lights_geometry(host)
         result["lights_reference"] = reference["geometry"]
         # поле ввода по умолчанию в одну строку: скрытый при старте вид давал нулевую ширину, и поле залипало высоким
-        host.view.page().runJavaScript("document.querySelector('.composer-field').getBoundingClientRect().height", guarded(composer_height))
+        host.view.page().runJavaScript("document.querySelector('.site-field-slot, .composer-field').getBoundingClientRect().height", guarded(composer_height))
 
     def composer_height(value):
         assert value is not None and value < 90, f"поле ввода {value}"
@@ -280,7 +284,7 @@ def main():
                 host.view.page().runJavaScript("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})); true")
                 QTimer.singleShot(250, run_steps)
 
-            host.view.page().runJavaScript("JSON.stringify({menu: document.querySelector('.popover').getBoundingClientRect().bottom, field: document.querySelector('.composer-field').getBoundingClientRect().top})", guarded(measured))
+            host.view.page().runJavaScript("JSON.stringify({menu: document.querySelector('.popover').getBoundingClientRect().bottom, field: document.querySelector('.site-field-slot, .composer-field').getBoundingClientRect().top})", guarded(measured))
 
         host.view.page().runJavaScript(code, lambda _value: QTimer.singleShot(350, guarded(opened)))
 
@@ -545,15 +549,37 @@ def main():
             deviation = max(abs(a - b) for a, b in zip((frame.origin.x, y, frame.size.width, frame.size.height), (box["x"], box["y"], box["w"], box["h"])))
             result.setdefault("region_dev", []).append(round(deviation, 1))
 
-        host.view.page().runJavaScript("(() => { const r = document.querySelector('.composer-field')?.getBoundingClientRect(); return r ? JSON.stringify({x: r.left, y: r.top, w: r.width, h: r.height}) : ''; })()", guarded(got))
+        host.view.page().runJavaScript("(() => { const r = document.querySelector('.site-field-slot, .composer-field')?.getBoundingClientRect(); return r ? JSON.stringify({x: r.left, y: r.top, w: r.width, h: r.height}) : ''; })()", guarded(got))
 
     def resize_sweep():
         """Меняет размер окна кадр за кадром: ширина и высота, туда и обратно."""
         sizes = [(1300 - 20 * i, 800 - 10 * i) for i in range(16)] + [(1000 + 25 * i, 650 + 10 * i) for i in range(14)]
         state = {"i": 0}
+        host.raise_()
+        host.activateWindow()
+        macos_frame.activate_app()
+        host.live_resize(True)
+
+        def effects(raw):
+            visible, resizing, *values = json.loads(raw)
+            if visible and resizing:
+                assert all(values), f"эффекты меню при ресайзе: {raw}"
+                result["resize_effects"] = result.get("resize_effects", 0) + 1
 
         def tick():
+            if state["i"] in (1, 5, 10, 15, 20, 25, 28):
+                host.tiles["sidebar"].view.page().runJavaScript("""
+                    (() => {
+                      const foot = getComputedStyle(document.querySelector('.sidebar-panel'), '::after');
+                      return JSON.stringify([document.visibilityState === 'visible', document.documentElement.classList.contains('resizing'),
+                        getComputedStyle(document.querySelector('.sidebar-scroll')).maskImage.includes('gradient'),
+                        foot.maskImage.includes('gradient'), foot.backdropFilter.includes('blur')]);
+                    })()
+                """, guarded(effects))
             if state["i"] >= len(sizes):
+                host.live_resize(False)
+                if not result.get("resize_effects"):
+                    result["violations"].append("нет видимых кадров меню во время ресайза")
                 QTimer.singleShot(400, lambda: (check_frame("после ресайза"), run_steps()))
                 return
             width, height = sizes[state["i"]]
@@ -561,7 +587,7 @@ def main():
             host.resize(width, height)
             QTimer.singleShot(16, lambda: (check_frame(f"ресайз {width}x{height}"), measure_region(), tick()))
 
-        tick()
+        wait_for("document.visibilityState", lambda value: value == "visible", lambda _: tick(), "видимость меню")
 
     steps.append(resize_sweep)
 
@@ -576,11 +602,76 @@ def main():
 
         QTimer.singleShot(1800, guarded(leave))
 
+    def web_fullscreen():
+        def entered(value):
+            enabled, active, width, height, sw, sh, error, visibility = json.loads(value)
+            screen = host.view.web.window().screen()
+            inset = screen.safeAreaInsets().top if hasattr(screen, "safeAreaInsets") else 0
+            assert enabled and active and visibility == "visible" and not error, value
+            assert width >= sw - 1 and height >= sh - inset - 1, value
+            result["web_size"] = [width, height]
+            host.view.page().runJavaScript("document.exitFullscreen(); true")
+            QTimer.singleShot(1700, guarded(lambda: host.view.page().runJavaScript(
+                "document.visibilityState === 'visible' && !document.fullscreenElement", guarded(left))))
+
+        def left(value):
+            assert value
+            result["web_fullscreen"] = True
+            check_frame("после показа")
+            run_steps()
+
+        host.view.page().runJavaScript("document.body.requestFullscreen().catch(e=>window.fullError=String(e)); true")
+        QTimer.singleShot(1700, guarded(lambda: host.view.page().runJavaScript(
+            "JSON.stringify([document.fullscreenEnabled,document.fullscreenElement===document.body,innerWidth,innerHeight,screen.width,screen.height,window.fullError,document.visibilityState])",
+            guarded(entered))))
+
     steps.append(fullscreen_roundtrip)
+    steps.append(web_fullscreen)
     steps.append(lambda: animate("меню после полного экрана", "toggle-left", lambda: QTimer.singleShot(300, run_steps)))
 
-    if "--chat" in sys.argv:
-        steps[:] = [modal_over_tiles, menu_preserves_composer, lambda: check_composer("поле после меню", run_steps), pasted_text_roundtrip]
+    if site:
+        def after_site(label):
+            def check():
+                tile = host.tiles.get("composer")
+                region = tile.regions.views.get("composer") if tile else None
+                assert region and not region.isHidden() and region.window() is not None, f"поле пропало: {label}"
+                result.setdefault("site", []).append(label)
+                check_composer(label, run_steps)
+            host.view.page().runJavaScript("document.visibilityState === 'visible' && !!document.querySelector('.site-field-slot')",
+                guarded(lambda visible: check() if visible else (_ for _ in ()).throw(AssertionError(label))))
+
+        def reopen():
+            host.menu_action("scope-development")
+            QTimer.singleShot(2400, lambda: host.menu_action("scope-chat"))
+            QTimer.singleShot(3600, guarded(lambda: after_site("возврат в чат")))
+
+        def conversation():
+            def clicked(ok):
+                assert ok, "не найден тестовый чат"
+                QTimer.singleShot(1300, guarded(lambda: after_site("переписка")))
+            wait_for("""(() => {
+                const row = document.querySelector('.chat-row[data-chat-id="7"] .chat-item');
+                if (!row) return false;
+                row.click();
+                return true;
+            })()""", bool, clicked, "тестовый чат")
+
+        def background():
+            host.showMinimized()
+
+            def activate():
+                host.showNormal()
+                host.raise_()
+                host.activateWindow()
+                macos_frame.activate_app()
+                QTimer.singleShot(1500, guarded(lambda: after_site("возврат из фона")))
+
+            QTimer.singleShot(1200, guarded(activate))
+
+        steps[:] = [lambda: after_site("домашнее поле"), conversation, resize_sweep,
+                    background, reopen, reopen, lambda: after_site("после ожидания")]
+    elif "--chat" in sys.argv:
+        steps[:] = [modal_over_tiles, menu_preserves_composer, web_fullscreen, resize_sweep, fullscreen_roundtrip, lambda: check_composer("поле после меню", run_steps), pasted_text_roundtrip]
 
     QTimer.singleShot(600, slow_start)
     QTimer.singleShot(1700, ready)
@@ -590,6 +681,9 @@ def main():
     finally:
         macos_frame.detach(host)
         backend.stop()
+        if site:
+            site.shutdown()
+            site.server_close()
         web_host.desktop_server.migrate_legacy_data = migrate
         assert backend.server.config.app is init
     if result["lights_samples"] and result["lights_bad"] / result["lights_samples"] > 0.02:

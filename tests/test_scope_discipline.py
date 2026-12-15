@@ -123,3 +123,20 @@ async def test_wide_action_is_checked_against_the_request_once(tmp_path, monkeyp
     # повтор того же вызова - осознанный выбор: он доходит до исполнения
     assert executed == ["pkill -x dokky-no-such-process"]
     assert "scope_check" not in answers[1] and answers[1]["returncode"] == 1
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Не меняй ничего в коде, просто предложи.", True),
+    ("Посмотри. Только анализ!", True),
+    ("Research only. Do not edit files.", True),
+    ("Только анализатор надо исправить.", False),
+    ("Не только анализ, реализуй.", False),
+    ("Не меняй файлы конфигурации, почини отчёт.", False),
+    ("Выведи «только анализ»", False),
+    ("Как работает фраза «посмотри, ничего не меняй, объясни»?", False),
+    ("Добавь строку: 'только анализ'.", False),
+])
+def test_explicit_read_only_is_a_narrow_restriction(text, expected):
+    from koddi.policy.reach import explicit_read_only
+
+    assert explicit_read_only(text) == expected

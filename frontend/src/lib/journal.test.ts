@@ -84,6 +84,9 @@ describe('journal', () => {
   it('пишет действия понятным текстом и показывает ошибки', () => {
     expect(actionText({ event: 'tool.call', data: { name: 'file.read', arguments: { path: 'a.py' } } })).toBe('Читаю: a.py');
     expect(actionText({ event: 'tool.result', data: { name: 'shell.run', arguments: { command: 'ls' }, result: { ok: false } } })).toBe('Не выполнено: Выполнена команда: ls');
+    expect(actionText({ event: 'tool.result', data: { name: 'shell.run', arguments: { command: "$ErrorActionPreference='SilentlyContinue'\nGet-ChildItem C:\\ -Directory" }, result: { ok: true } } })).toBe('Выполнена команда: Get-ChildItem C:\\ -Directory');
+    expect(actionText({ event: 'tool.result', data: { name: 'shell.run', arguments: { command: "$ErrorActionPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Process" }, result: { ok: true } } })).toBe('Выполнена команда: Get-Process');
+    expect(actionText({ event: 'tool.result', data: { name: 'shell.run', arguments: { command: "set -euo pipefail\n# check\ndu -sh ~/*" }, result: { ok: true } } })).toBe('Выполнена команда: du -sh ~/*');
     expect(actionText({ event: 'tool.result', data: { name: 'git.status', arguments: {}, result: { ok: false, git_missing: true } } })).toBe('Git не установлен - шаг пропущен');
     expect(actionText({ event: 'tool.result', data: { name: 'git.status', arguments: {}, result: { ok: false, not_a_repository: true } } })).toBe('Папка проекта без git - шаг пропущен');
   });

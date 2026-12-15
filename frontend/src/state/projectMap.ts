@@ -60,6 +60,7 @@ export function setMapActive(value: boolean): void {
 let refreshTimer = 0;
 /** Сервер обновил карту (правка файла, заметка агента): открытая карточка перечитывает мозаику. */
 export function onMapUpdated(data: { project_id?: unknown; version?: unknown }): void {
+  window.dispatchEvent(new Event("dokky-map-updated"));
   const project = view.get().project;
   if (!project || data.project_id !== project.id) return;
   if (!active) {

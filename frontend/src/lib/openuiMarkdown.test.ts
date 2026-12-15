@@ -1,0 +1,41 @@
+import script from '../../public/dokky-ui/openui-host.js?raw';
+import { marked } from 'marked';
+import { expect, it } from 'vitest';
+
+it('форматирует подписи OpenUI и не переносит HTML, вложенные ссылки и старое содержимое', () => {
+  document.documentElement.dataset.theme = 'dark';
+  const paint = new Function('matchMedia', script.replace('window.DokkyOpenUI = {', 'window.__paint = paintMarkdown; window.DokkyOpenUI = {')
+    + ';return window.__paint;')(() => ({ matches: false }));
+  window.DokiUIHost = { markdown: (text: string) => marked.parse(text) };
+  const root = document.createElement('div');
+  document.body.append(root);
+  const label = document.createTextNode('_текст_');
+  root.append(label);
+  paint(root);
+  expect(root.querySelector('em')?.textContent).toBe('текст');
+  label.data = '**новый** и [ссылка](https://example.org)';
+  paint(root);
+  expect(root.querySelector('strong')?.textContent).toBe('новый');
+  expect(root.querySelector('a')?.rel).toBe('noopener noreferrer');
+  label.data = '**';
+  paint(root);
+  expect(root.textContent).toBe('**');
+  root.textContent = '- **раз**\n- два\n\n[опасная](javascript:alert)\n<img src=x onerror=alert()>';
+  paint(root);
+  expect(root.querySelectorAll('li')).toHaveLength(2);
+  expect(root.querySelector('img,a,script')).toBeNull();
+  root.innerHTML = '<button>[здесь](https://example.org)</button><pre>**код**</pre>';
+  paint(root);
+  expect(root.querySelector('button')?.textContent).toBe('здесь');
+  expect(root.querySelector('button a,pre strong')).toBeNull();
+  root.textContent = '> цитата **важно**';
+  paint(root);
+  expect(root.querySelector('blockquote strong')?.textContent).toBe('важно');
+  root.firstChild?.remove();
+  paint(root);
+  expect(root.textContent).toBe('');
+  root.textContent = '## Заголовок';
+  paint(root);
+  expect(root.querySelector('h2')?.textContent).toBe('Заголовок');
+  root.remove();
+});

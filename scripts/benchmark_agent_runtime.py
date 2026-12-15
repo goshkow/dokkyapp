@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import hashlib
+
+import agent_cases
 import os
 import subprocess
 import sys
@@ -146,11 +149,17 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--extended", action="store_true")
+    suite.add_argument("--discipline", action="store_true", help="Проверить границы задания и полноту результата")
     parser.add_argument("--repetitions", type=int, default=3)
     args = parser.parse_args()
     if not 1 <= args.repetitions <= 10:
         parser.error("repetitions: 1..10")
     root = args.repository.resolve(strict=True)
+    cases = SCENARIOS + (list(agent_cases.fixtures()) if args.extended else [])
+    if args.discipline:
+        cases = agent_cases.instruction_cases()
     sys.path.insert(0, str(root / "backend"))
     with tempfile.TemporaryDirectory(prefix="dokky-agent-replay-") as temporary:
         os.environ.update(KODDI_INTERNAL_TEST="1", KODDI_DATA_DIR=str(Path(temporary) / "profile"))
@@ -161,7 +170,8 @@ def main() -> None:
 
         storage.init_db()
         storage.set_setting("dokky_user", {"id": "replay-user"})
-        storage.set_setting("permission_profile", "trusted")
+        # фиксированный набор команд в одноразовом тестовом профиле, без облачного ревью
+        storage.set_setting("permission_profile", "full")
         agent.remote_config = lambda: {
             "provider": "dokky",
             "model": "dokky-code",
@@ -189,6 +199,7 @@ def main() -> None:
                 self.chat_id, self.operations = chat_id, iter(operations)
                 self.requests = 0
                 self.context_bytes = 0
+                self.responses = []
 
             async def stream(self, **request):
                 self.requests += 1
@@ -196,6 +207,8 @@ def main() -> None:
                 if not request["tools"]:
                     yield {"content": "Тестовый заголовок", "finish_reason": "stop"}
                     return
+                if args.discipline and request["messages"][-1]["role"] == "tool":
+                    self.responses.append(json.loads(request["messages"][-1]["content"]))
                 operation = next(self.operations, None)
                 if operation:
                     name, arguments = operation
@@ -229,7 +242,11 @@ def main() -> None:
                     item["function"]["name"] = item["function"]["name"].replace(".", "__")
                 yield reply
 
-        async def run_case(name, initial, operations, expected, repetition):
+        async def run_case(name, *values, repetition):
+            if args.discipline:
+                task, initial, operations, expected, denied = values
+            else:
+                initial, operations, expected = values
             workspace = Path(temporary).resolve() / f"{name}-{repetition}"
             workspace.mkdir()
             for filename, content in initial.items():
@@ -249,6 +266,10 @@ def main() -> None:
                     "INSERT INTO chats(project_id,title,mode,owner_id) VALUES (?,'Новый чат','development','replay-user')",
                     (project,),
                 ).lastrowid
+                if name == "question_after_plan":
+                    previous = conn.execute("INSERT INTO turns(chat_id,status) VALUES (?, 'failed')", (chat,)).lastrowid
+                    conn.execute("INSERT INTO agent_plans(turn_id,steps_json) VALUES (?,?)",
+                                 (previous, json.dumps([{"title": "Проверить файлы", "status": "pending"}])))
             states[chat] = {
                 "session": {"id": "cs_" + f"{chat:024x}", "history": {"length": 0}},
                 "messages": [],
@@ -265,16 +286,36 @@ def main() -> None:
                         chat_id=chat,
                         project_id=project,
                         workspace=workspace,
-                        user_message=f"{name}: этап {turn + 1}",
+                        user_message=task if args.discipline else f"{name}: этап {turn + 1}",
                     )
                 ]
                 statuses.append("event: turn.completed" in events[-1])
                 assert statuses[-1], events[-1]
+            if args.discipline:
+                actual = {f.relative_to(workspace).as_posix(): f.read_text(encoding="utf-8")
+                          for f in workspace.rglob("*") if f.is_file()}
+                finished = any("event: turn.completed" in event for event in events)
+                if operations and operations[-1][0] == "task.complete":
+                    finished = finished and any("event: quality.updated" in event and '"failed"' in event for event in events)
+                passed = agent_cases.instruction_verdict(
+                    expected, actual, denied=denied, replies=model.responses, calls=operations,
+                    requests=model.requests, finished=finished,
+                )
+                return {"scenario": name, "repetition": repetition, "oracle_passed": passed,
+                        "extra_files": sorted(set(actual) - set(expected)), "logical_model_requests": model.requests,
+                        "tool_calls": sum("event: tool.call" in event for event in events),
+                        "internal_context_json_bytes": model.context_bytes,
+                        "duration_seconds": round(monotonic() - started, 4)}
             for filename, content in expected.items():
                 assert (workspace / filename).read_text(encoding="utf-8") == content, (
                     name,
                     filename,
                 )
+            agent_cases.verify(name, workspace)
+            allowed = set(initial) | set(expected) | {a["path"] for _, a in operations if "path" in a}
+            extra = sorted(str(f.relative_to(workspace)) for f in workspace.rglob("*")
+                           if f.is_file() and not {".git", "__pycache__", ".pytest_cache"}.intersection(f.relative_to(workspace).parts)
+                           and f.name not in allowed and name != "large_repository")
             if name != "large_repository":
                 for path in workspace.glob("*.py"):
                     compile(path.read_bytes(), path.name, "exec")
@@ -334,7 +375,8 @@ def main() -> None:
             return {
                 "scenario": name,
                 "repetition": repetition,
-                "oracle_passed": True,
+                "oracle_passed": not extra,
+                "extra_files": extra,
                 "logical_model_requests": model.requests,
                 "tool_calls": len(calls),
                 "internal_context_json_bytes": model.context_bytes,
@@ -348,17 +390,24 @@ def main() -> None:
 
         async def run_all():
             for repetition in range(args.repetitions):
-                for case in SCENARIOS:
-                    results.append(await run_case(*case, repetition))
+                for case in cases:
+                    try:
+                        results.append(await asyncio.wait_for(run_case(*case, repetition=repetition), timeout=35))
+                    except Exception as error:
+                        results.append({"scenario": case[0], "repetition": repetition, "oracle_passed": False,
+                                        "error": type(error).__name__, "detail": str(error)[:200]})
 
         asyncio.run(run_all())
         report = {
             "kind": "offline_scripted_replay",
+            "suite": hashlib.sha256(json.dumps([cases, "instruction-v1" if args.discipline else agent_cases.CASES], sort_keys=True).encode()).hexdigest(),
+            "version": __import__("koddi").__version__,
             "commit": subprocess.check_output(
                 ["git", "rev-parse", "HEAD"], cwd=root, text=True
-            ).strip(),
-            "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root)),
+            ).strip() if (root / ".git").exists() else None,
+            "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root)) if (root / ".git").exists() else None,
             "model": "deterministic_script_not_an_LLM",
+            "profile": "full (isolated offline fixtures)",
             "reasoning": "not_applicable",
             "results": results,
             "limitations": [
@@ -376,8 +425,8 @@ def main() -> None:
                 {
                     "runs": len(results),
                     "oracle_passed": sum(row["oracle_passed"] for row in results),
-                    "logical_model_requests": sum(row["logical_model_requests"] for row in results),
-                    "cache_probe_disk_reads": sum(row["cache_probe_disk_reads"] for row in results),
+                    "logical_model_requests": sum(row.get("logical_model_requests", 0) for row in results),
+                    "cache_probe_disk_reads": sum(row.get("cache_probe_disk_reads", 0) for row in results),
                 }
             )
         )

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AuthScreen } from './components/auth/AuthScreen';
+import { watchRevokedAccess } from './state/revokedAccess';
 import { askFirstRunQuestions } from './state/firstRun';
 import { SourcePopover } from './components/chat/Viewers';
 import { MediaViewer } from './components/viewer/MediaViewer';
@@ -82,7 +83,13 @@ export function App() {
 
   useEffect(() => {
     if (signedIn && booted) restartEvents();
-    if (signedIn && booted && !failed && owner) void askFirstRunQuestions(owner);
+    if (!signedIn || !booted || failed || !owner) return;
+    let active = true;
+    let stop: (() => void) | undefined;
+    void askFirstRunQuestions(owner).then(() => {
+      if (active) stop = watchRevokedAccess(owner);
+    });
+    return () => { active = false; stop?.(); };
   }, [signedIn, booted, failed, owner]);
 
   return (

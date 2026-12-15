@@ -1,7 +1,7 @@
 /* Очередь запросов во время работы агента и права текущего проекта. */
 import { api, post } from '../lib/api';
 import type { AppSettings } from '../lib/types';
-import { chat, currentChatId, ctl, hooks, isDevelopment, selectedLocalModel, stale } from './chatCore';
+import { chat, currentChatId, ctl, hooks, isDevelopment, pinFeed, selectedLocalModel, stale } from './chatCore';
 import type { QueueSnapshot } from './chatTypes';
 import { requireDeveloper } from './access';
 import { CODE_LIMIT } from '../lib/messageLimit';
@@ -48,6 +48,7 @@ export async function reloadPermissions(): Promise<void> {
   data.set({ settings: { ...data.get().settings, permission_profile: settings.permission_profile } });
 }
 
+let refreshSerial = 0;
 export async function refreshQueue(): Promise<void> {
   clearTimeout(queue.timer);
   const chatId = currentChatId();
@@ -56,8 +57,13 @@ export async function refreshQueue(): Promise<void> {
     if (chat.get().queue) chat.set({ queue: null });
     return;
   }
+  const serial = ++refreshSerial;
   const snapshot = await api<QueueSnapshot>(`/api/chats/${chatId}/queue`);
-  if (stale(version, chatId) || !isDevelopment()) return;
+  if (serial !== refreshSerial || stale(version, chatId) || !isDevelopment()) return;
+  await applyQueue(snapshot, version, chatId);
+}
+
+async function applyQueue(snapshot: QueueSnapshot, version: number, chatId: string | number): Promise<void> {
   const signature = JSON.stringify([chatId, snapshot.paused, snapshot.items.map((item) => [item.id, item.version, item.status])]);
   const changed = queue.signature !== signature;
   const previous = queue.signature;
@@ -80,14 +86,14 @@ export async function refreshQueue(): Promise<void> {
   }
 }
 
-export async function enqueueDraft(): Promise<{ id: string; version: number } | null> {
+export async function enqueueDraft(options?: { immediate?: boolean }): Promise<{ id: string; version: number } | null> {
   if (enqueueing) return null;
   const token = {};
   enqueueing = token;
-  try { return await enqueueCurrentDraft(); } finally { if (enqueueing === token) enqueueing = null; }
+  try { return await enqueueCurrentDraft(options); } finally { if (enqueueing === token) enqueueing = null; }
 }
 
-async function enqueueCurrentDraft(): Promise<{ id: string; version: number } | null> {
+async function enqueueCurrentDraft(options?: { immediate?: boolean }): Promise<{ id: string; version: number } | null> {
   if (!requireDeveloper()) return null;
   const state = composer.get();
   const content = draftContent();
@@ -101,34 +107,80 @@ async function enqueueCurrentDraft(): Promise<{ id: string; version: number } | 
   const signature = JSON.stringify([chatId, payload]);
   if (queue.pending?.signature !== signature) queue.pending = { signature, key: crypto.randomUUID() };
   const key = queue.pending.key;
-  const snapshot = await post<QueueSnapshot>(`/api/chats/${chatId}/queue`, { ...payload, request_id: key }, { signal: ctl.view.signal });
+  composer.set({ text: '', attachments: [], skills: [] });
+  let snapshot: QueueSnapshot;
+  try {
+    snapshot = await post<QueueSnapshot>(`/api/chats/${chatId}/queue${options?.immediate ? '?immediate=true' : ''}`, { ...payload, request_id: key }, { signal: ctl.view.signal });
+  } catch (error) {
+    if (!stale(version, chatId)) {
+      const draft = composer.get();
+      composer.set({
+        text: [state.text, draft.text].filter(Boolean).join('\n\n'),
+        attachments: [...state.attachments, ...draft.attachments.filter((file) => !state.attachments.some((old) => old.id === file.id))],
+        skills: [...state.skills, ...draft.skills.filter((skill) => !state.skills.some((old) => old.id === skill.id))],
+      });
+    }
+    throw error;
+  }
   if (queue.pending?.key === key) queue.pending = null;
   if (stale(version, chatId)) return null;
-  const sentFiles = new Set(state.attachments.map((item) => item.id));
-  const sentSkills = new Set(state.skills.map((item) => item.id));
-  composer.set({
-    attachments: composer.get().attachments.filter((item) => !sentFiles.has(item.id)),
-    skills: composer.get().skills.filter((item) => !sentSkills.has(item.id)),
-    ...(composer.get().text === state.text ? { text: '' } : {}),
-  });
-  await refreshQueue();
+  refreshSerial += 1;
+  clearTimeout(queue.timer);
+  void applyQueue(snapshot, version, chatId).catch(() => undefined);
   const added = snapshot?.items?.find((item) => item.id === key);
   return added ? { id: String(added.id), version: added.version } : null;
 }
 
 /** Запрос из очереди уходит агенту сейчас: работа не прерывается, уточнение он прочитает перед следующим шагом. */
-export async function runQueueItemNow(item: { id: number | string; version: number }): Promise<void> {
+export async function runQueueItemNow(item: { id: number | string; version: number; content?: string }): Promise<void> {
   if (!requireDeveloper()) return;
   const chatId = currentChatId();
   if (chatId == null) return;
-  await post(`/api/chats/${chatId}/queue/${item.id}/promote?version=${item.version}`);
-  await resumeQueue();
+  const existing = chat.get().queue?.items.find((entry) => String(entry.id) === String(item.id));
+  const content = item.content ?? existing?.content;
+  const canSteer = Boolean(
+    content && chat.get().running && !existing?.skill_ids?.length && !content.trimStart().startsWith('/'),
+  );
+  if (canSteer && content) {
+    pinFeed?.();
+    chat.set({ optimistic: { id: `pending-correction-${item.id}`, role: 'user', content, metadata: {}, attachments: existing?.attachments } });
+  }
+  const version = view.get().version;
+  try {
+    await post(`/api/chats/${chatId}/queue/${item.id}/promote?version=${item.version}`);
+    if (!stale(version, chatId)) await resumeQueue();
+  } catch (error) {
+    if (chat.get().optimistic?.id === `pending-correction-${item.id}`) chat.set({ optimistic: null });
+    throw error;
+  }
 }
 
 /** Набранное сообщение сразу уходит работающему агенту как уточнение. */
 export async function interruptAndSend(): Promise<void> {
-  const added = await enqueueDraft();
-  if (added) await runQueueItemNow(added);
+  if (enqueueing) return;
+  const state = composer.get();
+  const content = draftContent();
+  const canSteer = Boolean(
+    content && chat.get().running && !state.skills.length && !content.trimStart().startsWith('/'),
+  );
+  const optimisticId = `pending-correction-${crypto.randomUUID()}`;
+  if (canSteer && content) {
+    pinFeed?.();
+    chat.set({ optimistic: { id: optimisticId, role: 'user', content, metadata: {}, attachments: state.attachments } });
+  }
+  try {
+    const added = await enqueueDraft({ immediate: true });
+    if (added) {
+      if (canSteer && chat.get().optimistic?.id === optimisticId) {
+        chat.set({ optimistic: { ...chat.get().optimistic!, id: `pending-correction-${added.id}` } });
+      }
+    } else if (chat.get().optimistic?.id === optimisticId) {
+      chat.set({ optimistic: null });
+    }
+  } catch (error) {
+    if (chat.get().optimistic?.id === optimisticId) chat.set({ optimistic: null });
+    throw error;
+  }
 }
 
 export async function resumeQueue(): Promise<void> {
@@ -158,7 +210,7 @@ export async function editQueueItem(item: QueueEntry): Promise<void> {
     text: [text, draft.text].filter((part) => part.trim()).join('\n\n'),
     attachments: own(draft.attachments, (item.attachments ?? []).map((file) => ({ ...file, preview: file.media_type?.startsWith('image/') ? `/api/attachments/${file.id}/content` : undefined }))),
     skills: own(draft.skills, (item.skill_ids ?? []).map((id) => ({ id, name: skillsStore.get().items.find((skill) => skill.id === id)?.name ?? String(id) }))),
-    ...(item.mode === 'plan' || item.mode === 'development' ? { agentMode: item.mode } : {}),
+    ...(item.mode === 'plan' || item.mode === 'research' || item.mode === 'review' || item.mode === 'development' ? { agentMode: item.mode } : {}),
     focus: draft.focus + 1,
   });
   await refreshQueue();

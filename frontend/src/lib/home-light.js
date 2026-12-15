@@ -20,7 +20,7 @@ float far=length((p-vec2(0.,.12))/vec2(1.04,.93))-1.,o=mix(max(d,0.),max(far,0.)
 vec3 q=rim(d,o,g,p,M,atan(p.y,p.x)/6.2832+t*.016+m.x*.16-m.y*.10+v);
 // зерно прячет полосы на тёмном, к краям панели свет сходит на нет сам
 q+=(h(gl_FragCoord.xy+fract(t))-.5)*.035*smoothstep(0.,.2,length(q));q=pow(clamp(q*k,0.,1.),vec3(.9));
-vec2 e=min(gl_FragCoord.xy,r-gl_FragCoord.xy)/m.z;float f=smoothstep(0.,min(90.,r.x/m.z*.07),e.x)*smoothstep(0.,120.,e.y);
+vec2 e=min(gl_FragCoord.xy,r-gl_FragCoord.xy)/m.z;float f=smoothstep(0.,min(240.,r.x/m.z*.20),e.x)*smoothstep(0.,min(205.,r.y/m.z*.23),e.y);
 gl_FragColor=vec4(q,max(q.r,max(q.g,q.b)))*f;}`;
 
 function engine(canvas){

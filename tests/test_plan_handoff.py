@@ -315,3 +315,12 @@ def test_resume_continues_only_a_failed_turn(project_chat, monkeypatch):
     assert captured[0]["display_message"] == "Продолжи с того места, где остановился"
     assert "do not repeat finished steps" in captured[0]["user_message"]
     assert client.post("/api/chats/999999/resume").status_code == 404
+
+
+@pytest.mark.parametrize("steps", [
+    [], [{"title": " ", "status": "pending"}],
+    [{"title": "A", "status": "running"}, {"title": "B", "status": "running"}],
+    [{"title": "A", "status": "completed"}, {"title": " a ", "status": "pending"}],
+])
+def test_plan_needs_distinct_nonempty_steps_and_one_current(steps):
+    assert AgentOrchestrator._control_error("plan.update", {"steps": steps})

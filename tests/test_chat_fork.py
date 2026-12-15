@@ -117,3 +117,28 @@ def test_pin_keeps_chat_time(tmp_path, monkeypatch):
         assert next(item for item in client.get("/api/chats").json() if item["id"] == chat)["pinned"] is True
         renamed = client.patch(f"/api/chats/{chat}", json={"title": "Другое"}).json()
         assert renamed["pinned"] is True and renamed["updated_at"] != "2026-01-01 00:00:00"
+
+
+def test_compact_timeline_scoped_to_chat(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "history.sqlite3")
+    from koddi.api import create_app
+
+    with TestClient(create_app()) as client:
+        chat, other = (client.post("/api/chats", json={"title": name}).json()["id"] for name in ("А", "Б"))
+        with storage.db() as conn:
+            turn = _seed(conn, chat)["first"]
+            conn.execute("UPDATE messages SET metadata_json=? WHERE chat_id=? AND content='ответ 1'",
+                         (json.dumps({"turn_id": turn, "channel": "final", "status": "completed"}), chat))
+            conn.execute("INSERT INTO turn_events(turn_id,sequence,kind,payload_json) VALUES (?,2,'context.compacting','{}')", (turn,))
+        path = f"/api/chats/{chat}"
+        full = client.get(path + "/messages").json()[1]["metadata"]["turn"]
+        assert "payload_json" in full["timeline"][0] and "timeline_pending" not in full
+        short = client.get(path + "/messages?compact=true").json()[1]["metadata"]["turn"]
+        assert short["timeline_pending"] and [e["sequence"] for e in short["timeline"]] == [2]
+        events = client.get(f"{path}/turns/{turn}/timeline").json()
+        assert events == [{k: v for k, v in e.items() if k != "payload_json"} for e in full["timeline"]]
+        assert client.get(f"/api/chats/{other}/turns/{turn}/timeline").status_code == 404
+        assert client.get(f"/api/chats/{other}/turns/{turn}/result").status_code == 404
+        assert client.get(f"{path}/turns/{turn}/result").json() == {
+            "files": 0, "freshness": "unknown", "checks": [], "screens": [],
+        }

@@ -8,11 +8,13 @@ const LETTER_MS = 900;
     при перезагрузке, входе в другой чат и ручном переименовании рисуется сразу. */
 export const ChatTitle = memo(function ChatTitle({ id, title }: { id: string; title: string }) {
   const last = useRef({ id, title });
+  const animated = useRef<Set<string>>(new Set());
   const [reveal, setReveal] = useState('');
   useLayoutEffect(() => {
     const before = last.current;
     last.current = { id, title };
-    const born = before.id === id && (!before.title || before.title === EMPTY) && title && title !== EMPTY;
+    const born = before.id === id && !animated.current.has(id) && (!before.title || before.title === EMPTY) && title && title !== EMPTY;
+    if (born) animated.current.add(id);
     setReveal((now) => (born && !reducedMotion() ? title : now === title && before.id === id ? now : ''));
   }, [id, title]);
   useLayoutEffect(() => {

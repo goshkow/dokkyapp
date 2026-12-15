@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useStore } from '../../lib/store';
+import { chatActivity } from '../../state/chatActivity';
 import { switchScope } from '../../state/actions';
 import { useData } from '../../state/data';
 import { guarded } from '../../state/overlay';
@@ -6,7 +8,7 @@ import { closePalette, paletteResults, usePalette, type PaletteItem } from '../.
 import { openSettings } from '../../state/settingsUi';
 import { startChat } from '../../state/surface';
 import { ui } from '../../state/ui';
-import { openChat, pageNames } from '../../state/view';
+import { openChat, pageNames, useView } from '../../state/view';
 import { settingsEntries } from '../settings/SettingsDialog';
 import { Dialog } from '../ui/Dialog';
 
@@ -16,6 +18,7 @@ const mac = /mac/i.test(navigator.platform);
 const key = (letter: string) => (mac ? `⌘${letter}` : `Ctrl+${letter}`);
 
 const COMMANDS: PaletteItem[] = [
+  { key: 'page-mission', kind: 'Команда', title: pageNames.mission, action: 'page-mission', keywords: 'активность работа очередь ожидание' },
   { key: 'new-chat', kind: 'Команда', title: 'Новый чат', action: 'new-chat', hint: key('N') },
   { key: 'chat-search', kind: 'Команда', title: 'Найти в чате', action: 'chat-search', hint: key('F'), keywords: 'поиск' },
   { key: 'toggle-left', kind: 'Команда', title: 'Главное меню', action: 'toggle-left', keywords: 'панель слева скрыть показать' },
@@ -26,7 +29,6 @@ const COMMANDS: PaletteItem[] = [
   { key: 'page-logs', kind: 'Команда', title: pageNames.logs, action: 'page-logs' },
   { key: 'page-automations', kind: 'Команда', title: pageNames.automations, action: 'page-automations' },
   { key: 'page-sources', kind: 'Команда', title: pageNames.sources, action: 'page-sources' },
-  { key: 'page-mission', kind: 'Команда', title: pageNames.mission, action: 'page-mission' },
   { key: 'scope-development', kind: 'Команда', title: 'Режим кода', action: 'scope-development', keywords: 'разработка докки code' },
   { key: 'scope-chat', kind: 'Команда', title: 'Режим чата', action: 'scope-chat' },
   { key: 'scope-search', kind: 'Команда', title: 'Режим поиска', action: 'scope-search' },
@@ -55,12 +57,16 @@ export function CommandPalette() {
   const [selected, setSelected] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const activity = useStore(chatActivity, (state) => state.activity);
+  const current = useView((s) => s.chat?.id);
+  const next = chats.find((chat) => chat.id !== current && activity[String(chat.id)] === 'question');
   const items = useMemo<PaletteItem[]>(() => [
+    ...(next ? [{ key: 'next-question', kind: 'Команда' as const, title: 'Следующий вопрос', hint: next.title, chat: next, keywords: 'ждёт ответа подтверждение' }] : []),
     ...COMMANDS,
     ...chats.map((chat) => ({ key: `chat:${chat.id}`, kind: 'Чат' as const, title: chat.title || 'Без названия', chat })),
     ...projects.map((project) => ({ key: `project:${project.id}`, kind: 'Проект' as const, title: project.name, keywords: project.path, project })),
     ...settingsEntries.map((entry) => ({ key: `settings:${entry.id}`, kind: 'Настройки' as const, title: entry.title, keywords: entry.keywords, section: entry.id })),
-  ], [chats, projects]);
+  ], [chats, projects, next]);
   const results = useMemo(() => (open ? paletteResults(items, query) : []), [items, query, open]);
   useEffect(() => {
     if (!open) return undefined;

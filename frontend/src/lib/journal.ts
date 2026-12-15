@@ -33,6 +33,7 @@ export interface TurnInfo {
   created_at?: string;
   completed_at?: string;
   summary?: string;
+  timeline_pending?: boolean;
   timeline?: JournalEvent[];
 }
 
@@ -157,7 +158,7 @@ export function projectLocalJournal(messages: Message[]): Message[] {
       } else if (message.content && hasWork && provisional(message) !== message) work.push(provisional(message));
       else if (message.content) answers.push(message);
     }
-    if (work.some((message) => message.metadata?.channel !== 'final' || message.metadata?.events?.length) || turn?.timeline?.length) {
+    if (work.some((message) => message.metadata?.channel !== 'final' || message.metadata?.events?.length) || turn?.timeline?.length || turn?.timeline_pending) {
       result.push({
         id: `journal-${turn?.id ?? pending[0]?.metadata?.turn_id ?? user?.id ?? pending[0]?.id}`,
         role: 'assistant',
@@ -436,6 +437,21 @@ const brief = (value: unknown): string => {
   return line.length > 90 ? `${line.slice(0, 87)}…` : line;
 };
 
+const SHELL_PREAMBLE = /^(?:#!|(?:\$(?:ErrorActionPreference|ProgressPreference|WarningPreference|InformationPreference|VerbosePreference|ConfirmPreference|OutputEncoding)|\[(?:System\.)?Console\]::(?:Output|Input)Encoding)\s*=|Set-StrictMode\b|chcp\s+\d+|set\s+-[a-zA-Z]+(?:\s+(?:-o\s+)?[\w-]+)*\s*$|@echo\s+off\b)/i;
+
+/** Пропускает служебную шапку PowerShell/bash ($ErrorActionPreference, set -e, кодировку), чтобы в журнале была сама команда. */
+const briefCommand = (value: unknown): string => {
+  const raw = String(value ?? '');
+  const lines = raw.split(/[\r\n]+/).map((item) => item.trim()).filter(Boolean);
+  for (const line of lines) {
+    if (line.startsWith('#') && !line.startsWith('#!')) continue;
+    const parts = line.split(/\s*;\s*/).map((part) => part.trim()).filter(Boolean);
+    const meaningful = parts.find((part) => !SHELL_PREAMBLE.test(part));
+    if (meaningful) return brief(meaningful);
+  }
+  return brief(lines[0] ?? raw);
+};
+
 export function actionText(event: ActionEvent): string {
   const data = event.data ?? {};
   const args = data.arguments ?? data.args ?? {};
@@ -446,7 +462,7 @@ export function actionText(event: ActionEvent): string {
   const removed = result.removed_lines ?? result.lines_removed;
   const delta = added !== undefined ? ` · +${added} −${removed || 0}` : '';
   const displayName = data.display_name || data.name;
-  const command = brief(args.command ?? args.cmd);
+  const command = briefCommand(args.command ?? args.cmd);
   const query = brief(args.query ?? args.pattern);
   const agent = String(args.agent || 'general');
   // ответ на вопросы агента: что выбрал или написал человек, одной строкой

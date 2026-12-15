@@ -219,10 +219,15 @@ def remove(memory_id: int, project_id: int | None) -> dict:
 
 
 def clear(scope: str, project_id: int | None) -> dict:
+    global _erasures
     owner = local_owner()
+    _erasures += 1
     where, params = _scope_filter(scope, project_id)
     with db() as conn:
         conn.execute(f"DELETE FROM memory_summaries WHERE owner_id=? AND {where}", (owner, *params))
+        conn.execute("DELETE FROM memory_suggestions WHERE owner_id=? AND message_id IN "
+                     "(SELECT m.id FROM messages m JOIN chats c ON c.id=m.chat_id WHERE c.project_id IS ?)",
+                     (owner, project_id))
     return list_memory(project_id)
 
 
@@ -240,6 +245,7 @@ def forget_everything(message: str) -> dict[str, int] | None:
     with db() as conn:
         rows = conn.execute("SELECT kind FROM memory_summaries WHERE owner_id=?", (owner,)).fetchall()
         conn.execute("DELETE FROM memory_summaries WHERE owner_id=?", (owner,))
+        conn.execute("DELETE FROM memory_suggestions WHERE owner_id=?", (owner,))
     kinds = [row[0] for row in rows]
     personal = kinds.count("user")
     return {"personal": personal, "projects": len(kinds) - personal}
@@ -303,9 +309,11 @@ def recent_requests(chat_id: int, message: str) -> list[str]:
         return [message[:REQUEST_CHARS]]
     with db() as conn:
         rows = conn.execute(
-            "SELECT content FROM messages WHERE chat_id=? AND role='user' ORDER BY id DESC LIMIT ?", (chat_id, LEARN_EVERY),
+            "SELECT content FROM messages WHERE chat_id=? AND role='user' AND NOT EXISTS "
+            "(SELECT 1 FROM memory_suggestions WHERE message_id=messages.id) ORDER BY id DESC LIMIT ?",
+            (chat_id, LEARN_EVERY),
         ).fetchall()
-    return [str(row[0])[:REQUEST_CHARS] for row in reversed(rows)]
+    return [str(row[0])[:REQUEST_CHARS] for row in reversed(rows) if not CORRECTION.search(_normal(row[0]))]
 
 
 async def learn(client, model: str, *, chat_id: int, project_id: int | None, message: str,
@@ -352,3 +360,73 @@ def learn_later(client, model: str, *, chat_id: int, project_id: int | None, mes
     task = asyncio.get_running_loop().create_task(run())
     _background.add(task)
     task.add_done_callback(_background.discard)
+
+
+# предлагаем только слова самого человека. Не храним копию запроса и не выдаём предложению права навыка
+CORRECTION = re.compile(
+    r"^(?:нет[,! ]+|поправка[,: ]+|вместо этого |(?:впредь|в следующий раз|больше) |"
+    r"не надо |я (?:же )?(?:просил[а]?|говорил[а]?) |please stop |next time |instead[, ]+)", re.I,
+)
+PRIVATE = re.compile(r"https?://|[/\\]|@|\d{7}|парол|секрет|токен|ключ|password|token|secret|[A-Za-z0-9_-]{32,}", re.I)
+
+
+def candidate(message: str) -> str:
+    if not 12 <= len(message) <= ITEM_CHARS or PRIVATE.search(message) or '\n' in message:
+        return ""
+    text = _normal(message)
+    return text if text == _clean(text) and not FORGET_ALL.fullmatch(text) else ""
+
+
+def propose(chat_id: int, message_id: int) -> bool:
+    import hashlib
+
+    owner = local_owner()
+    if not enabled(owner):
+        return False
+    with db() as conn:
+        row = conn.execute(
+            "SELECT m.content,c.project_id FROM messages m JOIN chats c ON c.id=m.chat_id "
+            "WHERE m.id=? AND c.id=? AND c.owner_id=? AND c.parent_chat_id IS NULL AND m.role='user'",
+            (message_id, chat_id, owner),
+        ).fetchone()
+        text = candidate(row["content"]) if row else ""
+        if not text:
+            return False
+        kind = "correction" if CORRECTION.search(text) else "skill"
+        if kind == "skill":
+            if len(text) < 24 or HINT.search(text):
+                return False
+            history = conn.execute(
+                "SELECT substr(m.content,1,301) FROM messages m JOIN chats c ON c.id=m.chat_id "
+                "WHERE c.owner_id=? AND c.project_id IS ? AND c.parent_chat_id IS NULL AND m.role='user' AND m.id<? "
+                "ORDER BY m.id DESC LIMIT 80", (owner, row["project_id"], message_id),
+            )
+            if sum(_normal(item[0]).casefold() == text.casefold() for item in history) < 2:
+                return False
+        digest = hashlib.sha256(f"{row['project_id']}:{text.casefold()}".encode()).hexdigest()
+        conn.execute("INSERT OR IGNORE INTO memory_suggestions(owner_id,message_id,kind,digest) VALUES (?,?,?,?)",
+                     (owner, message_id, kind, digest))
+        conn.execute("DELETE FROM memory_suggestions WHERE owner_id=? AND id NOT IN "
+                     "(SELECT id FROM memory_suggestions WHERE owner_id=? ORDER BY id DESC LIMIT 100)", (owner, owner))
+    return True
+
+
+def suggestions(project_id: int | None) -> list[dict]:
+    owner = local_owner()
+    if not enabled(owner):
+        return []
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT s.id,s.kind,m.content FROM memory_suggestions s JOIN messages m ON m.id=s.message_id "
+            "JOIN chats c ON c.id=m.chat_id WHERE s.owner_id=? AND c.owner_id=? AND c.project_id IS ? "
+            "AND s.dismissed=0 AND m.role='user' ORDER BY s.id DESC LIMIT 5", (owner, owner, project_id),
+        ).fetchall()
+    return [dict(row) for row in rows if candidate(row["content"])]
+
+
+def dismiss(suggestion_id: int) -> None:
+    owner = local_owner()
+    with db() as conn:
+        if not conn.execute("UPDATE memory_suggestions SET dismissed=1 WHERE id=? AND owner_id=?",
+                            (suggestion_id, owner)).rowcount:
+            raise LookupError("Предложение не найдено")

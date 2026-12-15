@@ -30,6 +30,7 @@ export interface Change {
   description: string;
   status?: string;
   turn_id?: number | null;
+  created_at?: string;
   diff: string;
   files?: ChangeMeta[];
 }

@@ -441,7 +441,7 @@ def create_app() -> FastAPI:
         match = re.match(r"^/api/chats/([0-9]+)(?:/|$)", request.url.path)
         if match:
             try:
-                require_chat(int(match[1]))
+                await asyncio.to_thread(require_chat, int(match[1]))
             except HTTPException as exc:
                 return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         return await call_next(request)
@@ -490,6 +490,19 @@ def create_app() -> FastAPI:
         if set(payload) != {"enabled"} or type(payload["enabled"]) is not bool:
             raise HTTPException(422, "Ожидалось enabled: true или false")
         set_consent(payload["enabled"])
+        return status()
+
+    @app.put("/api/computer/screen-requests")
+    def computer_screen_requests(payload: dict) -> dict:
+        from koddi.computer_use.service import set_screen_requests, status
+
+        local_owner()
+        if set(payload) != {"enabled"} or type(payload["enabled"]) is not bool:
+            raise HTTPException(422, "Ожидалось логическое значение enabled")
+        try:
+            set_screen_requests(payload["enabled"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         return status()
 
     @app.post("/api/computer/restart-elevated")
@@ -957,10 +970,12 @@ def create_app() -> FastAPI:
 
     @app.get("/api/projects/{project_id}/quality/runs")
     def project_quality_runs(project_id: int, gate: str | None = None, limit: int = 30) -> dict:
-        from koddi.quality.contract import latest
+        from koddi.quality.contract import latest, mark_latest
 
-        _map_project(project_id)
-        return {"runs": latest(project_id, local_owner(), gate=gate, limit=limit)}
+        _, root = _map_project(project_id)
+        runs = latest(project_id, local_owner(), gate=gate, limit=limit)
+        mark_latest(root, runs)
+        return {"runs": runs}
 
     @app.get("/api/projects/{project_id}/quality/runs/{run_id}")
     def project_quality_report(project_id: int, run_id: int) -> dict:
@@ -1158,6 +1173,43 @@ def create_app() -> FastAPI:
         _owned_turn(turn_id)
         state = load(turn_id)
         return {"turn_id": turn_id, **state, "label": STATE_LABELS.get(state["state"], state["state"])}
+
+    @app.get("/api/chats/{chat_id}/turns/{turn_id}/result")
+    def turn_result(chat_id: int, turn_id: int) -> dict:
+        from koddi.quality.contract import revision_state
+        from koddi.quality.gate import load
+
+        chat = require_chat(chat_id)
+        if _owned_turn(turn_id)["chat_id"] != chat_id:
+            raise HTTPException(404, "Ход не найден")
+        state = load(turn_id)
+        qa = state["qa"]
+        project = get_project(chat["project_id"]) if chat["project_id"] else None
+        paths = qa.get("revision_paths") or []
+        freshness = revision_state(Path(project["path"]), paths, state["qa_fingerprint"]) if project else "unknown"
+        with db() as conn:
+            files = [row[0] for row in conn.execute(
+                "SELECT DISTINCT f.path FROM file_changes f JOIN change_sets c ON c.id=f.change_set_id "
+                "WHERE c.turn_id=? AND c.status='applied' AND c.project_id=?", (turn_id, chat["project_id"]),
+            )]
+        if set(files) - set(paths):
+            freshness = "stale" if paths else "unknown"
+        screens = []
+        revisions = {(tuple(paths), state["qa_fingerprint"]): freshness}
+        for item in qa.get("ui", []):
+            tracked = item.get("revision_paths") or []
+            key = (tuple(tracked), item.get("fingerprint"))
+            if key not in revisions:
+                if set(files) - set(tracked):
+                    revisions[key] = "stale" if tracked else "unknown"
+                else:
+                    revisions[key] = revision_state(Path(project["path"]), tracked, key[1]) if project else "unknown"
+            screens.append({"name": str(item["id"])[:100], "status": item.get("status"), "freshness": revisions[key]})
+        return {"files": len(files), "freshness": freshness, "checks": [
+            {"name": str(check.get("id", ""))[:100], "status": check.get("status"),
+             "stale": check.get("id") in qa.get("stale", [])}
+            for check in qa.get("checks_seen", []) if check.get("id")
+        ], "screens": screens}
 
     @app.get("/api/turns/{turn_id}/checkpoint")
     def turn_checkpoint(turn_id: int) -> dict:
@@ -1465,6 +1517,9 @@ def create_app() -> FastAPI:
                 "UPDATE agent_requests SET response_json=? WHERE id=?",
                 (json.dumps(payload, ensure_ascii=False), request_id),
             )
+        from koddi.agents.orchestrator import wake_answer
+
+        wake_answer(request_id)
         remote_control.resolved(request_id, row["kind"], payload)
         return {"ok": True}
 
@@ -1592,17 +1647,20 @@ def create_app() -> FastAPI:
 
     @app.get("/api/chats/{chat_id}/coding-session")
     async def coding_session_get(chat_id: int):
-        from koddi.dokky.coding import ensure, public_session
+        from koddi.dokky.coding import ensure, public_session, session_summary
         from koddi.dokky.client import DokkyError
 
         try:
+            cached = await asyncio.to_thread(session_summary, chat_id)
+            if cached is not None:
+                return cached
             value = await ensure(chat_id)
             session = public_session(value["session"])
             # у чатов, где модель ещё не отвечала по этой сессии, точных токенов нет: отдаём оценку по истории
             from koddi.agents.compaction import context_size
 
-            session["estimated_context_tokens"] = context_size(
-                value.get("messages") or [], value.get("tools") or [], dokky=True
+            session["estimated_context_tokens"] = await asyncio.to_thread(
+                context_size, value.get("messages") or [], value.get("tools") or [], dokky=True
             )
             return session
         except DokkyError as exc:
@@ -1811,17 +1869,43 @@ def create_app() -> FastAPI:
         remote_control.chat_deleted(chat_id)
         return {"ok": True, "chat_id": chat_id}
 
-    @app.get("/api/chats/{chat_id}/messages")
-    def messages_get(chat_id: int, before: int | None = None, limit: int = Query(default=200, ge=1, le=200)) -> list[dict]:
+    def turn_timeline(conn, turn_id: int, *, compact: bool, summary: bool = False) -> list[dict]:
+        # при свёрнутом журнале нужны только паузы для расчёта длительности
+        fields = "id,sequence,kind,payload_json,created_at"
+        query = f"SELECT {fields} FROM turn_events WHERE turn_id=? ORDER BY sequence LIMIT 2000"
+        if summary:
+            query = f"SELECT * FROM ({query}) WHERE kind IN ('context.compacting','context.compacted') ORDER BY sequence"
+        result = []
+        for row in conn.execute(query, (turn_id,)):
+            event = dict(row)
+            event["payload"] = json.loads(event["payload_json"])
+            if compact:
+                del event["payload_json"]
+            result.append(event)
+        return result
+
+    @app.get("/api/chats/{chat_id}/turns/{turn_id}/timeline")
+    def chat_timeline(chat_id: int, turn_id: int) -> list[dict]:
+        require_chat(chat_id)
         with db() as conn:
+            if not conn.execute("SELECT 1 FROM turns WHERE chat_id=? AND id=?", (chat_id, turn_id)).fetchone():
+                raise HTTPException(404, "Ход не найден")
+            return turn_timeline(conn, turn_id, compact=True)
+
+    @app.get("/api/chats/{chat_id}/messages")
+    def messages_get(chat_id: int, before: int | None = None, limit: int = Query(default=200, ge=1, le=200),
+                     compact: bool = False) -> list[dict]:
+        with db() as conn:
+            condition = " AND id<?" if before is not None else ""
+            params = (chat_id, before, limit) if before is not None else (chat_id, limit)
             rows = conn.execute(
-                "SELECT * FROM messages WHERE chat_id=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?", (chat_id,before,before,limit)
+                f"SELECT * FROM messages WHERE chat_id=?{condition} ORDER BY id DESC LIMIT ?", params
             ).fetchall()[::-1]
             # страница не режет ход пополам: его действия приходят вместе с вопросом, а не дважды
             first_turn = json.loads(rows[0]["metadata_json"] or "{}").get("turn_id") if rows else None
             if first_turn is not None:
                 rows = conn.execute(
-                    "SELECT * FROM messages WHERE chat_id=? AND id<? AND json_extract(COALESCE(NULLIF(metadata_json,''),'{}'),'$.turn_id')=? ORDER BY id",
+                    "SELECT * FROM messages WHERE chat_id=? AND id<? AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json,'$.turn_id') END=? ORDER BY id",
                     (chat_id, rows[0]["id"], first_turn),
                 ).fetchall() + rows
             needed = {json.loads(row['metadata_json'] or '{}').get('turn_id') for row in rows}
@@ -1834,10 +1918,18 @@ def create_app() -> FastAPI:
                     (chat_id,*needed),
                 )
             }
+            finals = {
+                meta.get("turn_id") for row in rows if row["role"] == "assistant"
+                and (meta := json.loads(row["metadata_json"] or "{}")).get("channel") == "final"
+                and meta.get("status") == "completed" and row["content"].strip()
+            } if compact else set()
             for turn in turns.values():
-                turn['timeline'] = [dict(event) | {'payload':json.loads(event['payload_json'])} for event in conn.execute(
-                    'SELECT id,sequence,kind,payload_json,created_at FROM turn_events WHERE turn_id=? ORDER BY sequence LIMIT 2000', (turn['id'],)
-                )]
+                summary = turn["status"] == "completed" and turn["id"] in finals
+                if summary and conn.execute(
+                    "SELECT 1 FROM turn_events WHERE turn_id=? LIMIT 1", (turn["id"],)
+                ).fetchone():
+                    turn["timeline_pending"] = True
+                turn["timeline"] = turn_timeline(conn, turn["id"], compact=compact, summary=summary)
             files = {
                 row["id"]: dict(row)
                 for row in conn.execute("SELECT id,original_name,media_type,size_bytes FROM attachments WHERE chat_id=?", (chat_id,))
@@ -2102,6 +2194,19 @@ def create_app() -> FastAPI:
 
         return profile_memory.list_memory(memory_project(project_id))
 
+    @app.get("/api/memory/suggestions")
+    def memory_suggestions(project_id: int | None = None) -> list[dict]:
+        from koddi.agents import profile_memory
+
+        return profile_memory.suggestions(memory_project(project_id))
+
+    @app.delete("/api/memory/suggestions/{suggestion_id}")
+    def memory_dismiss(suggestion_id: int) -> dict:
+        from koddi.agents import profile_memory
+
+        memory_call(lambda: profile_memory.dismiss(suggestion_id))
+        return {"ok": True}
+
     @app.post("/api/memory")
     def memory_add(payload: MemoryIn) -> dict:
         from koddi.agents import profile_memory
@@ -2140,11 +2245,11 @@ def create_app() -> FastAPI:
         return request_queue.snapshot(chat_id)
 
     @app.post("/api/chats/{chat_id}/queue")
-    async def queue_add(chat_id: int, payload: QueueIn) -> dict:
+    async def queue_add(chat_id: int, payload: QueueIn, immediate: bool = False) -> dict:
         await guard_developer()
         check_message_length(payload.content)
         bind_attachments(chat_id, payload.attachment_ids)
-        return request_queue.add(chat_id, payload.model_dump(exclude={"request_id"}), payload.request_id)
+        return request_queue.add(chat_id, payload.model_dump(exclude={"request_id"}), payload.request_id, immediate=immediate)
 
     @app.patch("/api/chats/{chat_id}/queue/{key}")
     def queue_edit(chat_id: int, key: str, payload: QueueEditIn) -> dict:
@@ -2347,10 +2452,11 @@ def create_app() -> FastAPI:
         return remote_guard(lambda: remote_control.set_shared(chat_id, payload["shared"]))
 
     @app.get("/api/chats/{chat_id}/turn")
-    def chat_turn_get(chat_id: int) -> dict[str, Any]:
+    def chat_turn_get(chat_id: int, compact: bool = False) -> dict[str, Any]:
+        fields = "id,status,summary" if compact else "*"
         with db() as conn:
             row = conn.execute(
-                "SELECT * FROM turns WHERE chat_id=? ORDER BY id DESC LIMIT 1", (chat_id,)
+                f"SELECT {fields} FROM turns WHERE chat_id=? ORDER BY id DESC LIMIT 1", (chat_id,)
             ).fetchone()
         return {"active": agent_runs.active(chat_id), "turn": dict(row) if row else None}
 
@@ -2734,11 +2840,18 @@ def create_app() -> FastAPI:
                 "FROM queued_requests q JOIN chats c ON c.id=q.chat_id LEFT JOIN projects p ON p.id=c.project_id "
                 "WHERE q.status IN ('queued','failed') ORDER BY q.sequence"
             ).fetchall()
+            # сначала ограничиваем выборку владельцем и проектом: старые ожидающие задачи иначе терялись
             turns = conn.execute(
-                "SELECT t.id, t.chat_id, t.status, t.summary, t.error_json, t.created_at, t.completed_at, c.title, c.project_id, c.owner_id, p.name AS project_name, "
-                "(SELECT content FROM messages m WHERE m.chat_id=t.chat_id AND m.role='user' AND json_extract(m.metadata_json,'$.turn_id')=t.id ORDER BY m.id LIMIT 1) AS request "
-                "FROM turns t JOIN chats c ON c.id=t.chat_id LEFT JOIN projects p ON p.id=c.project_id ORDER BY t.id DESC LIMIT ?",
-                (limit * 3,),
+                "SELECT t.id, t.chat_id, t.status, t.summary, t.error_json, t.created_at, t.completed_at, "
+                "c.title, c.project_id, c.owner_id, c.parent_chat_id, p.name AS project_name, "
+                "EXISTS(SELECT 1 FROM agent_requests r WHERE r.turn_id=t.id AND r.response_json IS NULL) AS asking, "
+                "(SELECT substr(m.content,1,400) FROM messages m WHERE m.chat_id=t.chat_id AND m.role='user' "
+                "AND CASE WHEN json_valid(m.metadata_json) THEN json_extract(m.metadata_json,'$.turn_id') END=t.id "
+                "ORDER BY m.id LIMIT 1) AS request "
+                "FROM turns t JOIN chats c ON c.id=t.chat_id LEFT JOIN projects p ON p.id=c.project_id "
+                "WHERE (c.owner_id=? OR (? AND COALESCE(c.owner_id,'')='')) AND (? IS NULL OR c.project_id=?) "
+                "ORDER BY (t.status='running') DESC, t.id DESC LIMIT ?",
+                (owner, owns("", owner), project_id, project_id, limit),
             ).fetchall()
         for row in queued:
             if not owns(row["owner_id"], owner) or (project_id and row["project_id"] != project_id):
@@ -2757,6 +2870,7 @@ def create_app() -> FastAPI:
             except ValueError:
                 error = ""
             items.append({"id": f"t:{row['id']}", "chat_id": row["chat_id"], "chat_title": row["title"], "project_id": row["project_id"],
+                          "parent_chat_id": row["parent_chat_id"], "asking": bool(row["asking"] and row["status"] == "running"),
                           "project_name": row["project_name"], "status": row["status"], "request": str(row["request"] or row["summary"] or "")[:400],
                           "started_at": row["created_at"], "finished_at": row["completed_at"], "error": error,
                           "summary": str(row["summary"] or "")[:300] if row["status"] == "failed" else ""})
@@ -2777,9 +2891,9 @@ def create_app() -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/skills")
-    def skills_post(payload: SkillIn) -> dict:
+    def skills_post(payload: SkillIn, create_only: bool = False) -> dict:
         try:
-            return create_skill(payload.name, payload.description, payload.workflow)
+            return create_skill(payload.name, payload.description, payload.workflow, create_only=create_only)
         except SkillError as exc:
             raise HTTPException(422, str(exc)) from exc
 

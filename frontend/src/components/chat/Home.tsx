@@ -153,7 +153,7 @@ function Hints({ rows }: { rows: number }) {
   const activity = useStore(chatActivity, (state) => state.activity);
   const recent = useMemo(() => {
     const since = Date.now() - CONTINUE_DAYS * 86_400_000;
-    const running = (chat: Chat) => Boolean(activity[String(chat.id)]);
+    const running = (chat: Chat) => activity[String(chat.id)] === 'question' ? 2 : activity[String(chat.id)] ? 1 : 0;
     return (development ? localChats : cloudChats)
       .filter((chat) => running(chat) || stamp(chat) >= since)
       .sort((a, b) => Number(running(b)) - Number(running(a)) || stamp(b) - stamp(a))

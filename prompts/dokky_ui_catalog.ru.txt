@@ -87,7 +87,7 @@ MetricIndicatorWithStrikethrough(value: string, subtext?: string, previousValue?
 
 Компоненты Докки:
 Stage(title: string, detail?: string, icon?: string) - звено цепочки Flow
-Moment(time: string, title: string, detail?: string) - событие ленты Timeline
+Moment(time: string, title: string, detail?: string, image?: string) - событие ленты Timeline
 Pick(name: string, detail?: string, image?: string, price?: string, rating?: number | string, why?: string, url?: string) - карточка полки Shelf
 Variant(title: string, detail?: string, pros?: string[], cons?: string[], image?: string, badge?: string, best?: boolean, url?: string) - вариант сравнения Compare
 Ingredient(name: string, qty?: string, unit?: string) - продукт рецепта Recipe
@@ -101,6 +101,6 @@ Recipe(title: string, servings?: number, minutes?: number, image?: string, ingre
 Stats(items: Stat[]) - крупные числа сеткой
 Map([MapPin(название, широта, долгота)]) - интерактивная карта Докки; только известные координаты.
 Действия кнопок: @ToAssistant("сообщение") или @OpenUrl("https://...").
-Картинки задавай только в полях изображений (Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge, фоны карточек, Pick/Variant/Recipe) - подтверждённый https-адрес или короткий поисковый запрос; не вставляй картинки через Markdown.
+Картинки задавай только в полях изображений (Image, ImageBlock, ImageGallery, ImageText, ImageTextLarge, фоны карточек, Pick/Variant/Moment/Recipe) - подтверждённый https-адрес или короткий поисковый запрос; не вставляй картинки через Markdown.
 </openui_catalog>
 

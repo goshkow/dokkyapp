@@ -1,7 +1,8 @@
 // адаптивный интерфейс в ответе: узлы приходят от сервера уже проверенными, текст модели здесь не разбирается
 (() => {
   const SVG = 'http://www.w3.org/2000/svg';
-  const appBasePath = new URL('.', location.href).pathname;
+  // на /share/<код> корень задаёт <base href="/">, поэтому берём адрес документа, а не строки браузера
+  const appBasePath = new URL('.', document.baseURI).pathname;
   const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   const MAX_SHAPES = 2500;
   const CHART_TONES = ['blue', 'orange', 'teal', 'yellow', 'pink', 'green', 'violet', 'red'];
@@ -483,8 +484,8 @@
       const text = node.p.send !== undefined ? textOf(node.p.send, values)
         : fields.map(field => `${textOf(field.p.label ?? field.p.var, values)}: ${formatValue(values[field.p.var], field.p.format || '')}`).join('\n');
       haptic();
-      ctl.rt.set(sent, true);
-      window.DokiUIHost?.send?.(text);
+      // чат занят ответом: не помечаем отправленным, введённое остаётся в полях
+      if (window.DokiUIHost?.send?.(text) !== false) ctl.rt.set(sent, true);
     };
     ctl.rt.watch(draw);
     return {el, slot: body, after(child) { if (child?.node.p.var) { fields.push(child.node); draw(ctl.rt.values); } }};
@@ -615,6 +616,7 @@
     content.append(bindText(tag('b'), node.p.title, ctl.rt));
     if (node.p.detail) content.append(bindText(tag('span'), node.p.detail, ctl.rt));
     el.append(content);
+    if (node.p.image) el.append(picture(ctl, node.id, node.p.image, node.p.title, 'iui-at-photo'));
     return {el};
   });
 
@@ -648,7 +650,7 @@
         else drop();
       };
       let ownMedia = false;
-      try { const parsed = new URL(src, location.href); ownMedia = parsed.origin === location.origin && /\/api\/media(?:\/|$)/.test(parsed.pathname); } catch {}
+      try { const parsed = new URL(src, location.href); ownMedia = parsed.origin === location.origin && /\/api\/(?:media|share)(?:\/|$)/.test(parsed.pathname); } catch {}
       if (ownMedia) ctl.authorize?.(src).then(url => { if (current === generation) img.src = url; }).catch(drop);
       else if (viaPreview) window.DokiUIHost.pageCover(src).then(url => {
         if (current === generation) img.src = url || src;
@@ -785,6 +787,20 @@
       } else window.DokiUIHost?.notify?.('Не получилось скопировать');
     };
     return button;
+  }
+  // замеры всех полок одним проходом за кадр: сначала читаем, потом пишем. иначе каждая загруженная картинка
+  // заставляла браузер пересчитать раскладку всего чата, и он вставал на секунды
+  const measures = new Set();
+  let measureFrame = 0;
+  function measureLater(read) {
+    measures.add(read);
+    if (measureFrame) return;
+    measureFrame = requestAnimationFrame(() => {
+      measureFrame = 0;
+      const writes = [...measures].map(task => task());
+      measures.clear();
+      for (const write of writes) write();
+    });
   }
   // номер карточки в ленте: последнюю нельзя докрутить к началу, поэтому конец ленты считаем отдельно
   function nearestCard(track, cards) {
@@ -967,12 +983,16 @@
     if (node.p.title) head.append(bindText(tag('h4', 'iui-card-title'), node.p.title, ctl.rt));
     head.append(count);
     el.append(head, track);
-    const sync = () => {
+    const measure = () => {
       const cards = [...track.children], wide = track.scrollWidth > track.clientWidth + 1;
-      count.hidden = !wide;
-      head.hidden = !node.p.title && !wide;
-      if (wide) count.textContent = `${nearestCard(track, cards) + 1}/${cards.length}`;
+      const label = wide ? `${nearestCard(track, cards) + 1}/${cards.length}` : '';
+      return () => {
+        count.hidden = !wide;
+        head.hidden = !node.p.title && !wide;
+        if (wide && count.textContent !== label) count.textContent = label;
+      };
     };
+    const sync = () => measureLater(measure);
     track.addEventListener('scroll', sync, {passive: true});
     // все снимки - обложки страниц: карточки становятся горизонтальными, как превью ссылок
     let revealTimer = 0;

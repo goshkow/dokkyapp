@@ -46,7 +46,7 @@ class RequestQueue:
             for row, payload in zip(rows, payloads, strict=True)
         ]}
 
-    def add(self, chat_id: int, payload: dict, key: str) -> dict:
+    def add(self, chat_id: int, payload: dict, key: str, *, immediate: bool = False) -> dict:
         chat = require_chat(chat_id)
         try:
             uuid.UUID(key)
@@ -68,6 +68,13 @@ class RequestQueue:
                     (key, local_owner(), chat_id, chat["project_id"], encoded),
                 )
                 conn.execute("INSERT OR IGNORE INTO queue_state(chat_id) VALUES (?)", (chat_id,))
+                if immediate:
+                    self._move_first(conn, chat_id, key)
+                    conn.execute("UPDATE queue_state SET paused=0 WHERE chat_id=?", (chat_id,))
+                    version = conn.execute("SELECT version FROM queued_requests WHERE id=?", (key,)).fetchone()[0]
+        # повтор после обрыва не должен снова запускать остановленную очередь
+        if immediate and not old:
+            self._interrupt(chat_id, key, version)
         self.wake(chat_id)
         return self.snapshot(chat_id)
 
@@ -104,16 +111,26 @@ class RequestQueue:
                 raise HTTPException(404, "Запрос не найден")
             if row["status"] != "queued" or row["version"] != version:
                 raise HTTPException(409, "Запрос изменился или уже выполняется")
-            first = conn.execute(
-                "SELECT MIN(sequence) FROM queued_requests WHERE chat_id=? AND owner_id=? AND status='queued'", (chat_id, local_owner())
-            ).fetchone()[0]
-            if first is not None and first != row["sequence"]:
-                conn.execute("UPDATE queued_requests SET sequence=?,version=version+1 WHERE id=?", (first - 1, key))
+            self._move_first(conn, chat_id, key)
             version_now = conn.execute("SELECT version FROM queued_requests WHERE id=?", (key,)).fetchone()[0]
+        self._interrupt(chat_id, key, version_now)
+        return self.snapshot(chat_id)
+
+    @staticmethod
+    def _move_first(conn, chat_id: int, key: str) -> None:
+        first = conn.execute(
+            "SELECT MIN(sequence) FROM queued_requests WHERE chat_id=? AND owner_id=? AND status='queued'", (chat_id, local_owner())
+        ).fetchone()[0]
+        if first is not None:
+            conn.execute(
+                "UPDATE queued_requests SET sequence=?,version=version+1 WHERE id=? AND sequence<>?",
+                (first - 1, key, first),
+            )
+
+    def _interrupt(self, chat_id: int, key: str, version_now: int) -> None:
         if self.active(chat_id):
             self.corrections.setdefault(chat_id, {})[key] = version_now
         self.interrupted.add(chat_id)
-        return self.snapshot(chat_id)
 
     def waiting_corrections(self, chat_id: int, mode: str) -> list[dict]:
         """Уточнения, которые агент может прочитать посреди хода. Навыки, «/команды» и другой режим ждут своего хода:

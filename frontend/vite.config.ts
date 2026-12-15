@@ -18,10 +18,25 @@ const katexWoff2Only: Plugin = {
   },
 };
 
+// в таблице PHP highlight.js табуляция стоит перед переводом строки внутри шаблонной строки
+const literalTabs: Plugin = {
+  name: 'literal-tabs',
+  generateBundle: {
+    order: 'post',
+    handler(_options, bundle) {
+      for (const file of Object.values(bundle)) {
+        if (file.type === 'chunk' && file.moduleIds.some(id => id.includes('highlight.js/lib/languages/php'))) {
+          file.code = file.code.replaceAll('[ \t\n', '[ \\t\n');
+        }
+      }
+    },
+  },
+};
+
 // Собранный интерфейс используется приложением из каталога web-next.
 export default defineConfig({
   base: '/ui/',
-  plugins: [react(), katexWoff2Only],
+  plugins: [react(), katexWoff2Only, literalTabs],
   build: {
     outDir: resolve(import.meta.dirname, '../backend/koddi/desktop/web-next'),
     emptyOutDir: true,

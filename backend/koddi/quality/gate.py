@@ -103,12 +103,13 @@ def save_contract(turn_id: int | None, value: Any) -> dict[str, Any]:
     return contract
 
 
-def inherit_contract(chat_id: int, turn_id: int) -> dict[str, Any]:
+def inherit_contract(chat_id: int, turn_id: int, *, source_turn: int | None = None) -> dict[str, Any]:
     """Незавершённый план переходит в новый ход вместе с контрактом (после сжатия, перезапуска, продолжения)."""
     with db() as conn:
         row = conn.execute(
             "SELECT q.contract_json FROM turn_quality q JOIN turns t ON t.id=q.turn_id WHERE t.chat_id=? AND t.id<? "
-            "AND q.contract_json<>'{}' ORDER BY t.id DESC LIMIT 1", (chat_id, turn_id)).fetchone()
+            "AND (? IS NULL OR t.id=?) AND q.contract_json<>'{}' ORDER BY t.id DESC LIMIT 1",
+            (chat_id, turn_id, source_turn, source_turn)).fetchone()
     if row is None:
         return {}
     try:
@@ -150,6 +151,17 @@ def judge_evidence(evidence: list[dict], qa: dict, current: bool) -> list[dict]:
     return judged
 
 
+def _coverage(acceptance: list[str], items: list[dict]) -> tuple[list[str], list[str]]:
+    # название критерия служит ключом и в старых сессиях, где нет отдельных id
+    counts: dict[str, int] = {}
+    for item in items:
+        key = item["criterion"].casefold()
+        counts[key] = counts.get(key, 0) + 1
+    missing = [title for title in acceptance if title.casefold() not in counts]
+    duplicate = [title for title in acceptance if counts.get(title.casefold(), 0) > 1]
+    return missing, duplicate
+
+
 # ---------- изменения хода
 
 def turn_changes(turn_id: int | None) -> dict[str, str | None]:
@@ -168,7 +180,7 @@ def turn_changes(turn_id: int | None) -> dict[str, str | None]:
 
 def fingerprint(root: Path, paths: list[str]) -> str:
     digest = hashlib.sha256()
-    for path in sorted(paths):
+    for path in sorted(set(paths)):
         target = root / path
         try:
             data = target.read_bytes() if target.is_file() else b"\0missing"
@@ -226,6 +238,10 @@ def record_qa(turn_id: int | None, root: Path, *, scope: str, results: list[dict
         new_state = "verification_pending"
     else:
         new_state = "unverified"
+    qa["ui_passed"] = [item["id"] for item in qa["ui"] if item.get("status") == "passed"
+                       and item.get("fingerprint") == current]
+    if paths and len(paths) <= 200:
+        qa["revision_paths"] = sorted(set(paths))
     save(turn_id, qa=qa, qa_runs=int(state["qa_runs"]) + 1, qa_fingerprint=current, failure_signatures=signatures[-60:],
          state=new_state)
     return {**qa, "state": new_state, "attempt": failed_runs, "max_attempts": MAX_REPAIR}
@@ -238,9 +254,12 @@ def record_ui(turn_id: int | None, root: Path, check_id: str, report: dict) -> N
     state = load(turn_id)
     qa = dict(state["qa"])
     ui = [item for item in qa.get("ui", []) if item.get("id") != check_id][-9:]
-    ui.append({"id": check_id, "status": report.get("status"), "summary": report.get("summary", "")[:300]})
+    paths = sorted(turn_changes(turn_id)) or qa.get("revision_paths") or []
+    stamp = fingerprint(root, paths)
+    ui.append({"id": check_id, "status": report.get("status"), "summary": report.get("summary", "")[:300],
+               "fingerprint": stamp, "revision_paths": paths if len(paths) <= 200 else []})
     qa["ui"] = ui
-    qa["ui_passed"] = [item["id"] for item in ui if item["status"] == "passed"]
+    qa["ui_passed"] = [item["id"] for item in ui if item["status"] == "passed" and item.get("fingerprint") == stamp]
     save(turn_id, qa=qa)
 
 
@@ -330,7 +349,8 @@ def _qa_allowed(workspace: Path, project_id: int | None) -> bool:
 
 
 def evaluate(*, turn_id: int | None, workspace: Path | None, project_id: int | None, mode: str, tool_names: set[str],
-             evidence: Any, review_enabled: bool) -> GateDecision:
+             evidence: Any, review_enabled: bool, final_attempt: bool = False,
+             blocked_steps: list[str] | None = None) -> GateDecision:
     if turn_id is None or workspace is None or mode not in GATED_MODES or "qa.run" not in tool_names:
         return GateDecision(True, "implemented")
     state = load(turn_id)
@@ -341,10 +361,10 @@ def evaluate(*, turn_id: int | None, workspace: Path | None, project_id: int | N
         items = state["evidence"]
     changes = turn_changes(turn_id)
     contract = state["contract"]
-    if not changes and not contract.get("acceptance"):
+    if not changes and not contract.get("acceptance") and not blocked_steps:
         return GateDecision(True, "implemented")
     blocks = int(state["gate_blocks"])
-    exhausted = blocks >= MAX_GATE_BLOCKS
+    exhausted = final_attempt or blocks >= MAX_GATE_BLOCKS
     current = bool(changes) and state.get("qa_fingerprint") == fingerprint(workspace, list(changes))
     qa = state["qa"] if current else {}
     status = qa.get("status")
@@ -368,16 +388,26 @@ def evaluate(*, turn_id: int | None, workspace: Path | None, project_id: int | N
             return block("Only some checks were re-run on the current code; " + ", ".join(qa["stale"][:5])
                          + " ran on an older version. Run qa.run without checks to verify the whole set.",
                          stale=qa["stale"][:20])
-    if contract.get("acceptance") and not items and not exhausted:
-        return block("The task contract has acceptance criteria. Call task.complete with evidence: one item per "
-                     "criterion with status met/not_met/unverified and the qa.run or ui.verify check id that proves it.",
-                     acceptance=contract["acceptance"])
+    acceptance = contract.get("acceptance", [])
+    missing, duplicate = _coverage(acceptance, items)
+    if (missing or duplicate) and not exhausted:
+        return block("Return the full evidence list. Copy each acceptance criterion exactly once. Use met with "
+                     "a current qa.run/ui.verify check id, not_met or unverified. Finish outstanding work first.",
+                     acceptance=acceptance, missing=missing, duplicate=duplicate)
+    if missing or duplicate:
+        # при исчерпании попыток нельзя потерять пропуски или выбрать удачный ответ из противоречивых
+        uncertain = {title.casefold() for title in missing + duplicate}
+        failed = {item["criterion"].casefold() for item in items if item["status"] == "not_met"}
+        items = [{"criterion": title, "status": "not_met" if title.casefold() in failed else "unverified",
+                  "proof": "", "check": ""} for title in missing + duplicate] + [
+            item for item in items if item["criterion"].casefold() not in uncertain
+        ]
     judged = judge_evidence(items, qa, current)
     if changes and not current:
         final = "verification_pending"
     elif status == "passed" and qa.get("stale"):
         final = "verification_pending"
-    elif status == "passed" and all(item["verdict"] == "verified" for item in judged if item["status"] == "met"):
+    elif status == "passed" and all(item["verdict"] == "verified" for item in judged):
         final = "verified"
     elif status == "failed":
         final = "failed"
@@ -386,16 +416,23 @@ def evaluate(*, turn_id: int | None, workspace: Path | None, project_id: int | N
     if any(item["status"] == "not_met" for item in judged):
         final = "failed" if final != "verification_pending" else final
     review = state["review"] or {}
+    reviewed = bool(review) and review.get("fingerprint") == (state.get("qa_fingerprint") if current else None)
     if review_enabled and changes and final in {"verified", "unverified"} and not exhausted:
-        reviewed = bool(review) and review.get("fingerprint") == (state.get("qa_fingerprint") if current else None)
         if not reviewed and int(state["review_rounds"]) < MAX_REVIEW_ROUNDS:
             return GateDecision(True, final, review_request={"changes": changes, "contract": contract, "qa": qa,
                                                              "fingerprint": state.get("qa_fingerprint") if current else None})
         if reviewed and review.get("blocking") and int(state["review_rounds"]) < MAX_REVIEW_ROUNDS:
             return block("The independent reviewer reported blocking findings. Fix them, run qa.run, then complete "
                          "again (or explain in evidence why a finding is wrong).", findings=review.get("blocking"))
+    if reviewed and review.get("blocking") and final == "verified":
+        final = "blocked"
+    if blocked_steps and final in {"verified", "unverified"}:
+        final = "blocked"
     save(turn_id, state=final, evidence=items)
-    return GateDecision(True, final, report=render_report(final, qa, judged, review, contract, state, current))
+    report = render_report(final, qa, judged, review, contract, state, current)
+    if blocked_steps:
+        report += "\nЗаблокированные шаги:\n" + "\n".join(f"- {step}" for step in _texts(blocked_steps))
+    return GateDecision(True, final, report=report)
 
 
 def apply_review(turn_id: int, fingerprint_value: str | None, verdict: dict[str, Any]) -> GateDecision | None:
@@ -426,7 +463,7 @@ def render_report(final: str, qa: dict, judged: list[dict], review: dict, contra
     marks = {"verified": "✓", "claimed": "~", "not_met": "✕", "unverified": "?"}
     if judged:
         lines.append("Критерии приёмки:")
-        for item in judged[:15]:
+        for item in judged[:40]:
             suffix = {"claimed": " - со слов агента, без проверки", "unverified": " - не проверено"}.get(item["verdict"], "")
             proof = f" ({item['check']})" if item["verdict"] == "verified" else ""
             lines.append(f"- {marks.get(item['verdict'], '?')} {item['criterion']}{proof}{suffix}")

@@ -84,6 +84,11 @@ def test_local_page_full_cycle(server, workspace):
     opened = service.browser_open(server + "/", 1, local_preview=True, workspace=workspace, replace=True)
     sid = opened["session_id"]
     assert opened["local"] and opened["title"] == "Демо"
+    frame = service.browser_frame(sid)
+    picked = service.browser_input(sid, dict(kind="pick", x=0.03, y=0.04, url=frame["url"],
+                                             width=frame["width"], height=frame["height"]))
+    assert picked["ok"] and "nth-child" in picked["selector"] and "Заказ" not in str(picked)
+    assert not service.browser_input(sid, {"kind": "pick"})["ok"]
     snap = service.browser_event(sid, "snapshot")
     assert snap["ok"] and "heading1 \"Заказ\"" in snap["snapshot"]
     name = ref_of(snap["snapshot"], 'textbox "Имя"')

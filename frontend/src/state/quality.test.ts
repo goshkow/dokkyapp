@@ -41,7 +41,8 @@ describe('гейты качества', () => {
     expect(gateDetail(run(1, 'architecture', 'failed', { violations: 3, new: 1 }))).toBe('лишних связей: 3, новых: 1');
     expect(gateDetail(run(1, 'dry', 'passed', {}))).toBe('');
     expect(qualitySummary([]).tone).toBe('none');
-    expect(qualitySummary([run(1, 'dry', 'passed', {}), run(2, 'crap', 'unavailable', {})]).tone).toBe('good');
+    expect(qualitySummary([run(1, 'dry', 'passed', {}), run(2, 'crap', 'unavailable', {})]).tone).toBe('none');
+    expect(qualitySummary([{ ...run(3, 'dry', 'passed'), freshness: 'stale' }]).text).toContain('Код изменился');
     expect(qualitySummary([run(1, 'dry', 'failed', {}), run(2, 'mutation', 'passed', {})])).toEqual({ tone: 'bad', text: 'Есть что исправить', detail: 'повторы кода' });
   });
 });

@@ -1,4 +1,5 @@
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, Monitor, RotateCcwSquare, RotateCw, Smartphone, Tablet, X } from 'lucide-react';
+import { copyText } from '../../lib/clipboard';
+import { Camera, MousePointer2, ArrowLeft, ArrowRight, ExternalLink, Globe, Monitor, RotateCcwSquare, RotateCw, Smartphone, Tablet, X } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react';
 import { openExternal } from '../../lib/external';
 import { closeBrowser, pickBrowser, sendBrowserInput, setBrowserDevice, useBrowser, watchBrowser } from '../../state/browser';
@@ -17,6 +18,33 @@ export function BrowserView({ active }: { active: boolean }) {
   const frame = useBrowser((s) => s.frame);
   const error = useBrowser((s) => s.error);
   const [address, setAddress] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [selector, setSelector] = useState('');
+  const [before, setBefore] = useState(false);
+  const [split, setSplit] = useState(50);
+  const picture = useRef<HTMLImageElement>(null);
+  const snapshot = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    setBefore(false);
+    setSelector('');
+    setPicking(false);
+    if (snapshot.current) snapshot.current.width = 0;
+  }, [current, frame?.url, frame?.width, frame?.height, frame?.device, active]);
+  function capture() {
+    const canvas = snapshot.current;
+    const image = picture.current;
+    if (before) {
+      if (canvas) canvas.width = 0;
+      setBefore(false);
+    } else if (canvas && image?.complete && image.naturalWidth) {
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      canvas.getContext('2d')?.drawImage(image, 0, 0);
+      setSplit(50);
+      setPicking(false);
+      setBefore(true);
+    }
+  }
   const editing = useRef(false);
   const stage = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState({ width: 0, height: 0 });
@@ -52,6 +80,10 @@ export function BrowserView({ active }: { active: boolean }) {
   };
   const button = (event: MouseEvent<HTMLElement>) => BUTTONS[event.button] ?? 'left';
   const onKey = async (event: KeyboardEvent<HTMLDivElement>) => {
+    if (picking || before) {
+      if (event.key === 'Escape') { setPicking(false); if (before) capture(); }
+      return;
+    }
     const command = event.metaKey || event.ctrlKey;
     if (command && event.key.toLowerCase() === 'v') {
       event.preventDefault();
@@ -129,6 +161,8 @@ export function BrowserView({ active }: { active: boolean }) {
         {current !== null && <button type="button" className="icon-button" title="Закрыть страницу" aria-label="Закрыть страницу" onClick={() => void closeBrowser(current)}><X aria-hidden="true" /></button>}
       </form>
       <div className="browser-devices" role="group" aria-label="Экран страницы">
+        <button type="button" className="icon-button" disabled={!frame || before} aria-pressed={picking} title="Выбрать элемент" aria-label="Выбрать элемент" onClick={() => { setPicking(!picking); setSelector(''); }}><MousePointer2 /></button>
+        <button type="button" className="icon-button" disabled={!frame} aria-pressed={before} title={before ? 'Закончить сравнение' : 'Запомнить вид до изменений'} aria-label="Сравнить до и после" onClick={capture}><Camera /></button>
         {DEVICES.map(([id, label, Icon]) => (
           <button key={id} type="button" className="icon-button" title={label} aria-label={label} aria-pressed={frame?.device === id} onClick={() => setBrowserDevice(id)}><Icon aria-hidden="true" /></button>
         ))}
@@ -137,9 +171,12 @@ export function BrowserView({ active }: { active: boolean }) {
         )}
         {frame && <span className="browser-size">{frame.width} × {frame.height}{scale > 0 && scale < 0.995 ? ` · ${Math.round(scale * 100)}%` : ''}</span>}
       </div>
+      {selector && <button className="secondary browser-selector" title={selector} onClick={(event) => void copyText(selector, event, 'Селектор скопирован')}>Копировать · {selector}</button>}
+      {before && <label className="browser-comparison">До<input type="range" aria-label="Граница сравнения" value={split} onChange={(event) => setSplit(Number(event.target.value))} />После</label>}
       <div ref={stage} className="browser-stage" tabIndex={0} role="application" aria-label="Страница в браузере" onKeyDown={(event) => void onKey(event)}>
+        <canvas ref={snapshot} aria-hidden="true" style={{ display: before ? 'block' : 'none', position: 'absolute', pointerEvents: 'none', zIndex: 1, width: Math.round((frame?.width ?? 0) * scale), height: Math.round((frame?.height ?? 0) * scale), clipPath: `inset(0 ${100 - split}% 0 0)` }} />
         {frame ? (
-          <img
+          <img ref={picture}
             className="browser-frame"
             data-device={frame.device}
             style={scale > 0 ? { width: Math.round(frame.width * scale), height: Math.round(frame.height * scale) } : undefined}
@@ -148,12 +185,20 @@ export function BrowserView({ active }: { active: boolean }) {
             draggable={false}
             onMouseDown={(event) => {
               event.currentTarget.parentElement?.focus();
+              if (picking || before) return;
               void sendBrowserInput({ kind: 'down', button: button(event), count: Math.min(event.detail || 1, 3), ...place(event) });
             }}
-            onMouseUp={(event) => void sendBrowserInput({ kind: 'up', button: button(event), count: Math.min(event.detail || 1, 3), ...place(event) })}
-            onMouseMove={onMove}
+            onMouseUp={(event) => {
+              if (before) return;
+              if (picking) {
+                if (event.button === 0) void sendBrowserInput({ kind: 'pick', ...place(event), width: frame.width, height: frame.height, url: frame.url }, { picked: setSelector });
+                setPicking(false);
+                return;
+              }
+              void sendBrowserInput({ kind: 'up', button: button(event), count: Math.min(event.detail || 1, 3), ...place(event) }); }}
+            onMouseMove={picking || before ? undefined : onMove}
             onContextMenu={(event) => event.preventDefault()}
-            onWheel={onWheel}
+            onWheel={picking || before ? undefined : onWheel}
           />
         ) : (
           <div className="skeleton browser-skeleton" />

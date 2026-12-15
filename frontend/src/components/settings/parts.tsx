@@ -107,7 +107,7 @@ export function OptionCards<T extends string>({ title, detail, options, value, s
             </button>
           ))}
         </div>
-        {preview && <div className="pref-answer"><small>Так будет выглядеть ответ</small><div>{preview(current)}</div></div>}
+        {preview && <div className="pref-answer"><small>Пример ответа</small><div aria-live="polite">{preview(current)}</div></div>}
       </div>
     </Row>
   );
@@ -178,8 +178,8 @@ export function Block({ title, detail, value, placeholder, save, say, max, rows 
       <div className="pref-block-bar">
         <span className="pref-count" data-over={draft.length > max * 0.95 ? true : undefined}>{draft.length} / {max}</span>
         <span className="pref-block-actions">
-          <button type="button" className="secondary" disabled={!dirty || busy} onClick={() => setDraft(current)}>Отменить</button>
-          <button type="button" className="primary" disabled={!dirty || busy} onClick={() => commit(draft.trim())}>Сохранить</button>
+          <button type="button" className="pref-button quiet" disabled={!dirty || busy} onClick={() => setDraft(current)}>Отменить</button>
+          <button type="button" className="pref-button primary" disabled={!dirty || busy} onClick={() => commit(draft.trim())}>Сохранить</button>
         </span>
       </div>
     </Row>

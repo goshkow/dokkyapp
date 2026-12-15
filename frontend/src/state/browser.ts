@@ -134,7 +134,7 @@ export function pickBrowser(id: number): void {
 let inputQueue: Promise<void> = Promise.resolve();
 let pendingInputs = 0;
 
-export function sendBrowserInput(payload: Record<string, unknown>, { quiet = false } = {}): Promise<void> {
+export function sendBrowserInput(payload: Record<string, unknown>, { quiet = false, picked }: { quiet?: boolean; picked?: (selector: string) => void } = {}): Promise<void> {
   const id = browser.get().active;
   if (id === null) return Promise.resolve();
   // движение мыши устаревает мгновенно: если очередь занята, его пропускаем
@@ -143,7 +143,9 @@ export function sendBrowserInput(payload: Record<string, unknown>, { quiet = fal
   pendingInputs += 1;
   inputQueue = inputQueue.then(async () => {
     try {
-      const result = await post<{ ok: boolean; error?: string }>(`/api/browser/${id}/input`, payload);
+      if (payload.kind === 'pick' && browser.get().active !== id) return;
+      const result = await post<{ ok: boolean; error?: string; selector?: string }>(`/api/browser/${id}/input`, payload);
+      if (result.ok && result.selector && browser.get().active === id && browser.get().frame?.url === payload.url) picked?.(result.selector);
       if (!result.ok && result.error && !quiet) notify(result.error);
     } catch (error) {
       if (!quiet) notify((error as Error).message);

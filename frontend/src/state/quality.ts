@@ -31,6 +31,8 @@ export interface GateRun {
   turn_id: number | null;
   started_at: string;
   duration_ms: number;
+  freshness?: 'current' | 'stale' | 'unknown';
+  source_revision?: string;
   error?: string | null;
   summary: Record<string, unknown> & { notes?: string[] };
   findings: Finding[];
@@ -121,11 +123,16 @@ export function gateDetail(run: Pick<GateRun, 'gate' | 'summary' | 'status'>): s
 /** Итог одной фразой: человеку нужен ответ «всё ли хорошо», а не пять названий проверок. */
 export function qualitySummary(runs: GateRun[]): { tone: 'good' | 'bad' | 'none'; text: string; detail: string } {
   const latest = latestByGate(runs);
+  const stale = latest.filter((run) => run.freshness === 'stale');
+  if (stale.length) return { tone: 'none', text: 'Код изменился после проверки', detail: stale.map((r) => GATE_LABELS[r.gate]).join(', ') };
   const trouble = latest.filter((run) => run.status === 'failed' || run.status === 'error');
   if (trouble.length) {
     return { tone: 'bad', text: 'Есть что исправить', detail: trouble.map((run) => GATE_LABELS[run.gate].toLocaleLowerCase('ru-RU')).join(', ') };
   }
-  if (latest.some((run) => run.status === 'passed')) return { tone: 'good', text: 'Замечаний нет', detail: 'по последней проверке' };
+  const passed = latest.filter((run) => run.status === 'passed');
+  if (passed.length === ORDER.length && passed.every((run) => run.freshness === 'current' && run.source_revision === passed[0]?.source_revision))
+    return { tone: 'good', text: 'Замечаний нет', detail: 'по проверенным файлам' };
+  if (latest.length) return { tone: 'none', text: 'Проверено частично', detail: `Прошло ${passed.length} из ${ORDER.length}${passed.some((run) => run.freshness !== 'current') ? ' · актуальность не подтверждена' : ''}` };
   return { tone: 'none', text: 'Код ещё не проверяли', detail: 'Докки проверит его сам после правок или по кнопке' };
 }
 

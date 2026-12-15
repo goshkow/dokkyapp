@@ -55,7 +55,7 @@ function useFeedScroll(node: React.RefObject<HTMLElement | null>) {
     const edge = (event: WheelEvent) => {
       const target = event.target as Element;
       if (!target.closest?.('.chat-header, #composer, .desktop-drag-strip')) return;
-      if (target.closest('textarea, select, .composer-actions, .popover, .select-menu, dialog')) return;
+      if (target.closest('textarea, select, .composer-actions, .popover, .select-menu, dialog, #request-panel, #local-queue, .approval-panel, .suggest-menu')) return;
       instance.gesture(event);
       feed.scrollTop += event.deltaY;
     };
@@ -174,6 +174,7 @@ function ChatItems(): ReactNode {
   const home = useHomeOn();
   const development = useUi((s) => s.scope === 'development');
   const items = useItems();
+  const preview = development && load === 'loading' && items.length > 0;
   const seen = useRef({ epoch: -1, keys: new Set<string>(), armed: false });
   if (seen.current.epoch !== epoch) seen.current = { epoch, keys: new Set(), armed: false };
   const known = seen.current;
@@ -200,7 +201,7 @@ function ChatItems(): ReactNode {
   // открытый чат сразу показывает конец переписки, а не начало, и весь появляется одинаково плавно
   const pinned = useRef(-1);
   useLayoutEffect(() => {
-    if (load !== 'ready' || pinned.current === epoch) return;
+    if ((!preview && load !== 'ready') || pinned.current === epoch) return;
     pinned.current = epoch;
     pinFeed();
     const skeleton = loadingSince.current > 0 && performance.now() - loadingSince.current > SKELETON_DELAY;
@@ -212,14 +213,14 @@ function ChatItems(): ReactNode {
     // после заглушки лента встаёт на её место сразу: второе проявление выглядело как повторная анимация текста
     if (!skeleton) revealFeed();
     window.setTimeout(() => { delete feed.dataset.opening; }, 320);
-  }, [load, epoch]);
+  }, [load, epoch, preview]);
 
   useEffect(() => {
     for (const item of items) known.keys.add(item.key);
     if (load === 'ready' && (items.length || !open)) known.armed = true;
   });
 
-  if (load === 'loading') {
+  if (load === 'loading' && !preview) {
     return (
       <div className="chat-skeleton" role="status" aria-label="Загрузка чата">
         <span className="sk sk-user" />
@@ -282,7 +283,7 @@ export function Feed() {
     if (node.current) node.current.scrollTop = page === 'chat' ? node.current.scrollHeight : 0;
   }, [version, page, follower]);
   return (
-    <section id="feed" className="feed" aria-label="Диалог" aria-busy={busy} tabIndex={0} ref={node} data-overlay-scroll="feed" inert={scope === 'search'}>
+    <section id="feed" className="feed" aria-label="Диалог" aria-busy={busy} tabIndex={0} ref={node} data-overlay-scroll="feed" inert={scope === 'search' || (busy && scope === 'development' && page === 'chat')}>
       {page === 'chat' ? <ChatItems /> : <PageHost />}
     </section>
   );

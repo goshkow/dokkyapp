@@ -107,6 +107,10 @@ if ($standaloneExe -or (Test-Path $oneFileExe)) {
     $agentTarget = Join-Path (Split-Path -Parent $standaloneExe) "koddi\computer_use\native\agent-desktop"
     New-Item -ItemType Directory -Force -Path $agentTarget | Out-Null
     Copy-Item -Force (Join-Path $Root "backend\koddi\computer_use\native\agent-desktop\*") $agentTarget
+    $fx = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
+    $windowExe = Join-Path (Split-Path -Parent $agentTarget) "DokkyWindow.exe"
+    & "$fx\csc.exe" /nologo /codepage:65001 /optimize+ "/out:$windowExe" /r:Accessibility.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll "/r:$fx\WPF\WindowsBase.dll" "/r:$fx\WPF\UIAutomationClient.dll" "/r:$fx\WPF\UIAutomationTypes.dll" (Join-Path $PSScriptRoot "computer\Window.cs")
+    if ($LASTEXITCODE -ne 0) { throw "DokkyWindow build failed" }
     & $Python (Join-Path $PSScriptRoot "bundle_browser.py") (Split-Path -Parent $standaloneExe)
     if ($LASTEXITCODE -ne 0) { throw "Не удалось включить браузер агента" }
   }

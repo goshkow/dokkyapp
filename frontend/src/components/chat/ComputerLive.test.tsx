@@ -1,7 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { actionText, liveLabel, type JournalEntry } from '../../lib/journal';
-import { ComputerLive, computerState } from './Journal';
+import { ComputerLive, computerState } from './ComputerLive';
 
 afterEach(cleanup);
 
@@ -44,5 +44,48 @@ describe('работа с приложением в ленте', () => {
     expect(screen.getByText('Нажимаю в Telegram · шагов: 2')).toBeTruthy();
     expect(screen.getByRole('img', { name: 'Окно Telegram' })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Остановить/ })).toBeTruthy();
+  });
+});
+
+describe('положение курсора', () => {
+  const shot = '/api/attachments/9/content';
+  const frame = call(1, { command: 'native-view', app: 'Notes', window_id: 'target' },
+    { ok: true, data: { image_url: shot, window_id: 'frame' } });
+  const click = { command: 'native-click', app: 'Notes', window_id: 'frame', x: 750, y: 120 };
+
+  it('показывает точку на том же снимке через комментарий и не подтверждает нажатие заранее', () => {
+    const note = { type: 'commentary', position: 2, key: 'note', text: 'Проверяю' } as JournalEntry;
+    expect(computerState([frame, note, call(3, click)])?.point).toMatchObject({ x: 75, y: 12, pending: true });
+    const state = computerState([frame, note, call(3, click, { ok: true, cursor: 'occluded' })])!;
+    expect(state.point).toMatchObject({ x: 75, y: 12, pending: false });
+    const { container } = render(<ComputerLive state={state} />);
+    const img = screen.getByRole('img');
+    expect(container.querySelector('.computer-point')).toBeNull();
+    fireEvent.load(img);
+    expect(container.querySelector<HTMLElement>('.computer-point')?.style.left).toBe('75%');
+    fireEvent.click(screen.getByRole('button', { name: 'Увеличить снимок' }));
+    expect(screen.getByRole('button', { name: 'Уменьшить снимок' }).getAttribute('aria-expanded')).toBe('true');
+    fireEvent.error(img);
+    expect(screen.getByText('Снимок недоступен')).toBeTruthy();
+    expect(container.querySelector('.computer-point')).toBeNull();
+  });
+
+  it('скрывает снимок другого окна и очищает его после отказа', () => {
+    for (const change of [{ app: 'Mail' }, { window_id: 'other' }, { command: 'native-windows' }]) {
+      expect(computerState([frame, call(2, { ...click, ...change })])?.image).toBe('');
+    }
+    expect(computerState([frame, call(2, click, { ok: false })])).toBeNull();
+    expect(computerState([frame, call(2, { command: 'native-screen' })])?.screen).toBeFalsy();
+    expect(computerState([frame, call(2, { ...click, command: 'native-fill', x: 1000 })])?.point).toBeUndefined();
+  });
+
+  it('пересчитывает абсолютные координаты по размеру дисплея в точках', () => {
+    const view = call(1, { command: 'screen-view' }, { ok: true, data: {
+      image_url: shot, screen_bounds: { x: -100, y: 0, width: 1500, height: 900 },
+    } });
+    const move = { command: 'mouse-move', x: 650, y: 225 };
+    expect(computerState([view, call(2, move, { ok: true })])?.point).toMatchObject({ x: 50, y: 25 });
+    expect(computerState([view, call(2, { ...move, x: -101 })])?.point).toBeUndefined();
+    expect(computerState([view, call(2, { command: 'click', ref: '@a:e1' })])?.point).toBeUndefined();
   });
 });

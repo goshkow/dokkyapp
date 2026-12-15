@@ -767,6 +767,8 @@ def _decide_browser(tool_name: str, args: dict, workspace: Path | None, profile:
         return Decision("block", "workspace is required")
     by_profile = _confirm(profile, f"profile={profile}")
     if tool_name == "browser.open":
+        if args.get("vision") is True:
+            return Decision("ask", "Передать модели снимки страницы проекта")
         return Decision("allow", "local preview") if _local_target(str(args.get("url", ""))) else by_profile
     info = session_info(args.get("session_id") or None)
     if info is None:
@@ -777,8 +779,12 @@ def _decide_browser(tool_name: str, args: dict, workspace: Path | None, profile:
         url = args.get("url")
         if url and not _local_target(str(url)):
             return by_profile
+        if args.get("vision") is True:
+            return Decision("ask", "Передать модели снимки страницы проекта")
         return Decision("allow", "local preview") if local else by_profile
     if tool_name in BROWSER_ACTIVE_TOOLS:
+        if args.get("vision") is True:
+            return Decision("ask", "Передать модели снимки страницы проекта")
         return Decision("allow", "local preview") if local else by_profile
     return Decision("block", f"unknown tool {tool_name}")
 
@@ -811,7 +817,8 @@ def _mcp_servers_enabled() -> bool:
     return any(not server.get("disabled", False) for server in servers.values())
 
 
-def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int | None = None) -> Decision:
+def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int | None = None,
+           *, computer_access: bool | None = None) -> Decision:
     from koddi.policy.grants import permission_profile
 
     profile = permission_profile(project_id)
@@ -890,17 +897,27 @@ def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int |
     if tool_name == "computer.use":
         if workspace is None or profile == "read-only":
             return Decision("block", "computer use requires a writable project")
-        from koddi.computer_use.service import consent_enabled
+        from koddi.computer_use.service import READ_COMMANDS, consent_enabled, screen_requests_enabled
 
         if not consent_enabled():
             return Decision("block", "enable Computer Use in settings first")
-        from koddi.computer_use.service import READ_COMMANDS
-
-        # список приложений, окон и экранов, справка и статус ничего не трогают
-        if args.get("command") in READ_COMMANDS or profile == "full":
-            return Decision("allow", "full access granted by the user" if profile == "full" else "computer overview")
-        # одно «да» на приложение покрывает остальное в нём (policy/scopes.py); автопроверка тут не решает
-        return Decision("ask", "working with a local application needs the user's approval once per app")
+        command = args.get("command")
+        if command in READ_COMMANDS:
+            return Decision("allow", "computer overview")
+        if command == "native-screen" and not screen_requests_enabled():
+            return Decision("block", "Доступно отдельное окно. Запросы на управление экраном выключены в настройках")
+        if command == "native-open":
+            return Decision("ask", "Запуск приложения и управление его единственным окном до конца хода")
+        if computer_access is True:
+            return Decision("allow", "Разрешено пользователем до конца хода")
+        if command == "native-screen":
+            return Decision("ask", "Весь экран, снимки, клавиатура и мышь до конца хода, максимум на 5 минут")
+        if command == "native-view" and computer_access is False:
+            return Decision("ask", "Управление выбранным окном и передача снимков модели до конца хода")
+        if command in {"native-view", "native-click", "native-fill"}:
+            return Decision("block", "Окно или кадр устарели. Начните с native-windows")
+        return Decision("block", "Для всего экрана нужно отдельное разрешение native-screen. "
+                        "Для фоновой работы используйте native-windows.")
     if tool_name.startswith("browser."):
         return _decide_browser(tool_name, args, workspace, profile)
     if tool_name == "ui.verify":
@@ -909,6 +926,8 @@ def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int |
             return Decision("block", "read-only permission profile")
         if workspace is None or not _local_target(str(args.get("url", ""))):
             return Decision("block", "ui.verify checks only project pages (localhost or project files)")
+        if args.get("vision") is True:
+            return Decision("ask", "Передать модели снимки страницы проекта")
         return Decision("allow", "local preview")
     if external:
         reads = tool_name in READ_ONLY_TOOLS

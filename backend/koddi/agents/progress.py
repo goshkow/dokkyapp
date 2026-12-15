@@ -2,7 +2,36 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import OrderedDict
+
+
+def resumes_plan(request: str) -> bool:
+    """История остаётся в контексте. Автоматически требуем старые шаги только при продолжении."""
+    text = " ".join(request.casefold().split()).strip(" .!")
+    return bool(re.match(
+        r"^(?:(?:да|ок|хорошо|пожалуйста|теперь|please|yes)[, ]+)*"
+        r"(?:продолж(?:и|ай)(?:$|[ ,]+(?:работу|задачу|план|с того|по плану|дальше|пожалуйста)\b)"
+        r"|(?:доделай|закончи|заверши)(?:$| (?:цель|задачу|работу|план|начатое)\b)"
+        r"|(?:реализуй|выполни) (?:этот |согласованный )?план\b"
+        r"|(?:continue|resume)(?:$| (?:the |our )?(?:work|task|plan|from|where|please)\b)"
+        r"|implement the following user-approved plan\b|the previous step was interrupted by a temporary error)",
+        text,
+    ))
+
+
+def plan_error(steps: list[dict]) -> str | None:
+    titles = [" ".join(step["title"].split()).casefold() for step in steps]
+    if not titles or not all(titles) or len(titles) != len(set(titles)):
+        return "Передайте непустой план. У каждого шага должно быть своё непустое название."
+    if sum(step["status"] == "running" for step in steps) > 1:
+        return "Отметьте running только у текущего шага. Остальные оставьте pending."
+    return None
+
+
+def remaining_steps(plan: list[dict]) -> list[str]:
+    return [step["title"][:180] for status in ("running", "pending")
+            for step in plan if step.get("status") == status][:3]
 
 
 class FailureTracker:
@@ -21,7 +50,7 @@ class FailureTracker:
     def needs_approval(self, name: str, arguments: dict) -> bool:
         return self.failures.get(self.key(name, arguments), 0) >= self.threshold
 
-    def record(self, name: str, arguments: dict, result: dict) -> None:
+    def record(self, name: str, arguments: dict, result: dict) -> int:
         key = self.key(name, arguments)
         if result.get("ok") is not False:
             if result.get("change_set_id") or name in {
@@ -37,6 +66,8 @@ class FailureTracker:
             self.failures.move_to_end(key)
             while len(self.failures) > 128:
                 self.failures.popitem(last=False)
+            return self.failures[key]
+        return 0
 
     def reset(self, name: str, arguments: dict) -> None:
         self.failures.pop(self.key(name, arguments), None)

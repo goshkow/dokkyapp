@@ -186,10 +186,38 @@ def scenario_repeated_sends_do_not_leak():
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
+def scenario_fast_correction():
+    api = development_api()
+    with browser_page(api) as page:
+        page.wait_for_timeout(1200)
+        open_chat(page)
+        pending = []
+        page.route("**/api/chats/1/messages", lambda route: pending.append(route) if route.request.method == "POST" else route.fallback())
+        page.route("**/api/chats/1/queue?immediate=true", lambda route: pending.append(route))
+        field = page.locator("#prompt")
+        field.fill("Первая задача")
+        field.press("Enter")
+        page.wait_for_timeout(200)
+        check(len(pending) == 1 and not field.input_value(), "поле не очистилось до начала потока")
+        field.fill("Уточнение")
+        field.press("Enter")
+        page.wait_for_timeout(200)
+        check(len(pending) == 2 and not field.input_value(), "уточнение ждёт ответа сервера в поле")
+        payload = pending[1].request.post_data_json
+        check(payload["content"] == "Уточнение", "потерялся текст уточнения")
+        field.fill("Следующий черновик")
+        pending[1].fulfill(json={"paused": False, "items": [{"id": payload["request_id"], "version": 1, "content": "Уточнение", "status": "queued"}]})
+        page.wait_for_timeout(200)
+        check(field.input_value() == "Следующий черновик", "сбросился новый черновик")
+        pending[0].fulfill(content_type="text/event-stream", body=sse([("turn.completed", {"turn_id": 9})]))
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
 def scenario_requests_queue_plan():
     api = development_api()
-    api.extra["/api/agent/requests"] = lambda m, p, b, q: [{"id": 3, "kind": "approval", "chat_id": 1, "payload": {"name": "shell.run", "arguments": {"command": "ls"}}}]
-    api.extra["/api/agent/requests/3/respond"] = lambda m, p, b, q: {"ok": True}
+    pending = [{"id": 3, "kind": "approval", "chat_id": 1, "payload": {"name": "shell.run", "arguments": {"command": "ls"}}}]
+    api.extra["/api/agent/requests"] = lambda m, p, b, q: pending
+    api.extra["/api/agent/requests/3/respond"] = lambda m, p, b, q: pending.clear() or {"ok": True}
     api.extra["/api/chats/1/queue"] = lambda m, p, b, q: {"paused": False, "items": [{"id": 1, "version": 1, "status": "queued", "content": "Потом сделай тесты"}]}
     queued = {"paused": False, "items": [{"id": 1, "version": 1, "status": "queued", "content": "Потом сделай тесты"}]}
     api.extra["/api/chats/1/queue/1/promote"] = lambda m, p, b, q: queued
@@ -198,6 +226,12 @@ def scenario_requests_queue_plan():
         page.wait_for_timeout(1200)
         open_chat(page)
         check(page.locator(".approval-panel").count() == 1, "запрос подтверждения")
+        question = pending.pop()
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        page.locator(".approval-panel").wait_for(state="detached", timeout=2500)
+        pending.append(question)
+        page.evaluate("window.dispatchEvent(new CustomEvent('koddi:window-active', {detail:true}))")
+        page.locator(".approval-panel").wait_for(timeout=2500)
         check(page.locator("#local-queue .queue-row").count() == 1, "очередь запросов")
         check("1 в очереди" in page.locator("#local-queue .queue-header").inner_text(), "заголовок очереди считает запросы")
         page.screenshot(path=str(Path(__file__).resolve().parents[1] / "_screens" / "queue-and-approval.png"))
@@ -222,8 +256,9 @@ def scenario_agent_questions_and_diff_layout():
         {"question": "Где это видно?", "options": [{"label": "Разработка"}, {"label": "Чат"}], "multi_select": True},
         {"question": "Опишите подробнее, если хотите", "options": []},
     ]
-    api.extra["/api/agent/requests"] = lambda m, p, b, q: [{"id": 4, "kind": "question", "chat_id": 1, "payload": {"question": "...", "questions": questions}}]
-    api.extra["/api/agent/requests/4/respond"] = lambda m, p, b, q: {"ok": True}
+    pending = [{"id": 4, "kind": "question", "chat_id": 1, "payload": {"question": "...", "questions": questions}}]
+    api.extra["/api/agent/requests"] = lambda m, p, b, q: pending
+    api.extra["/api/agent/requests/4/respond"] = lambda m, p, b, q: pending.clear() or {"ok": True}
     long_line = "f\"& ([scriptblock]::Create(" + "x" * 240 + "))\""
     diff = f"--- a/runner.py\n+++ b/runner.py\n@@ -1,2 +1,2 @@\n import os\n-{long_line}\n+{long_line}2\n"
     change = {"id": 5, "description": "Правка runner.py", "status": "applied", "diff": diff, "turn_id": 7, "files": [{"path": "backend/koddi/tools/runner.py", "before_hash": "a", "after_hash": "b"}]}
@@ -277,6 +312,47 @@ def scenario_agent_questions_and_diff_layout():
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
+def scenario_compact_permissions():
+    """Проверяем переносы списка файлов, область выдачи и доступность кнопок."""
+    from koddi.policy.describe import describe_action
+
+    api = development_api()
+    files = ["app.py", "ui.py", "test.py", "src/" + "a" * 155 + ".py"]
+    patch = "*** Begin Patch\n" + "".join(f"*** Update File: {path}\n@@\n-old\n+new\n" for path in files) + "*** End Patch"
+    args = {"patch": patch}
+    action = describe_action("patch.apply", args)
+    action.update(project_edits=True, scope="правки файла app.py, правки файла ui.py, правки файла test.py и ещё 1")
+    pending = [{"id": 14, "kind": "approval", "chat_id": 1,
+                "payload": {"name": "patch.apply", "arguments": args, "action": action}}]
+    api.extra["/api/agent/requests"] = lambda *_: pending
+    with browser_page(api, viewport=(1320, 900)) as page:
+        page.wait_for_selector("#prompt")
+        open_chat(page)
+        card = page.locator(".approval-panel")
+        row = card.locator(".approval-body > .approval-scope")
+        row.wait_for()
+        check(row.inner_text() == "app.py, ui.py, test.py и ещё 1", "пути без дублей")
+        check(row.evaluate("e => e.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(e).lineHeight))"), "короткие пути в строку")
+        check("этих файлов без запросов до конца чата" in card.locator(".approval-grant").inner_text(), "область следующих правок")
+        card.locator("summary").click()
+        check(files[-1] in card.locator("details .approval-scope").inner_text(), "длинный путь доступен целиком")
+        # минимум десктопного окна 960, для более узкого чата сворачиваем обе боковые панели
+        for width in (960, 410, 320):
+            if width == 410:
+                for side in ("left", "right"):
+                    button = page.locator(f"#toggle-{side}")
+                    if button.get_attribute("aria-expanded") == "true":
+                        button.click()
+                page.wait_for_selector("#shell.left-collapsed.right-collapsed")
+            page.set_viewport_size({"width": width, "height": 720})
+            page.wait_for_timeout(350)
+            check(card.evaluate("e => e.scrollWidth <= e.clientWidth + 1"), f"карточка при ширине {width}")
+            check(card.locator(".approval-body").evaluate("e => e.scrollWidth <= e.clientWidth + 1"), "перенос длинного пути")
+            check(card.locator(".actions button").count() == 3, "все варианты ответа")
+            check(card.locator(".primary").is_visible(), "кнопка подтверждения")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
 def scenario_permission_modes():
     """Три режима подтверждений; «Разрешить всё» только через предупреждение; карточка разрешения без JSON."""
     api = development_api()
@@ -288,10 +364,10 @@ def scenario_permission_modes():
         open_chat(page)
         card = page.locator(".approval-panel")
         text = card.inner_text()
-        check("Докки хочет выполнить команду" in text and "Remove-Item build -Recurse" not in text, f"краткая карточка действия: {text!r}")
+        check("Докки хочет выполнить команду" in text and "Remove-Item build -Recurse" in text, f"краткая карточка действия: {text!r}")
         check("{" not in text and "Докки: Команда удаляет папку сборки" in text, f"в карточке JSON или нет вердикта: {text!r}")
         card.locator('.approval-details > summary').click()
-        check('Remove-Item build -Recurse' in card.inner_text(), 'команда раскрывается')
+        check('Remove-Item build -Recurse' in card.inner_text(), 'команда остаётся видна')
         check(card.locator("pre.approval-command").count() == 1 and card.locator(".approval-note.warn").count() == 1, "команда и предупреждение")
         page.click("button[aria-label='Разрешения действий']")
         page.wait_for_selector("[role=option]:has-text('Разрешить всё')", timeout=3000)
@@ -371,6 +447,16 @@ def scenario_inspector():
             const node = document.querySelector('#feed [data-message-id="1"]');
             return node && node.getBoundingClientRect().top < innerHeight && node.getBoundingClientRect().bottom > 0;
         }""")
+        check(page.evaluate("""() => {
+            const root = document.documentElement, old = root.dataset.theme;
+            try {
+                return ['light', 'dark'].every(theme => {
+                    root.dataset.theme = theme;
+                    const color = getComputedStyle(document.querySelector('.sidebar-panel')).backgroundColor;
+                    return [...document.querySelectorAll('.inspector-card')].every(card => getComputedStyle(card).backgroundColor === color);
+                });
+            } finally { root.dataset.theme = old; }
+        }"""), "фон карточек отличается от меню")
         # блоки переставляются перетаскиванием за заголовок: «План» наверх, порядок уходит в настройки
         page.click("#card-plan .card-head")
         page.wait_for_timeout(600)
@@ -752,6 +838,39 @@ STREAM_SCRIPT = """
 """
 
 
+def scenario_computer_thumbnail():
+    for width, height in ((960, 540), (480, 900)):
+        api = development_api()
+        messages = api.extra["/api/chats/1/messages"](None, None, None, None)[:2]
+        events = []
+        for idx, (command, args, data) in enumerate((
+            ("native-view", {"window_id": "window"}, {"window_id": "frame", "image_url": "/api/attachments/9/content"}),
+            ("native-click", {"window_id": "frame", "x": 750, "y": 400}, {}),
+        )):
+            payload = {"name": "computer.use", "id": str(idx), "arguments": {"app": "Notes", "command": command, **args}}
+            events.append({"event": "tool.call", "sequence": 3+idx*2, "data": payload})
+            events.append({"event": "tool.result", "sequence": 4+idx*2,
+                           "data": {**payload, "result": {"ok": True, "data": data}}})
+        messages[1]["metadata"].update(status="running", turn={"status": "running", "id": 7, "timeline": events}, events=events)
+        api.extra["/api/chats/1/messages"] = lambda m, p, b, q, rows=messages: rows
+        picture = f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="100%" height="100%" fill="#dde3ee"/><circle cx="75%" cy="40%" r="12" fill="#334455"/></svg>'
+        with browser_page(api) as page:
+            page.route("**/api/attachments/9/content", lambda route: route.fulfill(content_type="image/svg+xml", body=picture))
+            open_chat(page)
+            marker = page.locator(".computer-point:not(.pending)")
+            marker.wait_for(timeout=4000)
+            for expanded in (False, True):
+                if expanded:
+                    page.locator(".computer-thumbnail").click()
+                    page.set_viewport_size({"width": 740, "height": 640})
+                image = page.locator(".computer-live-shot").bounding_box()
+                tip = marker.bounding_box()
+                check(abs(image["width"] / image["height"] - width / height) < .02, "Пропорции кадра")
+                for axis, size, ratio in (("x", "width", .75), ("y", "height", .4)):
+                    check(abs(tip[axis] - image[axis] - image[size]*ratio) < 1, "Указатель сдвинут")
+                check(not page.errors, str(page.errors))
+
+
 def scenario_live_stream():
     api = development_api()
     state = {"done": False}
@@ -963,9 +1082,12 @@ def scenario_shell_rules():
         check(fade[0] == "0", f"затухание закрывает текст у конца ленты: {fade}")
         # лента стала длиннее экрана: ниже есть текст, и затухание выросло
         page.evaluate("(() => { const s = document.createElement('div'); s.id = 'fade-spacer'; s.style.height = '1500px'; document.getElementById('feed').prepend(s); })()")
-        page.wait_for_timeout(500)
-        grown = page.evaluate("(() => { const f = document.querySelector('.chat-edge-fade-bottom'); const c = document.getElementById('composer'); return [getComputedStyle(f).opacity, f.getBoundingClientRect().height, c.getBoundingClientRect().height]; })()")
-        check(grown[0] == "1" and grown[1] >= grown[2] - 1, f"затухание под полем не вырастает при прокрутке: {grown}")
+        page.wait_for_function("""() => {
+            const fade = document.querySelector('.chat-edge-fade-bottom');
+            const composer = document.getElementById('composer');
+            return getComputedStyle(fade).opacity === '1' &&
+                fade.getBoundingClientRect().height >= composer.getBoundingClientRect().height - 1;
+        }""", timeout=5000)
         page.evaluate("document.getElementById('fade-spacer').remove()")
         page.wait_for_timeout(150)
         check(page.evaluate("getComputedStyle(document.querySelector('.chat-edge-fade-top')).opacity") == "0" or page.evaluate("!document.getElementById('main').hasAttribute('data-at-top')"), "затухание сверху не выключается у начала ленты")
@@ -1412,6 +1534,10 @@ def scenario_settings_overhaul():
         return memory
 
     api.extra["/api/memory"] = remember
+    api.extra["/api/memory/suggestions"] = lambda *_: [
+        {"id": 8, "kind": "correction", "content": "Комментарии по-русски"},
+        {"id": 9, "kind": "skill", "content": "Проверить отображение " + "x" * 250},
+    ]
     mock = Billing("super", remaining=80).install(api)
     with browser_page(api, viewport=(1300, 860)) as page:
         page.wait_for_timeout(1400)
@@ -1473,6 +1599,24 @@ def scenario_settings_overhaul():
         # разработка: память о пользователе и проекте
         page.wait_for_selector(".memory-list")
         check("Пишет на TypeScript" in page.locator(".memory-list").first.inner_text(), "память о пользователе не показана")
+        # старое правило input с тремя :not перебивало радиус форм
+        page.wait_for_selector(".memory-suggestions")
+        for width in (960, 1300):
+            page.set_viewport_size({"width": width, "height": 860})
+            field = page.locator(".memory-add .pref-input").first
+            check(field.evaluate("el => parseFloat(getComputedStyle(el).borderRadius) >= 12"), "углы поля памяти")
+            check(page.locator(".memory-suggestions li").evaluate_all("""rows => rows.length === 2 && rows.every(row => {
+                const copy = row.querySelector('.memory-suggestion-copy').getBoundingClientRect();
+                const actions = row.querySelector('.memory-suggestion-actions').getBoundingClientRect();
+                return row.scrollWidth <= row.clientWidth + 1 && (actions.left >= copy.right + 8 || actions.top >= copy.bottom + 8);
+            })"""), "длинное предложение выходит за границы или прижато к кнопкам")
+        page.locator(".memory-suggestions").get_by_role("button", name="Создать навык").click()
+        page.wait_for_selector(".dialog-form input.field")
+        check(page.locator(".dialog-form .field").evaluate_all("""fields => fields.length === 2 && fields.every(el =>
+            parseFloat(getComputedStyle(el).borderRadius) >= 12 && el.offsetHeight >= 44)"""), "размер полей навыка")
+        page.keyboard.press("Escape")
+        page.wait_for_selector(".dialog-form", state="hidden")
+        check(page.locator("dialog.settings-window[open]").count() == 1, "отмена закрыла настройки")
         page.fill(".memory-add .pref-input", "Комментарии по-русски")
         page.press(".memory-add .pref-input", "Enter")
         page.wait_for_timeout(400)
@@ -2174,9 +2318,9 @@ def scenario_git_search_palette():
         page.wait_for_timeout(400)
         # фокус в поиске веток: буквы не уходят в поле ввода
         page.click("#branch-button")
-        page.wait_for_timeout(250)
+        page.wait_for_selector(".branch-search:focus")
         page.keyboard.type("rel")
-        page.wait_for_timeout(150)
+        page.locator(".branch-list .menu-item", has_text="Создать ветку rel").wait_for()
         check(page.locator(".branch-list .menu-item").all_inner_texts() == ["release/1.0", "Создать ветку rel"], "поиск ветки")
         check(page.locator("#prompt").input_value() == "", "буквы ушли в поле ввода")
         page.locator(".branch-search").fill("main")
@@ -2307,6 +2451,7 @@ def scenario_windows_island():
         panel = page.locator(".sidebar-panel")
         panel.wait_for()
         page.wait_for_function("document.querySelector('.sidebar-panel').getBoundingClientRect().left === 8")
+        check(page.locator(".composer-field").first.evaluate("n => getComputedStyle(n).backdropFilter.includes('blur(14px)')"), "нет размытия поля")
         radius = panel.evaluate("el => getComputedStyle(el).borderRadius")
         check(panel.evaluate("""node => {
             const css = getComputedStyle(node);
@@ -2350,9 +2495,9 @@ SCENARIOS = [
     scenario_choose_existing_folder,
     scenario_git_search_palette,
     scenario_update_notice, scenario_update_busy_agent,
-    scenario_boot_and_open, scenario_send_stream, scenario_repeated_sends_do_not_leak, scenario_requests_queue_plan, scenario_agent_questions_and_diff_layout, scenario_permission_modes, scenario_inspector, scenario_project_map, scenario_quality_card,
+    scenario_boot_and_open, scenario_send_stream, scenario_repeated_sends_do_not_leak, scenario_fast_correction, scenario_requests_queue_plan, scenario_agent_questions_and_diff_layout, scenario_permission_modes, scenario_compact_permissions, scenario_inspector, scenario_project_map, scenario_quality_card,
     scenario_settings_pages_library, scenario_cloud, scenario_cloud_send, scenario_search, scenario_attachments_and_mode,
-    scenario_live_stream, scenario_shell_stability, scenario_audit_items,
+    scenario_computer_thumbnail, scenario_live_stream, scenario_shell_stability, scenario_audit_items,
     scenario_sidebar_search_reorder, scenario_pin_and_expand, scenario_shell_rules, scenario_motion_rules, scenario_long_chat_list, scenario_tiles_library_media_auth, scenario_par_login, scenario_context_menu_rail_title, scenario_media_files_viewer, scenario_voice_segments, scenario_settings_overhaul, scenario_math_and_map, scenario_developer_access, scenario_usage_hints, scenario_payment_states, scenario_subscription_sync, scenario_skills_menu_and_project_menu, scenario_tasks_automations_skills_pages,
     scenario_site_surface, scenario_first_run_questions_and_missing_folder, scenario_chat_without_project, scenario_keyboard_and_menus, scenario_nothing_sticks_out,
 ]

@@ -157,6 +157,8 @@ def run_gates(runner, *, gates: list[str], paths: list[str], full: bool, budget:
         except Exception as exc:  # noqa: BLE001 - сбой одного гейта не должен ронять остальные
             audit_event("ERROR", "quality.gate", f"{gate}: {type(exc).__name__}", {"project_id": project_id})
             result = GateResult(gate, "error", paths, error=f"{type(exc).__name__}: {str(exc)[:300]}")
+        if paths and not full and len(paths) <= 200:
+            result.checker["revision_paths"] = paths
         result.source_revision = source_revision
         result.baseline_revision = head
         results.append(persist(project_id, owner, runner.turn_id, result, key))

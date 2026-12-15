@@ -668,7 +668,16 @@ class KoddiPage(QWebEnginePage):
         clicked = navigation_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked
         if not self.host.navigation_allowed(url, self.url(), is_main_frame, clicked):
             return False
-        return super().acceptNavigationRequest(url, navigation_type, is_main_frame)
+        allowed = super().acceptNavigationRequest(url, navigation_type, is_main_frame)
+        if (allowed and sys.platform == "win32" and is_main_frame and url.path() == "/ui/"
+                and _origin(url) == _origin(QUrl(self.host.api_base))):
+            # после перезагрузки Qt хранит скрипты в коллекции, но не запускает их в новом документе
+            scripts = self.scripts()
+            for script in scripts.toList():
+                if script.name() in {"koddi-desktop", "koddi-no-zoom", "koddi-window-controls"}:
+                    scripts.remove(script)
+                    scripts.insert(script)
+        return allowed
 
 
 class ResizeHandle(QWidget):
@@ -910,6 +919,11 @@ class WebHost(QMainWindow):
         page = view.page()
         # без анимации колесо мыши прыгает по 100 px, как в старых браузерах
         page.settings().setAttribute(QWebEngineSettings.WebAttribute.ScrollAnimatorEnabled, True)
+        if role == "main":
+            page.settings().setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
+            self._before_preview = None
+            page.fullScreenRequested.connect(self._preview_fullscreen)
+            page.loadStarted.connect(self._leave_preview)
         channel = QWebChannel(page)
         bridge = WindowBridge(self, view, role)
         channel.registerObject("koddiWindow", bridge)
@@ -1062,7 +1076,7 @@ class WebHost(QMainWindow):
                 view.page().runJavaScript(f"window.koddiRelayIn && window.koddiRelayIn({literal})")
 
     def live_resize(self, active: bool) -> None:
-        """Начало и конец ресайза мышью: страницы переходят в лёгкий режим (без размытия, масок и переходов)."""
+        """После изменения размера мышью страницы заново сообщают рамки стекла."""
         if os.getenv("KODDI_NO_RESIZE_MODE"):
             return
         code = f"document.documentElement.classList.toggle('resizing', {'true' if active else 'false'})"
@@ -1240,6 +1254,23 @@ class WebHost(QMainWindow):
             macos_frame.show_dock_icon()
             macos_frame.activate_app()
         self.activateWindow()
+
+    def _preview_fullscreen(self, request) -> None:
+        if request.toggleOn():
+            if not trusted_origin(request.origin(), self.api_base):
+                request.reject()
+                return
+            if self._before_preview is None:
+                self._before_preview = self.windowState()
+            self.showFullScreen()
+        else:
+            self._leave_preview()
+        request.accept()
+
+    def _leave_preview(self) -> None:
+        if self._before_preview is not None:
+            self.setWindowState(self._before_preview)
+            self._before_preview = None
 
     def toggle_fullscreen(self) -> None:
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
@@ -1707,6 +1738,15 @@ class WebHost(QMainWindow):
         self._grow_animation = animation
         animation.start()
 
+    def _restore_tiles(self) -> None:
+        """После возврата окна из фона восстанавливаем порядок и рамки видимых плиток контента."""
+        if self.glass is None or not self.glass.enabled:
+            return
+        for role in CONTENT_TILES:
+            tile = self.tiles.get(role)
+            if tile is not None and hasattr(tile, "restore"):
+                tile.restore()
+
     def _relayout_tiles(self) -> None:
         for tile in self.tiles.values():
             tile.on_window_resize()
@@ -1756,6 +1796,8 @@ class WebHost(QMainWindow):
             front = self._in_front()
             if front:
                 self._notices_seen()
+                if IS_MAC:
+                    self._restore_tiles()
             # в WKWebView страница остаётся visible и в фоновом окне: прочтение чата она сверяет с этим флагом
             if hasattr(self, "view"):
                 self.view.page().runJavaScript(f"window.koddiWindowActive?.({str(front).lower()})")

@@ -151,8 +151,12 @@ def _objc_classes():
             self.owner._loaded(False)
 
         def webViewWebContentProcessDidTerminate_(self, web):  # noqa: N802
-            LOGGER.warning("Процесс страницы завершился, перезагружаю")
-            web.reload()
+            LOGGER.warning("Процесс страницы (%s) завершился, перезагружаю", self.owner.role)
+            current = _qurl(web.URL())
+            if current.isEmpty() and not self.owner.requested.isEmpty():
+                self.owner.load(self.owner.requested)
+            else:
+                web.reload()
 
         # загрузка файлов
         def download_decideDestinationUsingResponse_suggestedFilename_completionHandler_(  # noqa: N802
@@ -368,6 +372,8 @@ class MacWebView(QWidget):
         self._delegate = classes["delegate"].alloc().initWithOwner_(self)
         env = environment(self.host)
         config = WKWebViewConfiguration.alloc().init()
+        if self.role == "main" and hasattr(config.preferences(), "setElementFullscreenEnabled_"):
+            config.preferences().setElementFullscreenEnabled_(True)
         config.setWebsiteDataStore_(env.store)
         config.setApplicationNameForUserAgent_("KoddiDesktop/0.2")
         self._controller = WKUserContentController.alloc().init()

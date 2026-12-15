@@ -304,3 +304,8 @@
 /* картинка, которую сервер не нашёл, не оставляет пустую рамку */
 .ou-island .openui-image-block-wrapper:has(img:is([src=""], :not([src]))) { display: none; }
 .ou-island .openui-list-item-indicator:has(img:is([src=""], :not([src]))) { display: none; }
+/* inline markdown внутри любых компонентов OpenUI и DokiUI */
+.ou-md { display: inline; }
+.ou-md strong { font-weight: 650; }
+.ou-md .ou-md-code { padding: 1px 5px; border-radius: 6px; background: color-mix(in srgb, var(--text) 10%, transparent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88em; }
+.ou-md a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }

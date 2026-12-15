@@ -49,6 +49,7 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
   const uiFont = useUi((s) => s.uiFont);
   const running = useChat((s) => s.running);
   const stopping = useChat((s) => s.stopping);
+  const cleared = useField((s) => s.cleared);
   const mirrored = useField((s) => s.text);
   const hasFiles = useField((s) => s.hasFiles);
   const recording = useField((s) => s.recording);
@@ -69,12 +70,19 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
   const inflight = useRef<string[]>([]);
   const [narrow, setNarrow] = useState(false);
 
-  useEffect(() => {
+  const lastClear = useRef(cleared);
+  useLayoutEffect(() => {
+    if (lastClear.current !== cleared) {
+      lastClear.current = cleared;
+      inflight.current = [];
+      setLocal(mirrored);
+      return;
+    }
     const echo = inflight.current.lastIndexOf(mirrored);
     if (echo >= 0) { inflight.current.splice(0, echo + 1); return; }
     inflight.current = [];
     setLocal(mirrored);
-  }, [mirrored]);
+  }, [mirrored, cleared]);
 
   // высота поля растёт вместе с текстом, но не больше 180 px; главный вид получает нужную высоту подложки
   useLayoutEffect(() => {
@@ -165,7 +173,7 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
   const voiceBusy = recording || transcribing;
   const sendTitle = stopping ? 'Останавливаю…'
     : recording ? 'Распознать и отправить'
-      : steering ? `Отправить сейчас${enterSends ? ` (${mod()}Enter)` : ''}`
+      : steering ? `Отправить сейчас${enterSends ? ' (Enter)' : ` (${mod()}Enter)`}`
         : stopShown ? (site ? 'Остановить генерацию (Esc)' : 'Остановить выполнение (Esc)') : 'Отправить';
   const cancelLabel = transcribing ? 'Отменить распознавание' : 'Отменить запись';
 
@@ -313,13 +321,16 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
               return;
             }
           }
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && (settings.enter_sends !== false || event.ctrlKey || event.metaKey)) {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && (enterSends || event.ctrlKey || event.metaKey)) {
             event.preventDefault();
             if (event.repeat) return;
             if (recording) return void fieldActions.stopVoice();
             remember();
-            // пока агент работает: Enter ставит запрос в очередь, Ctrl+Enter уточняет задачу
-            if (queueable && (event.ctrlKey || event.metaKey) && (settings.enter_sends !== false || event.shiftKey)) return void fieldActions.interrupt();
+            // пока агент работает: Enter сразу отправляет уточнение в чат, Ctrl/Cmd+Enter ставит в очередь
+            if (queueable) {
+              if (enterSends && (event.ctrlKey || event.metaKey)) return void fieldActions.queue();
+              return void fieldActions.interrupt();
+            }
             void fieldActions.send();
           }
         }}
@@ -335,7 +346,7 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
       <button id="voice" type="button" className={`composer-icon${recording ? ' recording' : ''}`} hidden={transcribing} title={recording ? 'Завершить запись и распознать' : 'Голосовой ввод'} aria-label={recording ? 'Завершить запись и распознать' : 'Голосовой ввод'} onClick={() => void fieldActions.toggleVoice()}>
         {recording ? <StopGlyph /> : <Mic aria-hidden="true" />}
       </button>
-      <button id="queue-draft" type="button" className="composer-icon" title={enterSends ? 'Добавить в очередь (Enter)' : `Добавить в очередь (${mod()}Enter)`} aria-label="Добавить в очередь" hidden={!steering} onClick={() => { remember(); void fieldActions.queue(); }}>
+      <button id="queue-draft" type="button" className="composer-icon" title={enterSends ? `Добавить в очередь (${mod()}Enter)` : 'Добавить в очередь'} aria-label="Добавить в очередь" hidden={!steering} onClick={() => { remember(); void fieldActions.queue(); }}>
         <ListPlus aria-hidden="true" />
       </button>
       <button

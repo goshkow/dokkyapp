@@ -13,13 +13,8 @@ from pathlib import Path
 from koddi.plugins.hooks import CLAUDE_TOOLS
 
 # чтение и поиск без записи и запуска команд
-EXPLORE_TOOLS = frozenset({
-    "file.read", "file.read_many", "file.read_range", "file.read_chunk", "file.metadata",
-    "directory.list", "directory.tree", "search.text", "search.files", "symbol.search",
-    "code.outline", "code.references", "code.definition", "code.impact", "context.retrieve",
-    "git.status", "git.diff", "git.log", "attachment.read", "attachment.view", "tool.output_read", "project.instructions",
-    "chat.search", "chat.read", "ignore.rules_read", "system.info", "skill.load", "web.fetch", "web.search",
-})
+from koddi.tools.read_tools import EXPLORE_TOOLS as EXPLORE_TOOLS
+
 # управление ходом нужно любому сабагенту, но не делегирование: вложенных сабагентов нет, как в Claude Code
 CHILD_CONTROLS = frozenset({"task.complete", "plan.update", "task.ask_user"})
 PARALLEL_LIMIT = 3

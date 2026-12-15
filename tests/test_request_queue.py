@@ -210,3 +210,17 @@ async def test_stopped_request_leaves_the_queue_without_an_error(queue_chat):
     await queue.workers[chat]
     assert queue.snapshot(chat)["items"] == []
 
+
+
+def test_immediate_add_is_atomic_and_replay_does_not_resume(queue_chat):
+    queue, chat = queue_chat
+    queue.active = lambda _: True
+    queue.add(chat, payload("позже"), str(uuid.uuid4()))
+    queue.pause(chat)
+    key = str(uuid.uuid4())
+    snapshot = queue.add(chat, payload("сейчас"), key, immediate=True)
+    assert not snapshot["paused"]
+    assert snapshot["items"][0]["id"] == key
+    assert [item["key"] for item in queue.waiting_corrections(chat, "development")] == [key]
+    queue.pause(chat)
+    assert queue.add(chat, payload("сейчас"), key, immediate=True)["paused"]

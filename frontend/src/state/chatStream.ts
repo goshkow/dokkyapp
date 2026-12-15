@@ -22,6 +22,7 @@ import { view } from './view';
 import { notify } from './overlay';
 import { onQualityEvent } from './quality';
 import { loadSkills } from './skills';
+import { refreshQueue } from './queue';
 import {
   beginProgress, bindProgress, finishProgress, progress, progressAnswer, progressCommentary, progressStatus,
 } from './cloudProgress';
@@ -300,6 +301,10 @@ export async function consume(response: Response, chatId: Id, controller: AbortC
       else if (activity.text) setStatus(activity.text);
     }
     if (kind === 'auth.revoked') revoke();
+    if (kind === 'correction.applied') {
+      void hooks.sync().catch(() => undefined);
+      void refreshQueue().catch(() => undefined);
+    }
     if (kind === 'agent.status') setStatus(payload.text || 'Агент работает…');
     if (kind === 'agent.warning') notify(payload.error || 'Предупреждение агента', true);
     if (kind === 'tool.waiting') setStatus(`${liveLabel({ event: 'tool.call', data: payload })} · ${payload.seconds} с`);
@@ -347,8 +352,17 @@ export async function consume(response: Response, chatId: Id, controller: AbortC
 /** Название чата пришло с сервера: обновляем и открытый чат, и заголовок. */
 function retitle(title: string): void {
   const current = view.get().chat;
-  if (current) {
+  if (!current || !title) return;
+  // повторная перемотка потока (turn.started со старым «Новый чат») не откатывает уже подобранное название
+  const empty = title === 'Новый чат';
+  if (!(empty && current.title && current.title !== 'Новый чат') && current.title !== title) {
     view.set({ chat: { ...current, title } });
-    if (isDevelopment()) lists.set({ localChats: lists.get().localChats.map(row => row.id === current.id ? { ...row, title } : row) });
+  }
+  if (isDevelopment()) {
+    const local = lists.get().localChats;
+    const row = local.find((item) => item.id === current.id);
+    if (row && row.title !== title && !(empty && row.title && row.title !== 'Новый чат')) {
+      lists.set({ localChats: local.map((item) => (item.id === current.id ? { ...item, title } : item)) });
+    }
   }
 }

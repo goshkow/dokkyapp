@@ -113,6 +113,11 @@ def check_default_ui(exe, output, workspace):
                 assert updated["status"] == 200, updated
                 assert (workspace / "smoke.txt").read_text(encoding="utf-8") == "after\n"
                 assert request(base + "/file?path=../outside.txt")["status"] == 422
+                if os.name == "nt":
+                    page.reload(wait_until="load")
+                    page.wait_for_function(ready, timeout=15000)
+                    assert page.evaluate("!!window.koddiDesktop && !!window.koddiWindowBridge")
+                    assert page.locator(".desktop-window-controls button").count() == 3
                 page.screenshot(path=str(output / "next-home.png"))
                 assert not errors, errors
                 settings = request("/api/settings", "PUT", {"close_to_tray": False})
@@ -122,7 +127,8 @@ def check_default_ui(exe, output, workspace):
                 assert process.returncode == 0, "Нештатное завершение приложения"
                 (output / "report.json").write_text(json.dumps({
                     "ok": True, "exe": str(exe),
-                    "checks": ["react_ui_boot", "legacy_override_ignored", "native_bridge", "project_file_read_write", "path_traversal_rejected", "clean_exit"],
+                    "checks": ["react_ui_boot", "legacy_override_ignored", "native_bridge", "project_file_read_write",
+                               "path_traversal_rejected", *(["windows_reload"] if os.name == "nt" else []), "clean_exit"],
                     "limitations": ["Агентный сценарий и реальный сервер не проверялись"]
                 }, ensure_ascii=False, indent=2), encoding="utf-8")
                 browser.close()

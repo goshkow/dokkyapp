@@ -5,7 +5,7 @@ import type { Attachment, UploadJob } from './chatTypes';
 import { tooLongText } from '../lib/messageLimit';
 import { appendPastedText } from '../lib/pastedText';
 
-export type AgentMode = 'development' | 'chat' | 'plan' | 'debug' | 'review';
+export type AgentMode = 'development' | 'chat' | 'plan' | 'debug' | 'review' | 'research';
 
 export interface ComposerState {
   text: string;

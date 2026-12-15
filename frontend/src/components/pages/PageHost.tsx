@@ -4,7 +4,7 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, del, post } from '../../lib/api';
 import { changeDiffModel, diffStats, pruneDiffCache, type Change, type DiffFile } from '../../lib/diff';
-import { rollbackError, rollbackHunk } from '../../state/chatAgent';
+import { restoreTurn, rollbackError, rollbackHunk } from '../../state/chatAgent';
 import { createProject, openFolder } from '../../state/actions';
 import { loadLocal } from '../../state/data';
 import { confirmDialog, guarded, notify } from '../../state/overlay';
@@ -150,6 +150,29 @@ function ReviewFile({ change, onDone }: { change: Change; onDone: () => void }) 
   );
 }
 
+function HistoryGroups({ changes, retry }: { changes: Change[]; retry: () => void }) {
+  const groups = new Map<string, Change[]>();
+  for (const change of changes) {
+    const key = change.turn_id == null ? `change-${change.id}` : `turn-${change.turn_id}`;
+    const group = groups.get(key) ?? [];
+    group.push(change);
+    groups.set(key, group);
+  }
+  return <>{Array.from(groups, ([key, group]) => {
+    const turn = group[0]?.turn_id;
+    const date = group[0]?.created_at;
+    return <section key={key}>
+      <div className="actions">
+        <strong>{turn == null ? 'Изменение' : `Ход №${turn}`}</strong>
+        {date && <time dateTime={date}>{date.replace('T', ' ').slice(0, 16)}</time>}
+        {turn != null && group.some(item => item.status !== 'rolled_back') &&
+          <button type="button" className="secondary" onClick={guarded(() => restoreTurn(turn, async () => retry()))}>Вернуть файлы к началу хода…</button>}
+      </div>
+      {group.map(change => <ReviewFile key={change.id} change={change} onDone={retry} />)}
+    </section>;
+  })}</>;
+}
+
 function Review() {
   const project = useView((s) => s.project);
   const [load, retry] = usePage((signal) => api<Change[]>(`/api/changes${project ? `?project_id=${project.id}` : ''}`, { signal }), `review:${project?.id ?? ''}`);
@@ -158,7 +181,7 @@ function Review() {
     <Frame title="Изменения" load={load} retry={retry}>
       {(changes) => (
         <PageRoot title="Изменения" subtitle={project?.name || 'Все проекты'}>
-          {!changes.length ? <Empty title="Изменений пока нет" /> : changes.map((change) => <ReviewFile key={change.id} change={change} onDone={retry} />)}
+          {!changes.length ? <Empty title="Изменений пока нет" /> : <HistoryGroups changes={changes} retry={retry} />}
         </PageRoot>
       )}
     </Frame>

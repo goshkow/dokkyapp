@@ -629,3 +629,17 @@ def test_same_namespace_csharp_and_kotlin_are_linked():
     })
     assert graph.imports["A/Program.cs"] == ["A/Service.cs"]
     assert graph.imports["k/Main.kt"] == ["k/Repo.kt"]
+
+
+def test_task_context_uses_symbols_and_related_tests_without_stale_notes():
+    from koddi.projectmap.views import task_context
+
+    sample = sources_graph({"chat.py": "def saveDraft(): pass", "test_ui.py": "from chat import saveDraft", "ignored.py": ""})
+    notes = [{"id": n, "kind": "decision", "title": f"Правило {n}", "targets": [
+        {"ref": "chat.py", "sha256": sha}]} for n, sha in [(1, ""), (2, "obsolete")]]
+    graph = Graph(sample.files, notes)
+    result = task_context(graph, "Почему при смене чата теряется черновик?")
+    assert result["matches"][0] == {"path": "chat.py", "symbols": ["saveDraft"]}
+    assert "test_ui.py" in result["related"]
+    assert result["decisions"] == [{"id": 1, "title": "Правило 1"}]
+    assert task_context(graph, "неизвестно") == {}

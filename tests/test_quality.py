@@ -219,9 +219,15 @@ def test_broken_typescript_is_detected_with_location(env):
     write(root, "web/src/price.ts", "export function price(value: number): number {\n  return value * 2;\n}\n")
     modules = root / "web/node_modules"
     modules.mkdir(parents=True)
-    (modules / "typescript").symlink_to(Path(os.environ["KODDI_TEST_TYPESCRIPT"]))
     (modules / ".bin").mkdir()
-    (modules / ".bin/tsc").symlink_to(modules / "typescript/bin/tsc")
+    package = Path(os.environ["KODDI_TEST_TYPESCRIPT"])
+    if os.name == "nt":
+        # на Windows проверка ищет npm-обёртку tsc.cmd, создание ссылок требует отдельных прав
+        shutil.copytree(package, modules / "typescript")
+        shutil.copy2(package.parent / ".bin/tsc.cmd", modules / ".bin/tsc.cmd")
+    else:
+        (modules / "typescript").symlink_to(package)
+        (modules / ".bin/tsc").symlink_to(modules / "typescript/bin/tsc")
     edit(env.runner, "web/src/price.ts", "return value * 2;", "return String(value * 2);")
     result = env.runner.run("qa.run", {})
     tsc = next(item for item in result["results"] if item["tool"] == "tsc")
@@ -282,7 +288,7 @@ def test_blocking_review_rejects_then_rounds_are_bounded(env):
     for _ in range(gate.MAX_GATE_BLOCKS):
         evaluate(env, review=True)
     final = evaluate(env, review=True)
-    assert final.allow and "Независимое ревью" in final.report and "блокирующих: 1" in final.report
+    assert final.allow and final.state == "blocked" and "Независимое ревью" in final.report and "блокирующих: 1" in final.report
 
 
 def test_review_policy_skips_docs_and_small_changes(env, monkeypatch):
@@ -414,3 +420,46 @@ def test_ui_verify_baseline_mismatch_is_detected(env, site):
     changed = env.runner.run("ui.verify", args)
     assert changed["status"] == "failed" and changed["widths"][0]["baseline"]["status"] == "mismatch"
     assert changed["widths"][0]["baseline"]["diff"]["attachment_id"]
+
+
+def test_result_tracks_checked_files_and_rejects_outside_paths(env):
+    from koddi.quality.contract import revision, revision_state
+
+    paths = ["calc.py"]
+    current = revision(env.root, paths)
+    assert revision_state(env.root, paths, current) == "current"
+    assert revision_state(env.root, ["../outside.py"], current) == "unknown"
+    assert revision_state(env.root, [], current) == "unknown"
+    write(env.root, "calc.py", "pass")
+    assert revision_state(env.root, paths, current) == "stale"
+
+
+def test_contract_needs_full_coverage_even_after_green_qa(env):
+    gate.save_contract(env.turn_id, {"acceptance": ["Regular input", "Edge case"]})
+    edit(env.runner, "calc.py", "return a + b", "return (a + b)")
+    qa = env.runner.run("qa.run", {})
+    check = next(item["id"] for item in qa["results"] if item["tool"] == "pytest")
+    first = {"criterion": "  REGULAR   input ", "status": "met", "check": check}
+    unrelated = dict(first, criterion="Unrelated")
+    decision = evaluate(env, evidence=[first, unrelated, first])
+    assert not decision.allow and decision.details["missing"] == ["Edge case"]
+    assert decision.details["duplicate"] == ["Regular input"]
+    pending = evaluate(env, evidence=[first, {"criterion": "Edge case", "status": "unverified"}])
+    assert pending.allow and pending.state == "unverified"
+    done = evaluate(env, evidence=[first, dict(first, criterion="Edge case")])
+    assert done.allow and done.state == "verified"
+    pending = gate.evaluate(turn_id=env.turn_id, workspace=env.root, project_id=env.project_id, mode="development",
+                            tool_names={"qa.run"}, evidence=None, review_enabled=False, blocked_steps=["Требуется доступ"])
+    assert pending.allow and pending.state == "blocked" and "Требуется доступ" in pending.report
+    gate.save(env.turn_id, gate_blocks=gate.MAX_GATE_BLOCKS)
+    partial = evaluate(env, evidence=[first])
+    assert partial.allow and partial.state == "unverified" and "? Edge case" in partial.report
+    invalid = evaluate(env, evidence=[first, dict(first, status="not_met")])
+    assert invalid.state == "failed"
+
+
+def test_resume_cannot_pick_contract_from_another_task(env):
+    gate.save_contract(env.turn_id, {"acceptance": ["Old task"]})
+    no_contract = new_turn(env.chat_id)
+    current = new_turn(env.chat_id)
+    assert not gate.inherit_contract(env.chat_id, current, source_turn=no_contract)

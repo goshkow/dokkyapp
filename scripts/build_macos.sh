@@ -98,6 +98,8 @@ mkdir -p "$APP/Contents/MacOS/koddi/computer_use/native"
 rm -rf "$APP/Contents/MacOS/koddi/computer_use/native/agent-desktop"
 cp -R backend/koddi/computer_use/native/agent-desktop "$APP/Contents/MacOS/koddi/computer_use/native/"
 
+swiftc -parse-as-library -O scripts/computer/Window.swift -o "$APP/Contents/MacOS/koddi/computer_use/native/DokkyWindow"
+
 # служебные файлы профилировщика могут лежать рядом с исходниками, в поставке им делать нечего
 find "$APP" -name '*.profraw' -delete
 

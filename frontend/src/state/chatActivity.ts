@@ -172,8 +172,11 @@ data.subscribe(() => {
   applyChatActivity(chats);
 });
 ui.subscribe(() => seeOpen());
+export const WINDOW_ACTIVE = 'koddi:window-active';
+
 document.addEventListener('visibilitychange', () => seeOpen(true));
 window.koddiWindowActive = (active: boolean) => {
   windowActive = active;
   if (active) seeOpen(true);
+  window.dispatchEvent(new CustomEvent(WINDOW_ACTIVE, { detail: active }));
 };

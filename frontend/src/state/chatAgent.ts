@@ -2,15 +2,22 @@
 import { api, post } from '../lib/api';
 import { notify, confirmDialog } from './overlay';
 import { onAnswered } from './chatActivity';
-import { chat, currentChatId, followFeed, setStatus } from './chatCore';
+import { view } from './view';
+import { chat, currentChatId, followFeed, isDevelopment, stale, setStatus } from './chatCore';
 import type { AgentRequest, Change, PlanSnapshot, PlanStep } from './chatTypes';
 
 /* подтверждения и вопросы агента */
+let requestSerial = 0;
+const responding = new Set<string>();
+const requestKey = (item: AgentRequest) => `${item.turn_id}:${item.id}`;
+
 export async function showRequests(): Promise<void> {
   const id = currentChatId();
-  if (id == null) return;
+  if (id == null || !isDevelopment()) return;
+  const version = view.get().version;
+  const serial = ++requestSerial;
   const requests = await api<AgentRequest[]>('/api/agent/requests');
-  if (currentChatId() !== id) return;
+  if (serial !== requestSerial || stale(version, id) || !isDevelopment()) return;
   chat.set({ requests: requests.filter((request) => request.chat_id === undefined || String(request.chat_id) === String(id)) });
 }
 
@@ -18,12 +25,26 @@ export async function respondRequest(
   request: AgentRequest,
   payload: { approved?: boolean; scope?: 'project_edits'; answer?: string; answers?: { selected: string[]; text: string }[] },
 ): Promise<void> {
-  await post(`/api/agent/requests/${request.id}/respond`, request.turn_id == null ? payload : { ...payload, turn_id: request.turn_id });
-  const requests = chat.get().requests.filter((item) => item.id !== request.id);
-  chat.set({ requests });
-  const chatId = request.chat_id ?? currentChatId();
-  onAnswered(chatId, requests.filter((item) => item.chat_id === undefined || String(item.chat_id) === String(chatId)).length);
-  setStatus('Продолжаю выполнение…');
+  const id = currentChatId();
+  const version = view.get().version;
+  const key = requestKey(request);
+  if (id == null || !isDevelopment() || responding.has(key)
+    || (request.chat_id != null && String(request.chat_id) !== String(id))
+    || !chat.get().requests.some((item) => requestKey(item) === key)) return;
+  responding.add(key);
+  try {
+    await post(`/api/agent/requests/${request.id}/respond`, request.turn_id == null ? payload : { ...payload, turn_id: request.turn_id });
+    if (stale(version, id) || !isDevelopment()) return;
+    requestSerial += 1;
+    const requests = chat.get().requests.filter((item) => requestKey(item) !== key);
+    chat.set({ requests });
+    onAnswered(id, requests.length);
+    if (!requests.length && chat.get().running) setStatus('Продолжаю выполнение…');
+  } finally {
+    responding.delete(key);
+    // ответ мог сохраниться даже при разрыве связи, а за ним уже появился следующий вопрос
+    if (!stale(version, id)) void showRequests().catch(() => undefined);
+  }
 }
 
 /* план */

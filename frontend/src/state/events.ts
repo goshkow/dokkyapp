@@ -86,9 +86,9 @@ function listen(): void {
     if (!lost) return;
     lost = false;
     sweep(true);
-    if (!isDevelopment() || ctl.stream || currentChatId() == null) return;
-    void syncLocal().catch(() => undefined);
+    if (!isDevelopment() || currentChatId() == null) return;
     loadRequests();
+    if (!ctl.stream) void syncLocal().catch(() => undefined);
   });
   source.addEventListener('dokky.auth_revoked', () => revoke());
   for (const kind of ['dokky.chat.updated', 'dokky.chat.deleted']) source.addEventListener(kind, refreshChats);
@@ -155,12 +155,24 @@ export function startEvents(): void {
   started = true;
   refreshRemote();
   void loadUpdates().catch(() => undefined);
-  document.addEventListener('visibilitychange', () => sweep());
-  window.addEventListener('focus', () => sweep());
+  let wakeTimer = 0;
+  const wake = () => {
+    if (document.visibilityState !== 'visible' || wakeTimer) return;
+    wakeTimer = window.setTimeout(() => {
+      wakeTimer = 0;
+      if (document.visibilityState !== 'visible') return;
+      if (isDevelopment() && currentChatId() != null) loadRequests();
+      sweep();
+    }, 0);
+  };
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('pageshow', wake);
+  window.addEventListener('focus', wake);
+  window.addEventListener('koddi:window-active', (event) => { if ((event as CustomEvent<boolean>).detail) wake(); });
   window.setInterval(() => sweep(true), 60_000);
   // страховка: если событие о запросе потерялось (сон, обрыв шины), карточка всё равно появится
   window.setInterval(() => {
-    if (document.visibilityState !== 'visible' || !isDevelopment() || !chat.get().running || chat.get().requests.length) return;
+    if (document.visibilityState !== 'visible' || !isDevelopment() || (!chat.get().running && !chat.get().requests.length)) return;
     void showRequests().catch(() => undefined);
   }, 4000);
   window.addEventListener('beforeunload', () => source?.close(), { once: true });

@@ -23,9 +23,8 @@ DEFAULTS = {
 SETTINGS = json.loads(json.dumps(DEFAULTS))
 # радиус скругления окна по умолчанию, если система его не сообщила
 DEFAULT_WINDOW_RADIUS = 32.0
-# насколько страница отстаёт от окна при ресайзе, мс (замер scripts/measure_resize.py: около 41 мс, 2-3 кадра).
-# Стекло под блоками встаёт по размеру окна из прошлого на столько же, поэтому едет в одном кадре с содержимым
-REGION_DELAY = float(os.getenv("KODDI_REGION_DELAY", "0")) / 1000.0
+# при ресайзе WKWebView показывает предыдущие кадры. Смещение подобрано по замерам smoke_macos.py
+REGION_DELAY = float(os.getenv("KODDI_REGION_DELAY", "34")) / 1000.0
 # нативное стекло под блоками страницы, которые остаются в главном виде (поле ввода)
 MAX_REGIONS = 8
 
@@ -278,6 +277,38 @@ class RegionGlass:
         for view in self.views.values():
             content.addSubview_positioned_relativeTo_(view, 1 if above else -1, web)
 
+    def _ensure_content(self, view) -> None:
+        """Веб-вид внутри стекла должен оставаться его contentView и занимать всю рамку (Qt мог вернуть стартовые координаты)."""
+        if self.content is None:
+            return
+        from AppKit import NSViewHeightSizable, NSViewWidthSizable
+
+        subviews = view.subviews()
+        if not subviews:
+            return
+        glass = subviews[0]
+        inner = self.content()
+        if inner is None:
+            return
+        if glass.contentView() != inner:
+            glass.setContentView_(inner)
+        inner.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
+        bounds = glass.bounds()
+        if inner.frame() != bounds:
+            inner.setFrame_(bounds)
+
+    def restore(self) -> None:
+        """После возврата окна из фона восстанавливаем порядок слоёв и рамку содержимого видимых плиток."""
+        if not self.views:
+            return
+        content = self.container()
+        web = self.anchor(content)
+        for view in self.views.values():
+            if view.isHidden():
+                continue
+            content.addSubview_positioned_relativeTo_(view, 1 if self.above else -1, web)
+            self._ensure_content(view)
+
     def _page_size(self, content, size):
         """Размер страницы в момент, когда она измерила рамки: по нему пересчитываются координаты, а не по сегодняшнему размеру окна."""
         if size and size[0] >= 1 and size[1] >= 1:
@@ -352,7 +383,9 @@ class RegionGlass:
             if model is None or model["fly"] or key in self.flights:
                 continue
             x, y, w, h = self._predicted(key, float(bounds.width), float(bounds.height))
-            view.setFrame_(NSMakeRect(x, y if flipped else float(bounds.height) - y - h, w, h))
+            frame = NSMakeRect(x, y if flipped else float(bounds.height) - y - h, w, h)
+            if frame != view.frame():
+                view.setFrame_(frame)
 
     def _follow(self) -> None:
         """Пока отставший размер догоняет окно, стекло обновляется само: событий окна уже может не быть."""
@@ -361,7 +394,7 @@ class RegionGlass:
         if self._follow_timer is None:
             self._follow_timer = QTimer()
             self._follow_timer.setTimerType(self._follow_timer.timerType().PreciseTimer)
-            self._follow_timer.setInterval(4)
+            self._follow_timer.setInterval(8)
             self._follow_timer.timeout.connect(self._tick)
         if not self._follow_timer.isActive():
             self._follow_timer.start()
@@ -414,6 +447,7 @@ class RegionGlass:
                 px, py, pw, ph = self._predicted(key, live.width, live.height)
                 frame = NSMakeRect(px, py if flipped else live.height - py - ph, pw, ph)
             view = self.views.get(key)
+            was_hidden = False
             if view is None:
                 # стекло лежит в простой подложке: двигается подложка, а само стекло при движении не перерисовывается
                 view = NSView.alloc().initWithFrame_(frame)
@@ -426,7 +460,11 @@ class RegionGlass:
                 content.addSubview_positioned_relativeTo_(view, 1 if self.above else -1, web)
                 self.views[key] = view
                 dress(glass, self.theme())
+            else:
+                was_hidden = bool(view.isHidden()) or view.superview() is None
             view.setHidden_(False)
+            if was_hidden:
+                content.addSubview_positioned_relativeTo_(view, 1 if self.above else -1, web)
             self._fade(key, view, item)
             if flight:
                 view.layer().removeAllAnimations()
@@ -436,6 +474,7 @@ class RegionGlass:
                 frame = frame_of(start)
             view.setFrame_(frame)
             view.subviews()[0].setCornerRadius_(float(item.get("r", 20)))
+            self._ensure_content(view)
             if target:
                 if ms > 0:
                     _animate_frame(view, frame_of(target), ms, curve)

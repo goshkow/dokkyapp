@@ -11,6 +11,25 @@ import re
 from typing import Any, NamedTuple
 
 
+_READ_ONLY = re.compile(
+    r"(?:(?:пожалуйста|пока|просто|please|сейчас|тут|вообще)\s+)*"
+    r"(?:(?:только|лишь) (?:анализ|исследование|рекомендации|посмотри|проанализируй|объясни)"
+    r"|(?:ничего не (?:меняй|изменяй|правь|трогай)|не (?:меняй|изменяй|правь|трогай) (?:ничего|код|файлы))"
+    r"(?: в (?:коде|проекте|файлах|репозитории))?"
+    r"|без (?:изменений|правок)(?: (?:кода|файлов|в коде|в проекте))?"
+    r"|read[- ]only|(?:analysis|research|review) only|only (?:analy[sz]e|review|research)"
+    r"|(?:do not|don't|don’t) (?:edit|modify|change|touch) (?:any files|files|anything|the code|code)"
+    r"|no (?:code )?(?:edits|changes))",
+    re.I,
+)
+
+
+def explicit_read_only(request: str) -> bool:
+    """Сужаем права только по отдельному явному указанию, без цитат и локальных ограничений."""
+    plain = re.sub(r'\x60{3}.*?(?:\x60{3}|\Z)|\x60[^\x60\n]*\x60|«[^»]*»|"[^"\n]*"|“[^”]*”', "…", request, flags=re.S)
+    return any(_READ_ONLY.fullmatch(" ".join(part.split())) for part in re.split(r"[\n,;.!:—]", plain))
+
+
 class Reach(NamedTuple):
     key: str
     label: str  # человеку, в карточке подтверждения

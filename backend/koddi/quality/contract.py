@@ -215,3 +215,43 @@ def cache_put(key: str, value: dict[str, Any]) -> None:
     with db() as conn:
         conn.execute("INSERT INTO quality_cache(cache_key,value_json) VALUES (?,?) ON CONFLICT(cache_key) DO UPDATE SET "
                      "value_json=excluded.value_json,created_at=CURRENT_TIMESTAMP", (key, json.dumps(value, ensure_ascii=False)))
+
+
+def revision_state(root: Path, paths: list[str], expected: str | None) -> str:
+    """Проверяем только известную область. Не читаем внешние пути, огромные файлы или весь проект при открытии."""
+    from koddi.policy.paths import WorkspacePaths
+
+    if not expected or not paths or len(paths) > 200:
+        return "unknown"
+    size = 0
+    try:
+        access = WorkspacePaths(root)
+        for path in paths:
+            target = access.resolve(path)
+            if target.is_file():
+                length = target.stat().st_size
+                size += length
+                if length > MAX_HASHED_BYTES or size > 8_000_000:
+                    return "unknown"
+            elif target.exists():
+                return "unknown"
+    except (OSError, ValueError, TypeError):
+        return "unknown"
+    return "current" if revision(root, paths) == expected else "stale"
+
+
+def mark_latest(root: Path, runs: list[dict]) -> None:
+    seen = set()
+    states = {}
+    for run in runs:
+        if run["gate"] in seen:
+            continue
+        seen.add(run["gate"])
+        paths = run.get("checker", {}).get("revision_paths")
+        if not paths or not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            run["freshness"] = "unknown"
+            continue
+        key = (tuple(paths), run.get("source_revision"))
+        if key not in states:
+            states[key] = revision_state(root, paths, key[1])
+        run["freshness"] = states[key]

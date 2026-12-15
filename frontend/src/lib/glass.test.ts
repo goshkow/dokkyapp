@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { glassPreferred, nextFade, sameFlightTarget, setGlassEnabled, tailCurve } from './glass';
+import { glassPreferred, nextFade, resendGlass, sameFlightTarget, setGlassEnabled, tailCurve } from './glass';
 
 const cubic = (a: number, b: number, t: number) => 3 * a * t * (1 - t) ** 2 + 3 * b * t ** 2 * (1 - t) + t ** 3;
 function ease(curve: number[], t: number): number {
@@ -157,5 +157,23 @@ describe('цель перелёта стекла', () => {
   it('настоящая смена цели запускает его заново', () => {
     expect(sameFlightTarget(box, { ...box, y: 740 })).toBe(false);
     expect(sameFlightTarget(box, { ...box, w: 140 })).toBe(false);
+  });
+
+  it('resendGlass повторно отправляет неизменённые рамки после возврата в окно', () => {
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+    document.documentElement.classList.add('glass-capable');
+    const node = document.createElement('div');
+    node.dataset.glass = 'composer';
+    document.body.append(node);
+    node.checkVisibility = () => true;
+    node.getAnimations = () => [];
+    node.getBoundingClientRect = () => ({ left: 100, top: 700, width: 600, height: 56 }) as DOMRect;
+    const packets: Array<{ regions: Array<Record<string, unknown>> }> = [];
+    window.koddiWindowBridge = { setGlass: (payload: string) => packets.push(JSON.parse(payload)) } as unknown as NonNullable<typeof window.koddiWindowBridge>;
+    setGlassEnabled(true, false);
+    const count = packets.length;
+    resendGlass();
+    expect(packets.length).toBe(count + 1);
+    expect(packets.at(-1)!.regions).toContainEqual(expect.objectContaining({ id: 'composer', x: 100, y: 700, w: 600, h: 56 }));
   });
 });

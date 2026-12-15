@@ -9,4 +9,8 @@ square-pen.svg is a redrawn version of the Lucide icon of the same name.
 
 message-circle-dashed.svg (the private chat mask) is drawn for Dokky.
 
+drag.svg, columns.svg and user-plus.svg are drawn for Dokky and copied from design/icons/svg.
+
+nav-*.svg (sections and modes) are drawn for Dokky and copied from design/icons/svg by scripts/build_icon_pack.py.
+
 All SVG files here are also inlined into ../icon-pack.css. After adding or changing a file run scripts/build_icon_pack.py.

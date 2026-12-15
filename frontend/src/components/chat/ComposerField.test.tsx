@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ running: false, recording: false, menu: false, suggest: null as unknown, suggestCount: 0 }));
+const state = vi.hoisted(() => ({ running: false, recording: false, menu: false, cleared: 0, suggest: null as unknown, suggestCount: 0 }));
 const actions = vi.hoisted(() => ({ stop: vi.fn(), sendOrStop: vi.fn(), cancelVoice: vi.fn(), send: vi.fn(), setText: vi.fn(), report: vi.fn(), queue: vi.fn(), interrupt: vi.fn() }));
 vi.mock('../../lib/bridge', () => ({ announceComposerFocus: vi.fn() }));
 vi.mock('../../state/chatCore', () => ({ useChat: (select: (s: unknown) => unknown) => select({ running: state.running, stopping: false }) }));
@@ -12,7 +12,7 @@ vi.mock('../../state/field', () => ({
   fieldActions: new Proxy(actions, { get: (target, key: string) => target[key as keyof typeof target] ?? vi.fn() }),
   uploadFromField: vi.fn(),
   voiceMeter: { get: () => ({ levels: [] }) },
-  useField: (select: (s: unknown) => unknown) => select({ text: '', hasFiles: false, recording: state.recording, transcribing: false, focus: 0 }),
+  useField: (select: (s: unknown) => unknown) => select({ text: '', cleared: state.cleared, hasFiles: false, recording: state.recording, transcribing: false, focus: 0 }),
   useFieldHost: (select: (s: unknown) => unknown) => select({ menu: state.menu, suggest: state.suggest, suggestCount: state.suggestCount, place: 0, placeAt: 0 }),
 }));
 vi.mock('./VoiceWave', () => ({ VoiceWave: () => null }));
@@ -24,7 +24,7 @@ import { ComposerField } from './ComposerField';
 // jsdom без ResizeObserver: поле им только пересчитывает переносы
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); Object.assign(state, { running: false, recording: false, menu: false, suggest: null, suggestCount: 0 }); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); Object.assign(state, { running: false, recording: false, menu: false, cleared: 0, suggest: null, suggestCount: 0 }); });
 
 const escape = (init: KeyboardEventInit = {}) => {
   const { container } = render(<ComposerField />);
@@ -154,6 +154,21 @@ describe('подсказки в поле', () => {
 
 describe('кнопки поля, пока агент работает', () => {
   const visible = (container: HTMLElement) => [...container.querySelectorAll('button')].filter((button) => !button.hidden).map((button) => button.id);
+
+  it('быстрый ввод и отправка в одном обновлении зеркала очищают поле', () => {
+    state.running = true;
+    const { container, rerender } = render(<ComposerField />);
+    const field = container.querySelector('textarea')!;
+    fireEvent.change(field, { target: { value: 'Сделай ещё' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(actions.interrupt).toHaveBeenCalledTimes(1);
+    state.cleared++;
+    rerender(<ComposerField />);
+    expect(field.value).toBe('');
+    fireEvent.change(field, { target: { value: 'Следующее сообщение' } });
+    rerender(<ComposerField />);
+    expect(field.value).toBe('Следующее сообщение');
+  });
 
   it('без текста справа голос и остановка', () => {
     state.running = true;

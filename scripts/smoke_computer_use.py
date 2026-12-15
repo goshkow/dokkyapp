@@ -43,9 +43,9 @@ def smoke(output: Path) -> dict:
         checks.append("list_windows")
         preferred = [w for w in usable if w.get("app_name") in {"Finder", "Explorer", "File Explorer"}]
         window = (preferred or usable)[0]
-        session = call(["session", "start", "--name=dokky-smoke", "--cursor"])["session_id"]
+        session = call(["session", "start", "--name=dokky-smoke"])["session_id"]
         try:
-            call(["--session", session, "cursor-overlay", "enable", f"--label={service.CURSOR_LABEL}", f"--accent={service.CURSOR_ACCENT}"])
+            call(service.cursor_command(session))
             checks.append("cursor_overlay")
             snapshot = call(["--session", session, "snapshot", f"--window-id={window['id']}", "--interactive-only"], timeout=35)
             assert snapshot["snapshot_id"] and snapshot["ref_count"] >= 0
