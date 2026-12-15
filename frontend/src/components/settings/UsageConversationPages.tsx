@@ -1,7 +1,7 @@
 import { cloudPath, patch } from '../../lib/api';
 import { setCloudPreferences } from '../../state/cloudPrefs';
 import { useData } from '../../state/data';
-import { OptionCards, Pick, Remote, Section, type Say } from './parts';
+import { OptionCards, Pick, Remote, Row, Section, type Say } from './parts';
 import { ServerMemory, TelegramSync } from './ServerMemory';
 
 interface Preferences { detail?: string; sources?: string; layout?: string; memory_enabled?: boolean; default_model?: string }
@@ -23,8 +23,15 @@ function SourcesSample({ mode }: { mode: 'both' | 'inline' | 'end' | 'none' }) {
 }
 
 export function ConversationPage({ say }: { say: Say }) {
-  const models = useData((s) => s.account?.bootstrap?.models ?? []);
-  const chatModels = models.filter((model) => (model.roles ?? []).includes('chat'));
+  const account = useData((s) => s.account);
+  if (!account?.authenticated) {
+    return (
+      <Section title="Ответы">
+        <Row title="Вход в Докки" detail="Чтобы настроить ответы и память Докки, войдите в разделе «Аккаунт»." />
+      </Section>
+    );
+  }
+  const chatModels = (account.bootstrap?.models ?? []).filter((model) => (model.roles ?? []).includes('chat'));
   return (
     <Remote<Preferences> path={cloudPath('preferences')} retryKey="conversation">
       {(value) => {
