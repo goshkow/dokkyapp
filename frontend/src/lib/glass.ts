@@ -276,6 +276,7 @@ function watch(): void {
   addEventListener('resize', kickGlass);
   addEventListener('focus', wake);
   addEventListener('pageshow', wake);
+  addEventListener('koddi:glass-wake', wake);
   document.addEventListener('visibilitychange', wake);
   addEventListener('koddi:window-active', (event) => { if ((event as CustomEvent<boolean>).detail) wake(); });
   for (const type of ['transitionstart', 'transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel', 'pointerdown', 'keydown', 'scroll']) document.addEventListener(type, kickGlass, true);

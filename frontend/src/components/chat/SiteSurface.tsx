@@ -465,6 +465,7 @@ export function SiteSurface({ shown }: { shown: boolean }) {
     window.addEventListener('resize', schedule);
     window.addEventListener('focus', resume);
     window.addEventListener('pageshow', resume);
+    window.addEventListener('koddi:glass-wake', resume);
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('koddi:window-active', onActive);
     return () => {
@@ -478,6 +479,7 @@ export function SiteSurface({ shown }: { shown: boolean }) {
       window.removeEventListener('resize', schedule);
       window.removeEventListener('focus', resume);
       window.removeEventListener('pageshow', resume);
+      window.removeEventListener('koddi:glass-wake', resume);
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('koddi:window-active', onActive);
       cancelAnimationFrame(frameId);

@@ -1738,6 +1738,13 @@ class WebHost(QMainWindow):
         self._grow_animation = animation
         animation.start()
 
+    def _wake_glass(self) -> None:
+        if self._quitting or not self.isVisible() or self.isMinimized() or not self.glass or not self.glass.enabled:
+            return
+        # сначала возвращаем слои, затем запрашиваем актуальные рамки без смены фокуса и прочтения чата
+        self._restore_tiles()
+        self.view.page().runJavaScript("window.dispatchEvent(new Event('koddi:glass-wake'))")
+
     def _restore_tiles(self) -> None:
         """После возврата окна из фона восстанавливаем порядок и рамки видимых плиток контента."""
         if self.glass is None or not self.glass.enabled:

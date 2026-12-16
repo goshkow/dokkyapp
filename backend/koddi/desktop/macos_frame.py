@@ -48,6 +48,7 @@ def prepare(widget) -> bool:
     keep_look(widget, window)
     _watch_live_resize(widget, window)
     _watch_fullscreen(widget, window)
+    _watch_glass_wake(widget)
     return True
 
 
@@ -58,6 +59,54 @@ def _ours(notification, widget) -> bool:
         return bool(notification.object() is not None and current is not None and notification.object().isEqual_(current))
     except Exception:  # noqa: BLE001
         return False
+
+
+def _watch_glass_wake(widget) -> None:
+    """Возврат видимости без смены фокуса тоже требует нового замера страницы."""
+    if widget.glass is None or getattr(widget, "_mac_wake_observers", None):
+        return
+    from AppKit import (
+        NSApplicationDidUnhideNotification,
+        NSNotificationCenter,
+        NSWindowDidChangeOcclusionStateNotification,
+        NSWindowDidDeminiaturizeNotification,
+        NSWindowOcclusionStateVisible,
+        NSWorkspace,
+        NSWorkspaceDidWakeNotification,
+        NSWorkspaceScreensDidWakeNotification,
+        NSWorkspaceSessionDidBecomeActiveNotification,
+    )
+    from Foundation import NSOperationQueue
+    from PySide6.QtCore import QTimer
+
+    # AppKit и Workspace могут прислать несколько сигналов за один показ окна
+    timer = QTimer(widget)
+    timer.setSingleShot(True)
+    timer.timeout.connect(widget._wake_glass)
+    widget._mac_wake_timer = timer
+
+    def wake(_notification):
+        if not widget._quitting and widget.glass.enabled:
+            timer.start(50)
+
+    def shown(notification):
+        if _ours(notification, widget) and notification.object().occlusionState() & NSWindowOcclusionStateVisible:
+            wake(notification)
+
+    center = NSNotificationCenter.defaultCenter()
+    workspace = NSWorkspace.sharedWorkspace().notificationCenter()
+    queue = NSOperationQueue.mainQueue()
+    widget._mac_wake_observers = [
+        (source, source.addObserverForName_object_queue_usingBlock_(name, None, queue, handler))
+        for source, name, handler in (
+            (center, NSWindowDidChangeOcclusionStateNotification, shown),
+            (center, NSWindowDidDeminiaturizeNotification, shown),
+            (center, NSApplicationDidUnhideNotification, wake),
+            (workspace, NSWorkspaceDidWakeNotification, wake),
+            (workspace, NSWorkspaceScreensDidWakeNotification, wake),
+            (workspace, NSWorkspaceSessionDidBecomeActiveNotification, wake),
+        )
+    ]
 
 
 def _watch_fullscreen(widget, window) -> None:
@@ -166,6 +215,13 @@ def detach(widget) -> None:
 
     for observer in (getattr(widget, "_mac_live_observers", None) or []) + (getattr(widget, "_mac_fullscreen_observers", None) or []):
         NSNotificationCenter.defaultCenter().removeObserver_(observer)
+    for source, observer in getattr(widget, "_mac_wake_observers", ()):
+        source.removeObserver_(observer)
+    widget._mac_wake_observers = []
+    if timer := getattr(widget, "_mac_wake_timer", None):
+        timer.stop()
+        timer.deleteLater()
+        widget._mac_wake_timer = None
     widget._mac_live_observers = None
     widget._mac_fullscreen_observers = None
 

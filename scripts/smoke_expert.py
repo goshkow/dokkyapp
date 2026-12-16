@@ -24,8 +24,13 @@ def exercise():
     ])
     api.extra["/api/dokky/cloud/subscription"] = lambda *_: {**account.subscription(), "code_expert": "available"}
     api.extra["/api/dokky/cloud/code/news"] = lambda *_: {"news": {
-        "revision": "expert1", "title": "В Докки Code появился Эксперт",
-        "body": "На тарифах Ultra и Atlas доступен новый режим. Более мощная модель анализирует задачу, составляет план и проверяет результат. До трёх исполнителей могут одновременно писать код и запускать проверки. Выберите «Эксперт» в меню режимов у поля ввода.",
+        "revision": "expert1", "title": "Что нового в Докки Code", "cover": "expert",
+        "body": (
+            "- <b>Эксперт</b> - более мощная модель разбирает задачу, составляет план и проверяет результат.\n"
+            "- <b>До трёх исполнителей</b> - параллельно работают над разными частями задачи. Их чаты можно открыть под основной беседой.\n"
+            "- <b>Как включить</b> - выберите «Эксперт» у поля ввода. Режим доступен на тарифах Ultra и Atlas.\n"
+            "- <b>Atlas без лимита на 5 часов</b> - в режиме разработки расходуется только общий баланс подписки."
+        ),
     }}
     original = api.extra["/api/chats/1/messages"]("", "", {}, {})
     original[0]["content"] = "Исправь зависание при возврате из фона"
@@ -40,7 +45,14 @@ def exercise():
     with browser_page(api, viewport=(1250, 800)) as page:
         page.set_default_timeout(5000)
         page.wait_for_selector(".code-news[open]")
+        page.wait_for_function("document.querySelector('.code-news-banner')?.naturalWidth > 0")
+        assert page.locator(".code-news strong").count() == 4
         capture(page, "news")
+        page.set_viewport_size({"width": 390, "height": 520})
+        assert page.locator(".code-news-scroll").evaluate("e => e.scrollWidth <= e.clientWidth && e.scrollHeight > e.clientHeight")
+        assert page.locator(".code-news-accept").evaluate("e => e.getBoundingClientRect().bottom <= innerHeight")
+        capture(page, "news-small")
+        page.set_viewport_size({"width": 1250, "height": 800})
         page.click(".code-news-accept")
         open_chat(page, "Возврат из фона")
         page.click(".executor-toggle")

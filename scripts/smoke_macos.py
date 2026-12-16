@@ -656,6 +656,35 @@ def main():
                 return true;
             })()""", bool, clicked, "тестовый чат")
 
+        def screen_wake():
+            from AppKit import NSWorkspace, NSWorkspaceScreensDidWakeNotification
+
+            def check(ok):
+                assert ok, "не получено событие восстановления стекла"
+                after_site("пробуждение без активации")
+
+            def detach(_):
+                # теряем нативный слой при неизменной рамке страницы, без смены фокуса
+                tile = host.tiles["composer"]
+                tile.regions.views["composer"].removeFromSuperview()
+                workspace = NSWorkspace.sharedWorkspace()
+                workspace.notificationCenter().postNotificationName_object_(NSWorkspaceScreensDidWakeNotification, workspace)
+                QTimer.singleShot(900, lambda: host.view.page().runJavaScript("window.__glassWake === true", guarded(check)))
+
+            host.view.page().runJavaScript(
+                "window.addEventListener('koddi:glass-wake', () => window.__glassWake = true, {once:true})",
+                guarded(detach),
+            )
+
+        def hidden_window():
+            host.hide()
+
+            def show_again():
+                host.show()
+                QTimer.singleShot(1200, guarded(lambda: after_site("показ скрытого окна")))
+
+            QTimer.singleShot(1900, guarded(show_again))
+
         def background():
             host.showMinimized()
 
@@ -669,7 +698,7 @@ def main():
             QTimer.singleShot(1200, guarded(activate))
 
         steps[:] = [lambda: after_site("домашнее поле"), conversation, resize_sweep,
-                    background, reopen, reopen, lambda: after_site("после ожидания")]
+                    background, hidden_window, screen_wake, reopen, reopen, lambda: after_site("после ожидания")]
     elif "--chat" in sys.argv:
         steps[:] = [modal_over_tiles, menu_preserves_composer, web_fullscreen, resize_sweep, fullscreen_roundtrip, lambda: check_composer("поле после меню", run_steps), pasted_text_roundtrip]
 
