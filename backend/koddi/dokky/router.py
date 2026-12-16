@@ -328,6 +328,7 @@ async def cloud(path: str, request: Request):
             r"library",
             r"artifacts/[\w-]+",
             r"billing/plans",
+            r"code/news",
             r"billing/links/[\w-]+",
         ],
         "POST": [

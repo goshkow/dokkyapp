@@ -6,7 +6,7 @@ import { confirmDialog, notify } from './overlay';
 import { setPanel } from './panels';
 import { view } from './view';
 
-export type Focus = '' | 'diff' | 'files' | 'plan' | 'browser' | 'map' | 'quality';
+export type Focus = '' | 'diff' | 'files' | 'plan' | 'browser' | 'map' | 'quality' | 'executors';
 
 export interface EditorFile {
   projectId: number;

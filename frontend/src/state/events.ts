@@ -26,6 +26,7 @@ const refreshChats = () => {
   }, 300);
 };
 
+let childrenTimer = 0;
 let limitsTimer = 0;
 const refreshLimits = () => {
   clearTimeout(limitsTimer);
@@ -125,6 +126,10 @@ function listen(): void {
   });
   // ход начался или закончился в любом чате: меню показывает крутилку или синюю точку
   for (const kind of ['subagent.started', 'subagent.finished']) source.addEventListener(kind, (event) => {
+    clearTimeout(childrenTimer);
+    childrenTimer = window.setTimeout(() => {
+      if (isDevelopment() && authed()) void loadLocal(false).catch(() => undefined);
+    }, 140);
     window.dispatchEvent(new CustomEvent('dokky-subagents', { detail: chatOf(event) }));
   });
   source.addEventListener('agent.run.state', (event) => {

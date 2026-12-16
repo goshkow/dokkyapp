@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from billing_mock import Billing  # noqa: E402
-from ui_testkit import Api, browser_page  # noqa: E402
+from ui_testkit import WINDOWS_INIT, Api, browser_page  # noqa: E402
 from koddi.skills.catalog import BUILTIN as BUILTIN_SKILLS  # noqa: E402
 
 TURN = {"id": 7, "status": "completed", "created_at": "2026-10-17T10:00:00+00:00", "completed_at": "2026-10-17T10:02:13+00:00", "timeline": []}
@@ -395,6 +395,55 @@ def scenario_permission_modes():
         check(puts[-1] == {"permission_profile": "full", "confirm_full_access": True, "project_id": 1}, f"полный доступ с подтверждением: {puts[-1]}")
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
+def scenario_turn_result():
+    """Сводка использует карточку панели, не участвует в перестановке блоков и не обрезает проверки."""
+    api = development_api()
+    result = {"files": 1, "checks": [{"name": "pytest", "status": "passed"}], "screens": [], "freshness": "current"}
+    api.extra["/api/chats/1/turns/7/result"] = lambda *_: result
+    with browser_page(api, viewport=(1280, 660)) as page:
+        page.wait_for_timeout(1200)
+        open_chat(page)
+        card = page.locator("#card-result")
+        card.wait_for()
+        head = card.locator(".card-head")
+        check(card.get_attribute("data-card") is None, "сводка попала в порядок блоков")
+        check(card.locator(".turn-check .positive").inner_text() == "Пройдена", "успешная проверка")
+        check(card.evaluate("""n => {
+          const other = document.querySelector('#card-environment');
+          const [a,b] = [...n.querySelectorAll('.turn-action')].map(el => el.getBoundingClientRect());
+          return n.offsetWidth === other.offsetWidth && getComputedStyle(n).backgroundColor === getComputedStyle(other).backgroundColor
+            && a.width === b.width && a.bottom <= b.top && b.height >= 30 && b.width > n.offsetWidth * .85;
+        }"""), "карточка или строки действий не выровнены")
+        head.press("Enter")
+        check(card.locator(".card-body").evaluate("n => n.inert"), "действия свёрнутого блока остались доступны")
+        head.press("Space")
+        page.wait_for_timeout(500)
+        for label, target in (("Изменённые файлы", "diff"), ("Качество и проверки", "quality")):
+            card.get_by_role("button", name=label).click()
+            page.wait_for_selector(f"#inspector-{target}.open")
+            check(not card.count(), "сводка перекрывает выбранный раздел")
+            page.locator(f"#inspector-{target} .card-head").click()
+            card.wait_for()
+            page.wait_for_timeout(500)
+        result.update(freshness="stale", screens=[{"name": "Макет" * 20, "status": "failed", "freshness": "current"}])
+        page.evaluate("window.dispatchEvent(new Event('dokky-map-updated'))")
+        card.get_by_text("Нужен повтор").wait_for()
+        check(not card.locator(".positive").count() and card.locator(".danger").count() == 1, "устаревший или ошибочный результат")
+        check(card.evaluate("n => [...n.querySelectorAll('.turn-check')].every(e => e.scrollWidth <= e.clientWidth+1 && e.getBoundingClientRect().bottom <= n.getBoundingClientRect().bottom+1)"), "длинный результат обрезан")
+        panel = page.locator("#inspector-content")
+        check(panel.evaluate("n => getComputedStyle(n).overflowY === 'auto' && n.scrollHeight > n.clientHeight"), "панель не прокручивается")
+        panel.hover()
+        page.mouse.wheel(0, 2400)
+        page.wait_for_function("() => document.querySelector('.panel-setup-open').getBoundingClientRect().bottom <= innerHeight")
+        page.locator(".panel-setup-open").click()
+        page.locator(".panel-setup-done").click()
+        card.wait_for()
+        result.update(files=0, checks=[], screens=[])
+        page.evaluate("window.dispatchEvent(new Event('dokky-map-updated'))")
+        card.wait_for(state="detached")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
 def scenario_inspector():
     api = development_api()
     api.extra["/api/chats/1/subagents"] = lambda *_: {"agents": [
@@ -703,6 +752,55 @@ def scenario_cloud():
         check(page.locator(".work-progress-entry").count() == 2, "этапы работы")
         check(page.locator(".cloud-sources .ai-source-card").count() == 1, "источники ответа")
         check(page.locator(".message-file-tile").count() == 1, "файл ответа")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
+def scenario_history_anchor():
+    api = cloud_api()
+
+    def messages(_method, _path, _body, query):
+        older = "cursor" in query
+        items = []
+        for i in range(5) if older else range(5, 25):
+            for role, lines in (("user", 22 if older else 1), ("assistant", 7)):
+                items.append({
+                    "id": f"msg_{i}_{role}", "role": role, "content": "\n".join(f"Строка {j}" for j in range(lines)),
+                    "created_at": "2026-10-17T10:00:00+00:00", "status": "completed",
+                    "attachments": [], "artifacts": [], "activity": [], "citations": [],
+                })
+        return {"items": items, "next_cursor": None if older else "older"}
+
+    api.extra["/api/dokky/cloud/chats/chat_1/messages"] = messages
+    with browser_page(api) as page:
+        page.wait_for_selector("#main[data-home] .home-word")
+        page.wait_for_timeout(1300)
+        page.click('.chat-item[title="Машины Атом"]')
+        page.wait_for_selector('[data-message-id="msg_5_user"]', state="attached")
+        page.wait_for_timeout(900)
+        before = page.evaluate("""() => {
+            const feed = document.querySelector('#feed');
+            feed.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+            feed.scrollTop = 320;
+            return document.querySelector('[data-message-id="msg_7_user"]').getBoundingClientRect().top;
+        }""")
+        page.wait_for_selector(".user-copy.folded", state="attached", timeout=5000)
+        page.wait_for_timeout(500)
+        after = page.locator('[data-message-id="msg_7_user"]').evaluate("node => node.getBoundingClientRect().top")
+        check(abs(after - before) <= 2, f"после подгрузки чтение сдвинулось с {before} на {after}")
+        check(page.locator(".user-copy.folded").count() == 5, "свёрнуты все длинные вопросы")
+        button = page.locator(".user-more").last
+        button.click()
+        check(button.get_attribute("aria-expanded") == "true", "длинный вопрос раскрылся")
+        button.click()
+        check(button.get_attribute("aria-expanded") == "false", "длинный вопрос свернулся")
+        field = page.locator("#prompt")
+        single = field.evaluate("node => node.clientHeight")
+        field.fill("Строка\n" * 20)
+        page.wait_for_selector('[data-field="live"][data-multiline="true"]')
+        check(field.evaluate("node => node.clientHeight") == 180, "ограничение высоты поля")
+        field.fill("снова одна строка")
+        page.wait_for_selector('[data-field="live"][data-multiline="false"]')
+        check(field.evaluate("node => node.clientHeight") == single, "высота после удаления текста")
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
@@ -1760,6 +1858,45 @@ def scenario_developer_access():
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
+def scenario_optional_code_window():
+    """Отключение окна на сервере оставляет общий баланс, смена плана возвращает оба лимита."""
+    api, mock = gated_api("ultra", remaining=63, window_used=7)
+    atlas = True
+
+    def subscription(*_):
+        value = mock.subscription()
+        if atlas:
+            value.update(plan="atlas")
+            value["developer"].update(window_hours=None, window_percent=None,
+                                      window_used_percent=None, window_resets_at=None)
+        return value
+
+    def catalog(*_):
+        value = mock.plans()
+        if atlas:
+            value["current"].update(plan="atlas", plan_name="Atlas")
+            value["plans"][-1].update(id="atlas", name="Atlas")
+        return value
+
+    api.extra["/api/dokky/cloud/subscription"] = subscription
+    api.extra["/api/dokky/cloud/billing/plans"] = catalog
+    with browser_page(api) as page:
+        page.wait_for_selector("#account-menu-toggle .usage-percent:has-text('63%')")
+        page.click("#account-menu-toggle")
+        page.wait_for_selector(".account-limits .limit-row:has-text('Подписка')")
+        check(page.locator(".account-limits .limit-row").count() == 1, "лишнее окно в меню Atlas")
+        page.click(".account-menu [role=menuitem]:has-text('Подписка и оплата')")
+        page.wait_for_selector(".billing-limit:has-text('Общее использование'):has-text('63%')")
+        check(page.locator(".billing-limit").count() == 1, "лишнее окно в настройках Atlas")
+        check(not page.locator("[data-testid=usage-notice]").count(), "предупреждение без окна")
+        atlas = False
+        page.click("[data-settings-section=general]")
+        page.click("[data-settings-section=billing]")
+        page.wait_for_selector(".billing-limit:has-text('Разработка · 5 ч'):has-text('80%')")
+        check(page.locator(".billing-limit").count() == 2, "окно Ultra не вернулось")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
 def scenario_usage_hints():
     """Подсказки про остаток: сброс при остатке меньше 10%, улучшение плана при исчерпанном окне (кроме Ultra)."""
     api = cloud_api()
@@ -1926,6 +2063,100 @@ def scenario_skills_menu_and_project_menu():
         page.keyboard.press("Escape")
         page.click(".project-head >> nth=0 >> button[aria-label^='Действия с проектом']")
         page.wait_for_selector("[role=menuitem]:has-text('Убрать из списка')")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
+def scenario_task_and_review_layout():
+    api = development_api()
+    api.runs[2]["summary"] = "Все проверки прошли"
+    api.runs.append(dict(api.runs[1], id="t:6", asking=True, summary="Какую папку выбрать?"))
+    changes = [dict(id=i, turn_id=turn, description=title, status=status, created_at="2026-12-15T17:35:12Z", diff=DIFF)
+               for i, turn, title, status in [(4, 17, "Файл" * 50, "applied"), (3, 17, "Второй файл", "applied"),
+                                               (2, 16, "Отмена", "rolled_back"), (1, None, "Изменение", "applied")]]
+    api.extra["/api/changes"] = lambda *_: changes
+    with browser_page(api, viewport=(975, 865)) as page:
+        page.wait_for_timeout(1200)
+        page.click("[aria-label='Задачи']")
+        page.wait_for_selector(".task-card[data-status=waiting]")
+        check("1 ждёт ответа" in page.locator(".page-content").inner_text(), "подпись ожидания")
+        notes = page.locator(".task-note").evaluate_all("els => Object.fromEntries(els.map(e => [e.closest('article').dataset.status, getComputedStyle(e).color]))")
+        check(notes["failed"] not in (notes["completed"], notes["waiting"]), "обычные сообщения показаны как ошибка")
+        check(page.locator(".task-tabs button").evaluate_all("els => new Set(els.map(e => e.offsetTop)).size === 1"), "последняя вкладка осталась одна в новой строке")
+        page.click("[data-tab=waiting]")
+        check(page.locator(".task-card").count() == 1, "фильтр ожидающих задач")
+        page.click("#side-more")
+        page.click("[aria-label='Проверка изменений']")
+        page.wait_for_selector(".review-turn")
+        check(page.locator(".review-turn").count() == 3, "группировка по ходу")
+        check(page.locator(".review-turn > header button").count() == 1, "лишний откат хода")
+        check(page.locator(".review-reverted").is_visible(), "нет отметки отмены")
+        for i in range(2):
+            entry = page.locator(".review-file").nth(i)
+            entry.locator("summary").click()
+            entry.locator(".code-diff").wait_for()
+        check(page.locator(".review-file .code-diff").evaluate_all("els => new Set(els.map(e => e.id)).size === 2"), "повтор id у сравнений")
+        for width in (975, 1260):
+            page.set_viewport_size({"width": width, "height": 840})
+            page.wait_for_timeout(500)
+            check(page.locator(".page-body").evaluate("n => n.scrollWidth <= n.clientWidth + 1"), "история изменений шире страницы")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
+def scenario_browser_comparison():
+    api = development_api()
+    url = "https://example.test/preview"
+    api.extra["/api/browser/live"] = lambda *_: [dict(session_id=5, project_id=1, url=url, title="Макет")]
+    api.extra["/api/browser/5/input"] = lambda *_: dict(ok=True, selector="#main > " + "section > " * 16 + "button")
+    frame = '<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844"><rect width="100%" height="100%" fill="white"/></svg>'
+    with browser_page(api, viewport=(1050, 710)) as page:
+        page.route("**/api/browser/5/frame.jpg", lambda r: r.fulfill(
+            content_type="image/svg+xml", body=frame,
+            headers={"x-browser-size": "390x844", "x-browser-device": "phone", "x-browser-url": url}))
+        open_chat(page)
+        page.click("#inspector-browser .card-head")
+        page.wait_for_selector(".browser-frame")
+        page.wait_for_timeout(600)
+        page.click("[aria-label='Выбрать элемент']")
+        page.click(".browser-frame")
+        page.wait_for_selector(".browser-selector code")
+        check(page.locator(".browser-selector").evaluate("n => n.scrollWidth <= n.clientWidth && n.title.endsWith('button')"), "селектор или его кнопка обрезаны")
+        page.click("[aria-label='Сравнить до и после']")
+        slider = page.locator(".browser-comparison input")
+        slider.press("ArrowRight")
+        check(slider.input_value() == "51", "граница не управляется с клавиатуры")
+        page.wait_for_timeout(400)
+        check(page.locator(".browser-view").evaluate("""n => {
+          const box = s => n.querySelector(s).getBoundingClientRect();
+          const frame = box('.browser-frame'), photo = box('canvas'), edge = box('.browser-snapshot span');
+          return n.scrollWidth <= n.clientWidth && frame.height > 0 && frame.bottom <= n.getBoundingClientRect().bottom + 1
+            && Math.abs(photo.top - frame.top) <= 1 && Math.abs(photo.width - frame.width) <= 1
+            && Math.abs(edge.left + edge.width / 2 - frame.left - frame.width * .51) <= 1;
+        }"""), "не совпадают снимок и граница сравнения или обрезан экран")
+        page.click("[aria-label='Сравнить до и после']")
+        check(page.locator(".browser-selector").is_visible(), "после сравнения потерян селектор")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
+
+
+def scenario_settings_project_retry():
+    api = development_api()
+    for path, response in (("skills", {"skills": []}), ("architecture", {"policy": None}), ("qa-commands", {"commands": []})):
+        api.extra[f"/api/projects/1/{path}"] = lambda *_, response=response: response
+    knowledge = {}
+    api.extra["/api/projects/1/knowledge"] = lambda *_: knowledge
+    api.extra["/api/computer/status"] = lambda *_: {"enabled": True, "ok": True, "can_restart_elevated": True}
+    with browser_page(api, viewport=(960, 730)) as page:
+        open_chat(page)
+        page.click("#connection-badge .account-name")
+        page.click("[data-settings-section=development]")
+        retry = page.locator(".pref-row[data-setting='Не удалось загрузить настройки проекта']")
+        retry.wait_for()
+        check(page.locator(".pref-textarea").first.is_visible(), "неполные данные скрыли настройки")
+        knowledge.update(location="app", notes=[], folder=None)
+        retry.locator("button").click()
+        page.wait_for_selector(".pref-row[data-setting='Заметок']")
+        check(not retry.count(), "ошибка осталась после загрузки")
+        row = page.locator(".pref-row[data-setting='Окна с правами администратора']")
+        check(row.evaluate("n => n.querySelector('button').getBoundingClientRect().top >= n.querySelector('.pref-label').getBoundingClientRect().bottom"), "кнопка сжимает пояснение")
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
@@ -2436,18 +2667,100 @@ def scenario_home_light():
         check(page.locator(".home-light,.home-glow:visible").count() == 0, "анимация при уменьшенном движении")
 
 
+def scenario_large_text_controls():
+    """В минимальном окне с крупным шрифтом видны режимы, вкладки и текущая опция списка."""
+    api = development_api()
+    api.settings.update(text_size=20, theme="light", ui_motion="reduced", permission_profile="trusted", coding_reasoning_mode="expert")
+    api.extra["/api/chats/1/coding-session"] = lambda *_: {"reasoning_mode": "expert", "version": 1}
+    api.runs.append(dict(api.runs[1], id="t:6", asking=True, summary="Какую папку выбрать?"))
+    with browser_page(api, viewport=(960, 640), init_script=WINDOWS_INIT) as page:
+        page.wait_for_selector("#prompt")
+        open_chat(page)
+        bar = page.locator(".composer-toolbar")
+        bar.locator(".select-trigger .expert-label").wait_for()
+        check(bar.locator(".select-trigger > span").evaluate_all(
+            "els => els.length === 2 && els.every(el => el.clientWidth && el.scrollWidth <= el.clientWidth + 1)"
+        ), "подписи разрешений или режима не помещаются")
+        check("demo-app" in bar.locator("#workspace-selector").get_attribute("title"), "нет подсказки с названием проекта")
+        page.click("#connection-badge .account-name")
+        size = page.locator('[data-setting="Размер текста"] .select-trigger')
+        size.click()
+        menu = page.locator(".select-menu")
+        menu.wait_for()
+        check(menu.locator('[aria-selected="true"] .select-check:visible').count() == 1, "нет отметки выбранной опции")
+        for key, wanted in [(None, "20 px"), ("Home", "8 px"), ("End", "20 px"), ("ArrowDown", "8 px"), ("ArrowUp", "20 px")]:
+            if key:
+                page.keyboard.press(key)
+            state = menu.evaluate("""el => {
+                const b = el.getBoundingClientRect(), f = document.activeElement, r = f.getBoundingClientRect();
+                return [f.textContent, el.contains(f) && r.top >= b.top && r.bottom <= b.bottom];
+            }""")
+            check(state == [wanted, True], f"фокус в списке после {key}: {state}")
+        page.keyboard.press("Escape")
+        check(size.evaluate("el => el === document.activeElement"), "фокус не вернулся в настройки")
+        page.emulate_media(forced_colors="active")
+        check(page.locator('.pref-widths [aria-pressed="true"]').evaluate(
+            "el => getComputedStyle(el).backgroundColor !== getComputedStyle(el.parentElement).backgroundColor"
+        ), "выбор ширины чата не виден")
+        page.keyboard.press("Escape")
+        toggle = page.locator("#right .pref-switch")
+        toggle.wait_for()
+        check(toggle.evaluate("""el => getComputedStyle(el).backgroundColor !== getComputedStyle(el, '::after').backgroundColor"""),
+              "в контрастной теме пропал переключатель доступа")
+        page.emulate_media(forced_colors="none")
+        page.click('.side-tile[aria-label="Задачи"]')
+        page.wait_for_selector(".task-card[data-status=waiting]")
+        rows = page.locator(".task-tabs button").evaluate_all("els => Object.values(Object.groupBy(els, el => el.offsetTop)).map(r => r.length)")
+        check(rows == [3, 3], f"вкладки задач при крупном тексте: {rows}")
+        page.click('.side-tile[aria-label="Проекты"]')
+        page.wait_for_selector(".project-row")
+        check("2 проекта" in page.locator(".page-heading").inner_text().splitlines(), "склонение числа проектов")
+        check(not page.errors, str(page.errors))
+
+
+def scenario_selected_controls():
+    """Выбранные кнопки сохраняют контраст при наведении, фокусе и смене выбора."""
+    with browser_page(development_api(), init_script=WINDOWS_INIT) as page:
+        page.click("#connection-badge .account-name")
+        page.wait_for_selector(".pref-segment")
+
+        def check_selected(button):
+            button.hover()
+            button.focus()
+            colors = button.evaluate("""async el => {
+                await Promise.all(el.getAnimations().map(a => a.finished));
+                const style = getComputedStyle(el);
+                return [style.color, style.backgroundColor];
+            }""")
+            check(colors[0] != colors[1] and colors[1] != "rgba(0, 0, 0, 0)",
+                  f"не видно выбранной кнопки {button.get_attribute('aria-label') or button.inner_text()}: {colors}")
+
+        for theme, label in [("dark", "Тёмное"), ("light", "Светлое")]:
+            page.locator('[data-setting="Оформление"] button', has_text=label).click()
+            page.wait_for_selector(f'html[data-theme="{theme}"]')
+            for title in ("Шрифт интерфейса", "Отправка сообщения"):
+                group = page.locator(f'[data-setting="{title}"] .pref-segment')
+                check_selected(group.locator('[aria-pressed="true"]'))
+                other = group.locator('[aria-pressed="false"]')
+                text = other.inner_text()
+                other.click()
+                check_selected(group.get_by_role("button", name=text, exact=True))
+        page.emulate_media(forced_colors="active")
+        selected = page.locator('.pref-segment button[aria-pressed="true"]').first
+        check_selected(selected)
+        check(selected.evaluate("el => getComputedStyle(el).color !== getComputedStyle(el.parentElement.querySelector('[aria-pressed=false]')).color"),
+              "в контрастной теме пропало выделение")
+        page.keyboard.press("Escape")
+        tile = page.locator('.side-tile[aria-label="Проекты"]')
+        tile.click()
+        page.wait_for_selector('.side-tile[aria-current="page"]')
+        check_selected(tile)
+        check(not page.errors, str(page.errors))
+
+
 def scenario_windows_island():
     """В обычной теме Windows меню скруглено и при закрытии целиком уходит за край окна."""
-    init = """
-        document.addEventListener('DOMContentLoaded', () => {
-            document.documentElement.classList.add('desktop-window', 'platform-win', 'role-main');
-            const css = document.createElement('link');
-            css.rel = 'stylesheet';
-            css.href = '/ui/desktop-window.css';
-            document.head.append(css);
-        });
-    """
-    with browser_page(development_api(), viewport=(1100, 720), init_script=init) as page:
+    with browser_page(development_api(), viewport=(1100, 720), init_script=WINDOWS_INIT) as page:
         panel = page.locator(".sidebar-panel")
         panel.wait_for()
         page.wait_for_function("document.querySelector('.sidebar-panel').getBoundingClientRect().left === 8")
@@ -2489,16 +2802,18 @@ def scenario_island_menu_and_panels():
 
 
 SCENARIOS = [
+    scenario_task_and_review_layout, scenario_browser_comparison, scenario_settings_project_retry,
+    scenario_turn_result,
     scenario_home_light,
-    scenario_windows_island,
+    scenario_windows_island, scenario_selected_controls, scenario_large_text_controls,
     scenario_island_menu_and_panels,
     scenario_choose_existing_folder,
     scenario_git_search_palette,
     scenario_update_notice, scenario_update_busy_agent,
     scenario_boot_and_open, scenario_send_stream, scenario_repeated_sends_do_not_leak, scenario_fast_correction, scenario_requests_queue_plan, scenario_agent_questions_and_diff_layout, scenario_permission_modes, scenario_compact_permissions, scenario_inspector, scenario_project_map, scenario_quality_card,
-    scenario_settings_pages_library, scenario_cloud, scenario_cloud_send, scenario_search, scenario_attachments_and_mode,
+    scenario_settings_pages_library, scenario_cloud, scenario_history_anchor, scenario_cloud_send, scenario_search, scenario_attachments_and_mode,
     scenario_computer_thumbnail, scenario_live_stream, scenario_shell_stability, scenario_audit_items,
-    scenario_sidebar_search_reorder, scenario_pin_and_expand, scenario_shell_rules, scenario_motion_rules, scenario_long_chat_list, scenario_tiles_library_media_auth, scenario_par_login, scenario_context_menu_rail_title, scenario_media_files_viewer, scenario_voice_segments, scenario_settings_overhaul, scenario_math_and_map, scenario_developer_access, scenario_usage_hints, scenario_payment_states, scenario_subscription_sync, scenario_skills_menu_and_project_menu, scenario_tasks_automations_skills_pages,
+    scenario_sidebar_search_reorder, scenario_pin_and_expand, scenario_shell_rules, scenario_motion_rules, scenario_long_chat_list, scenario_tiles_library_media_auth, scenario_par_login, scenario_context_menu_rail_title, scenario_media_files_viewer, scenario_voice_segments, scenario_settings_overhaul, scenario_math_and_map, scenario_developer_access, scenario_optional_code_window, scenario_usage_hints, scenario_payment_states, scenario_subscription_sync, scenario_skills_menu_and_project_menu, scenario_tasks_automations_skills_pages,
     scenario_site_surface, scenario_first_run_questions_and_missing_folder, scenario_chat_without_project, scenario_keyboard_and_menus, scenario_nothing_sticks_out,
 ]
 

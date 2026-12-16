@@ -94,7 +94,13 @@ export function QualitySettings({ project, say }: { project: Project | null; say
     Promise.all([
       api<{ commands: QaCommand[] }>(`/api/projects/${project.id}/qa-commands`).then(keep((value) => setCommands(formatCommands(value.commands)))),
       api<{ skills: ProjectSkill[] }>(`/api/projects/${project.id}/skills`).then(keep((value) => setSkills(value.skills))),
-      api<Knowledge>(`/api/projects/${project.id}/knowledge`).then(keep(setKnowledge)),
+      api<Knowledge>(`/api/projects/${project.id}/knowledge`).then(keep((value) => {
+        if (!Array.isArray(value?.notes) || !['app', 'workspace', 'off'].includes(value.location)) {
+          setKnowledge(null);
+          throw new Error('Не удалось получить заметки проекта');
+        }
+        setKnowledge(value);
+      })),
       api<{ policy: Policy | null }>(`/api/projects/${project.id}/architecture`).then(keep((value) => setPolicy(value.policy))),
     ]).catch(keep((reason: Error) => setError(reason.message)));
     return () => { current = false; };

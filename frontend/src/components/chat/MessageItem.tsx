@@ -16,6 +16,8 @@ import { useView } from '../../state/view';
 import { hasReplay } from '../../state/stream';
 import { openSources } from '../../state/viewers';
 import type { Attachment } from '../../state/chatTypes';
+import { ExpertLabel } from '../ui/ExpertLabel';
+import { useChat } from '../../state/chatCore';
 import { ActionGlyph } from '../ui/ActionGlyph';
 import { CloudSources, MessageAttachments, MessageProgress } from './CloudExtras';
 import { AssistantBody, UserBody } from './MessageBody';
@@ -110,6 +112,7 @@ export const MessageItem = memo(function MessageItem({ message, isNew }: { messa
   const metadata = message.metadata ?? {};
   const user = message.role === 'user';
   const running = !user && metadata.status === 'running';
+  const liveExpert = useChat((s) => running && s.coding?.reasoning_mode === 'expert');
   // ответ, который сейчас допечатается (`hasReplay`), не показывает кнопки до конца печати
   const [settled, setSettled] = useState(!running && !hasReplay(String(message.id)));
   const id = String(message.id);
@@ -134,6 +137,7 @@ export const MessageItem = memo(function MessageItem({ message, isNew }: { messa
         <p className="error-detail">Ответ прерван. Повторите запрос.</p>
       ) : caption ? null : message.content || (cloudAssistant && message.attachments?.length) ? (
         <article className={`message ${message.role}${running || !settled ? ' streaming' : ''}`}>
+          {development && !user && (metadata.agent_role === 'expert' || liveExpert) && <div className="expert-byline"><ExpertLabel /></div>}
           {user ? (
             <UserBody content={message.content} />
           ) : (

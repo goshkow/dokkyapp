@@ -17,12 +17,13 @@
 .message-rail-track { width: 26px; max-height: 100%; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; pointer-events: auto; }
 .message-rail-track::-webkit-scrollbar { display: none; }
 .message-rail-tick { display: flex; align-items: center; justify-content: flex-end; width: 26px; height: 13px; padding: 0 4px 0 0; border: 0; border-radius: 0; background: transparent; }
-.message-rail-tick::before { content: ""; width: 11px; height: 2px; border-radius: 2px; background: var(--faint); transition: width 0.16s var(--ease), background-color 0.16s ease; }
-.message-rail-tick.is-active::before { width: 17px; background: var(--text); }
+/* копия того же цвета удлиняет черту с 11 до 17 px без перерасчёта ленты на каждом кадре */
+.message-rail-tick::before { content: ""; width: 11px; height: 2px; border-radius: 2px; color: var(--faint); background: currentColor; box-shadow: 0 0 currentColor; transition: box-shadow 0.16s var(--ease), color 0.16s ease; }
+.message-rail-tick.is-active::before { box-shadow: -6px 0 currentColor; color: var(--text); }
 .message-rail-tick:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
 @media (hover: hover) {
-  .message-rail-tick:hover::before { width: 17px; background: var(--muted); }
-  .message-rail-tick.is-active:hover::before { background: var(--text); }
+  .message-rail-tick:hover::before { box-shadow: -6px 0 currentColor; color: var(--muted); }
+  .message-rail-tick.is-active:hover::before { color: var(--text); }
 }
 .message-rail-card {
   position: absolute;

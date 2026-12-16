@@ -345,6 +345,7 @@ class ToolRunner:
         # инженерный цикл и глубина хода задаёт оркестратор; прямой вызов из интерфейса - без них
         self.ub_workflow = False
         self.quality_depth: str | None = None
+        self.reserve_edits: Callable[[list[str]], str | None] | None = None
         # файлы, которые агент сам положил в индекс: только их можно коммитить без явных путей
         self.agent_staged: set[str] = set()
         # живой вывод команды для ленты и остановка одной команды человеком, без отмены всего хода
@@ -1166,6 +1167,10 @@ class ToolRunner:
         outside = [path for path in canonical if not path.is_relative_to(workspace)]
         if outside and len(canonical) > 1:
             raise ToolError("files outside the project are changed one at a time")
+        if self.reserve_edits:
+            conflict = self.reserve_edits([self._shown(path) for path in canonical])
+            if conflict:
+                return {"ok": False, "error_code": "team_conflict", "error": conflict}
         # файл вне проекта: корень отката - его папка, запись без project_id, путь абсолютный,
         # так существующий откат находит его по снимку и проверяет так же строго
         root = outside[0].parent if outside else workspace
@@ -1295,6 +1300,8 @@ class ToolRunner:
         result = self._commit_files(
             {relative: (before, after)}, args.get("description", "Exact text edit")
         )
+        if not result.get("ok"):
+            return result
         return {
             **result,
             "path": relative,

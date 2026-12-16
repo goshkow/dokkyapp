@@ -1,5 +1,6 @@
 import { Download, ExternalLink, Power, RefreshCw, ShieldAlert, ShieldCheck, Star, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { countLabel } from '../../lib/format';
 import { openExternal } from '../../lib/external';
 import { confirmDialog, guarded, notify } from '../../state/overlay';
 import {
@@ -8,18 +9,11 @@ import {
 } from '../../state/plugins';
 import { Empty, Hint } from './shared';
 
-const plural = (count: number, one: string, few: string, many: string) => {
-  const tail = count % 100;
-  const last = count % 10;
-  const word = tail > 10 && tail < 20 ? many : last === 1 ? one : last >= 2 && last <= 4 ? few : many;
-  return `${count} ${word}`;
-};
-
 export const componentsLine = (counts: { skills: number; commands: number; agents: number; hooks: boolean; mcp: boolean }): string =>
   [
-    counts.skills && plural(counts.skills, 'навык', 'навыка', 'навыков'),
-    counts.commands && plural(counts.commands, 'команда', 'команды', 'команд'),
-    counts.agents && plural(counts.agents, 'агент', 'агента', 'агентов'),
+    counts.skills && countLabel(counts.skills, 'навык', 'навыка', 'навыков'),
+    counts.commands && countLabel(counts.commands, 'команда', 'команды', 'команд'),
+    counts.agents && countLabel(counts.agents, 'агент', 'агента', 'агентов'),
     counts.hooks && 'хуки',
     counts.mcp && 'MCP',
   ].filter(Boolean).join(' · ');

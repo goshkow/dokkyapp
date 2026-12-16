@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, Clock, ListChecks, LoaderCircle, Square } from 'lucide-react';
+import { CircleAlert, CircleCheck, Clock, ListChecks, LoaderCircle, MessageCircleQuestion, Square } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { api } from '../../lib/api';
 import { relativeTime, serverTime } from '../../lib/format';
@@ -56,7 +56,7 @@ export function duration(run: Run): string {
 }
 
 const icon = (status: string) => {
-  if (status === 'waiting') return <CircleAlert aria-hidden="true" />;
+  if (status === 'waiting') return <MessageCircleQuestion aria-hidden="true" />;
   if (status === 'running') return <LoaderCircle className="spin" aria-hidden="true" />;
   if (status === 'queued') return <Clock aria-hidden="true" />;
   if (status === 'failed') return <CircleAlert aria-hidden="true" />;
@@ -90,6 +90,8 @@ export function activityOrder(runs: Run[]): Run[] {
     .sort((a, b) => priority[groupOf(a.status)] - priority[groupOf(b.status)]);
 }
 
+const plural = new Intl.PluralRules('ru');
+
 function TaskList({ runs, tab, onTab, project, onProject, projects, open }: {
   runs: Run[]; tab: Group; onTab: (tab: Group) => void; project: string; onProject: (id: string) => void; projects: Array<{ id: number; name: string }>; open: (run: Run) => void;
 }) {
@@ -103,7 +105,7 @@ function TaskList({ runs, tab, onTab, project, onProject, projects, open }: {
   return (
     <PageRoot
       title="Задачи"
-      subtitle={runs.length ? `${counts.waiting ? `${counts.waiting} ждут ответа, ` : ''}${counts.active} в работе, ${counts.queued} в очереди, ${counts.done} готово${counts.failed ? `, ${counts.failed} с ошибкой` : ''}` : undefined}
+      subtitle={runs.length ? `${counts.waiting ? `${counts.waiting} ${plural.select(counts.waiting) === 'one' ? 'ждёт' : 'ждут'} ответа, ` : ''}${counts.active} в работе, ${counts.queued} в очереди, ${counts.done} готово${counts.failed ? `, ${counts.failed} с ошибкой` : ''}` : undefined}
       commands={projects.length > 1 ? (
         <Select label="Проект" value={project} options={[{ value: '', label: 'Все проекты' }, ...projects.map((item) => ({ value: String(item.id), label: item.name }))]} onChange={onProject} />
       ) : undefined}

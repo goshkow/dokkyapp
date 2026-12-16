@@ -42,6 +42,8 @@ import httpx
 from koddi import __version__
 from koddi.config import app_dir, data_dir, is_packaged_build, launcher_path
 from koddi.dokky.client import ORIGIN
+from koddi.dokky.ingress import ENTRIES, Ingress, ingress_transport
+from koddi.updates.mirrors import LARGE, fastest
 from koddi.storage.db import get_setting, set_setting
 
 LOGGER = logging.getLogger("koddi.updates")
@@ -229,10 +231,10 @@ class Updater:
         self.state.update(values)
         await self._publish()
 
-    def _client(self) -> httpx.AsyncClient:
+    def _client(self, transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
         headers = {"User-Agent": f"Dokky/{__version__} ({platform_id() or 'unknown'})"}
         return httpx.AsyncClient(
-            base_url=ORIGIN, transport=self.transport, headers=headers,
+            base_url=ORIGIN, transport=transport or self.transport or ingress_transport(), headers=headers,
             timeout=httpx.Timeout(20, read=60), follow_redirects=False,
         )
 
@@ -475,43 +477,10 @@ class Updater:
         if offset > entry["size"]:
             partial.unlink()
             offset = 0
-        url = entry["url"]
-        async with self._client() as client:
-            for _redirect in range(3):
-                if offset == entry["size"]:
-                    break
-                headers = {"Range": f"bytes={offset}-"} if offset else {}
-                async with client.stream("GET", url, headers=headers) as response:
-                    if response.status_code in {301, 302, 303, 307, 308}:
-                        location = response.headers.get("location", "")
-                        target_url = urlsplit(location)
-                        # перенаправление только в пределах своего сервера
-                        if target_url.netloc and target_url.netloc != urlsplit(ORIGIN).netloc:
-                            raise UpdateError("Сервер обновлений перенаправил на чужой адрес", "bad_redirect")
-                        url = target_url.path + (f"?{target_url.query}" if target_url.query else "")
-                        continue
-                    if response.status_code == 416:
-                        partial.unlink(missing_ok=True)
-                        offset = 0
-                        continue
-                    if response.status_code == 200:
-                        offset = 0
-                    elif response.status_code != 206:
-                        raise UpdateError("Сервер обновлений не отдал файл, попробуйте позже", "unavailable")
-                    with partial.open("ab" if offset else "wb") as sink:
-                        done = offset
-                        last = 0.0
-                        async for chunk in response.aiter_bytes():
-                            done += len(chunk)
-                            if done > entry["size"]:
-                                raise UpdateError("Файл обновления больше заявленного", "size_mismatch")
-                            sink.write(chunk)
-                            if time.monotonic() - last > 0.25:
-                                last = time.monotonic()
-                                await self._set(progress={"done": done, "total": entry["size"]})
-                    break
-            else:
-                raise UpdateError("Сервер обновлений перенаправляет слишком много раз", "bad_redirect")
+        if offset < entry["size"]:
+            transport = self.transport or ingress_transport()
+            async with self._client(transport) as client:
+                await self._receive(client, entry, partial, isinstance(transport, Ingress))
         if partial.stat().st_size != entry["size"]:
             raise UpdateError("Загрузка прервалась. Повторите, она продолжится с того же места", "incomplete")
         if await asyncio.to_thread(_sha256, partial) != entry["sha256"]:
@@ -519,6 +488,96 @@ class Updater:
             raise UpdateError("Файл обновления повреждён или подменён и удалён. Повторите загрузку", "hash_mismatch")
         os.replace(partial, target)
         return target
+
+    async def _receive(self, client: httpx.AsyncClient, entry: dict, partial: Path, routed: bool) -> None:
+        total = entry["size"]
+        # отдельный бюджет повторов только для GET установщика, без повторов действий пользователя
+        names = list(ENTRIES) if routed else []
+        next_sample = None
+        for attempt in range(max(1, len(names))):
+            offset = partial.stat().st_size if partial.exists() else 0
+            if offset == total:
+                return
+            url = entry["url"]
+            sample = next_sample or await fastest(client, url, names, offset, total)
+            next_sample = None
+            if sample:
+                name, data = sample
+                with partial.open("ab") as sink:
+                    sink.write(data)
+                offset += len(data)
+            else:
+                name = names[0] if names else None
+            if name:
+                names.remove(name)
+            try:
+                next_sample = await self._stream_file(
+                    client, url, name, partial, offset, total, names if attempt == 0 else []
+                )
+                if not next_sample:
+                    return
+            except (httpx.ReadError, httpx.ReadTimeout, httpx.RemoteProtocolError,
+                    httpx.ConnectError, httpx.ConnectTimeout):
+                if not names:
+                    raise
+
+    async def _stream_file(
+        self, client: httpx.AsyncClient, url: str, name: str | None,
+        partial: Path, offset: int, total: int, alternatives: list[str],
+    ) -> tuple[str, bytes] | None:
+        for _redirect in range(3):
+            headers = {"Accept-Encoding": "identity"}
+            if offset:
+                headers["Range"] = f"bytes={offset}-"
+            async with client.stream(
+                "GET", url, headers=headers, timeout=httpx.Timeout(20, connect=4, read=18),
+                extensions={"dokky_entry": name} if name else {},
+            ) as response:
+                if response.status_code in {301, 302, 303, 307, 308}:
+                    target = urlsplit(response.headers.get("location", ""))
+                    if (target.netloc and target.netloc != urlsplit(ORIGIN).netloc) or target.scheme not in ("", "https"):
+                        raise UpdateError("Сервер обновлений перенаправил на чужой адрес", "bad_redirect")
+                    if not target.path.startswith(DOWNLOAD_PREFIX) or "//" in target.path or ".." in target.path:
+                        raise UpdateError("Неожиданный адрес обновления", "bad_redirect")
+                    url = target.path + (f"?{target.query}" if target.query else "")
+                    continue
+                if response.status_code == 416 and offset:
+                    partial.unlink(missing_ok=True)
+                    offset = 0
+                    continue
+                if response.status_code == 200:
+                    offset = 0
+                elif response.status_code == 206:
+                    if response.headers.get("content-range") != f"bytes {offset}-{total - 1}/{total}":
+                        raise httpx.RemoteProtocolError("Сервер отдал другой фрагмент обновления")
+                else:
+                    raise UpdateError("Сервер обновлений не отдал файл, попробуйте позже", "unavailable")
+                with partial.open("ab" if offset else "wb") as sink:
+                    done = offset
+                    last = 0.0
+                    since, baseline = time.monotonic(), done
+                    async for chunk in response.aiter_bytes():
+                        done += len(chunk)
+                        if done > total:
+                            raise UpdateError("Файл обновления больше заявленного", "size_mismatch")
+                        sink.write(chunk)
+                        now = time.monotonic()
+                        if now - last > 0.25:
+                            last = now
+                            await self._set(progress={"done": done, "total": total})
+                        if alternatives and total - done >= LARGE and now - since >= 15:
+                            speed = (done - baseline) / (now - since)
+                            if speed < 256 * 1024:
+                                # не бросаем медленную загрузку, пока не нашли живой путь заметно быстрее
+                                probe = await fastest(client, url, alternatives, done, total)
+                                alternatives = []
+                                if probe and len(probe[1]) > 1.25 * speed * (time.monotonic() - now):
+                                    return probe
+                            since, baseline = now, done
+                    if done < total:
+                        raise httpx.ReadError("Не весь файл получен")
+                return None
+        raise UpdateError("Сервер обновлений перенаправляет слишком много раз", "bad_redirect")
 
     # подготовка новой версии рядом с текущей
     def prepare(self, entry: dict, path: Path) -> dict:

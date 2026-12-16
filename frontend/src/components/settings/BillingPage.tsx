@@ -28,11 +28,11 @@ function UsageSummary() {
       : <div className="settings-loading skeleton" aria-label="Загрузка использования" />}
   </Section>;
   return <div className="billing-usage" aria-label="Использование подписки">
-    <div className="billing-limit" data-setting="Лимит разработки 5 часов">
+    {limits.windowHours != null && <div className="billing-limit" data-setting={`Лимит разработки ${limits.windowHours} ч`}>
       <div><strong>Разработка · {limits.windowHours} ч</strong><span>{limits.windowRemaining == null ? 'Нет данных' : `Осталось ${limits.windowRemaining}%`}</span></div>
       <Meter percent={limits.windowRemaining} low={limits.windowRemaining != null && limits.windowRemaining <= 15} />
       {limits.windowResetsAt && <small>Освободится {date(limits.windowResetsAt, true)}</small>}
-    </div>
+    </div>}
     <div className="billing-limit" data-setting="Общий остаток использования">
       <div><strong>Общее использование</strong><span>{limits.remaining == null ? 'Нет данных' : `Осталось ${limits.remaining}%`}</span></div>
       <Meter percent={limits.remaining} low={limits.remaining != null && limits.remaining <= 15} />

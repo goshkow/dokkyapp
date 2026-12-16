@@ -61,14 +61,14 @@ describe('место блока при перетаскивании', () => {
 describe('порядок блоков правой панели', () => {
   it('отбрасывает неизвестное и повторы, новые блоки ставит рядом с соседями', () => {
     expect(normalizeOrder(undefined)).toEqual([...CARD_ORDER]);
-    expect(normalizeOrder(['plan', 'plan', 'nope', 3, 'diff'])).toEqual(['environment', 'context', 'plan', 'diff', 'files', 'map', 'quality', 'browser']);
+    expect(normalizeOrder(['plan', 'plan', 'nope', 3, 'diff'])).toEqual(['environment', 'context', 'plan', 'executors', 'diff', 'files', 'map', 'quality', 'browser']);
   });
 
   it('ставит блок среди видимых, скрытые остаются на своих местах', () => {
     const order = normalizeOrder([]);
     const visible = (name: CardName) => name !== 'environment' && name !== 'context';
-    expect(placeCard(order, 'plan', 0, visible)).toEqual(['environment', 'context', 'plan', 'diff', 'files', 'map', 'quality', 'browser']);
-    expect(placeCard(order, 'diff', 99, visible)).toEqual(['environment', 'context', 'files', 'map', 'quality', 'browser', 'plan', 'diff']);
+    expect(placeCard(order, 'plan', 0, visible)).toEqual(['environment', 'context', 'plan', 'diff', 'files', 'map', 'quality', 'browser', 'executors']);
+    expect(placeCard(order, 'diff', 99, visible)).toEqual(['environment', 'context', 'files', 'map', 'quality', 'browser', 'plan', 'executors', 'diff']);
   });
 
   it('Alt+стрелка двигает блок, сохраняет порядок и оставляет фокус на заголовке', async () => {
@@ -76,8 +76,8 @@ describe('порядок блоков правой панели', () => {
     const head = screen.getByText('files');
     head.focus();
     await act(async () => { fireEvent.keyDown(head, { key: 'ArrowUp', altKey: true }); });
-    expect(shown()).toEqual(['environment', 'context', 'files', 'diff', 'map', 'quality', 'browser', 'plan']);
-    expect(save).toHaveBeenCalledWith(['environment', 'context', 'files', 'diff', 'map', 'quality', 'browser', 'plan']);
+    expect(shown()).toEqual(['environment', 'context', 'files', 'diff', 'map', 'quality', 'browser', 'plan', 'executors']);
+    expect(save).toHaveBeenCalledWith(['environment', 'context', 'files', 'diff', 'map', 'quality', 'browser', 'plan', 'executors']);
     expect(document.activeElement).toBe(screen.getByText('files'));
     // первый видимый блок выше не поднимается, стрелка без Alt ничего не меняет
     fireEvent.keyDown(screen.getByText('environment'), { key: 'ArrowUp', altKey: true });
@@ -109,11 +109,11 @@ describe('порядок блоков правой панели', () => {
     fireEvent.pointerMove(box, { clientY: 2 * 48 + 12, pointerId: 1 });
     expect(shown()).toEqual([...CARD_ORDER]);
     fireEvent.pointerMove(box, { clientY: 4 * 48 + 20, pointerId: 1 });
-    expect(shown()).toEqual(['environment', 'context', 'files', 'map', 'diff', 'quality', 'browser', 'plan']);
+    expect(shown()).toEqual(['environment', 'context', 'files', 'map', 'diff', 'quality', 'browser', 'plan', 'executors']);
     await act(async () => { fireEvent.pointerUp(box, { pointerId: 1 }); });
     fireEvent.click(diff);
     expect(click).not.toHaveBeenCalled();
-    expect(save).toHaveBeenCalledWith(['environment', 'context', 'files', 'map', 'diff', 'quality', 'browser', 'plan']);
+    expect(save).toHaveBeenCalledWith(['environment', 'context', 'files', 'map', 'diff', 'quality', 'browser', 'plan', 'executors']);
   });
 
   it('Esc отменяет перетаскивание без сохранения', async () => {

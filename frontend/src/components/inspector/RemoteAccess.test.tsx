@@ -23,17 +23,20 @@ describe('Remote access в «Среде»', () => {
     remote.set({ status: status() });
     put.mockResolvedValue({ shared: false });
     render(<RemoteAccess />);
-    const toggle = screen.getByRole('switch', { name: 'Remote access' });
+    const toggle = screen.getByRole('switch', { name: 'Доступ с других устройств' });
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     await act(async () => { fireEvent.click(toggle); });
     expect(put).toHaveBeenCalledWith('/api/chats/5/remote', { shared: false });
     expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.focus(toggle);
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(screen.getByRole('tooltip', { hidden: true }).textContent).toContain('только на этом компьютере');
   });
 
   it('по наведению объясняет, что это; без доступа переключатель недоступен', () => {
     remote.set({ status: status({ enabled: false }) });
     const { container } = render(<RemoteAccess />);
-    expect(screen.getByRole('switch', { name: 'Remote access' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('switch', { name: 'Доступ с других устройств' })).toHaveProperty('disabled', true);
     fireEvent.mouseEnter(container.querySelector('.environment-remote') as Element);
     act(() => { vi.advanceTimersByTime(400); });
     expect(screen.getByRole('tooltip', { hidden: true }).textContent).toContain('Доступ с телефона');

@@ -30,6 +30,7 @@ function track(element: HTMLElement): { top: number; bottom: number; right: numb
 function attach(element: HTMLElement): Instance {
   const thumb = document.createElement('div');
   thumb.className = 'overlay-thumb';
+  if (element.dataset.overlayScroll === 'feed') thumb.classList.add('feed-thumb');
   thumb.setAttribute('aria-hidden', 'true');
   document.body.append(thumb);
   let hideTimer = 0;
@@ -46,6 +47,7 @@ function attach(element: HTMLElement): Instance {
     const overflow = element.scrollHeight - element.clientHeight;
     const area = track(element);
     const length = area.bottom - area.top;
+    if (element.dataset.overlayScroll === 'inspector') thumb.classList.toggle('inspector-thumb', overflow > 1 && length > 24 && element.offsetParent !== null);
     if (overflow <= 1 || length <= 24 || !element.isConnected || element.offsetParent === null) {
       thumb.style.display = 'none';
       return;

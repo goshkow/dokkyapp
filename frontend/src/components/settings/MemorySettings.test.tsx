@@ -50,16 +50,18 @@ describe('память о пользователе и проекте', () => {
   });
 
   it('без проекта есть только память о пользователе, пункт удаляется', async () => {
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(reply({ enabled: true, user: [item(1, 'Комментарии по-русски')], project: [] }))
-      .mockResolvedValueOnce(reply([]))
-      .mockResolvedValueOnce(reply({ enabled: true, user: [], project: [] }));
+    // запрос предложений может уйти и после нажатия «Удалить»
+    const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === '/api/memory/suggestions') return reply([]);
+      if (url === '/api/memory/1') return reply({ enabled: true, user: [], project: [] });
+      if (url === '/api/memory') return reply({ enabled: true, user: [item(1, 'Комментарии по-русски')], project: [] });
+      throw new Error(url);
+    });
     vi.stubGlobal('fetch', fetch);
     render(<MemorySettings project={null} say={vi.fn()} />);
     fireEvent.click(await screen.findByLabelText('Удалить: Комментарии по-русски'));
     await waitFor(() => expect(screen.queryByText('Комментарии по-русски')).toBeNull());
-    expect(fetch.mock.calls[2]?.[0]).toBe('/api/memory/1');
-    expect(fetch.mock.calls[2]?.[1]?.method).toBe('DELETE');
+    expect(fetch).toHaveBeenCalledWith('/api/memory/1', expect.objectContaining({ method: 'DELETE' }));
     expect(screen.queryByText(/О проекте/)).toBeNull();
   });
 

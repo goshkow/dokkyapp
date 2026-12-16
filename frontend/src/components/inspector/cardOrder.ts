@@ -9,7 +9,7 @@ import { saveInspectorOrder } from '../../state/remote';
 
 export { dragSlot, placeCard };
 
-export const CARD_ORDER = ['environment', 'context', 'diff', 'files', 'map', 'quality', 'browser', 'plan'] as const;
+export const CARD_ORDER = ['environment', 'context', 'diff', 'files', 'map', 'quality', 'browser', 'plan', 'executors'] as const;
 export type CardName = (typeof CARD_ORDER)[number];
 
 /** Сохранённый порядок без неизвестных и повторов; новые блоки встают на свои места по умолчанию. */
@@ -17,5 +17,5 @@ export const normalizeOrder = (saved: readonly unknown[] | null | undefined): Ca
 
 export function useCardOrder(hidden: (name: CardName) => boolean) {
   const saved = useData((s) => s.settings.inspector_order);
-  return useReorder<CardName>({ stored: normalizeOrder(saved), hidden, item: '.inspector-card', attr: 'card', handle: '.card-head', save: saveInspectorOrder });
+  return useReorder<CardName>({ stored: normalizeOrder(saved), hidden, item: '.inspector-card[data-card]', attr: 'card', handle: '.card-head', save: saveInspectorOrder });
 }

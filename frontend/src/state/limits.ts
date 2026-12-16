@@ -24,6 +24,7 @@ interface RawUsageReset {
 }
 
 export interface Subscription {
+  code_expert?: Limits['expert'];
   plan?: string | null;
   trial?: boolean;
   paid_active?: boolean;
@@ -36,10 +37,10 @@ export interface Subscription {
     allowed?: boolean | null;
     reason_code?: string | null;
     reason?: string | null;
-    window_percent?: number;
-    window_used_percent?: number;
+    window_percent?: number | null;
+    window_used_percent?: number | null;
     window_resets_at?: string | null;
-    window_hours?: number;
+    window_hours?: number | null;
   };
 }
 
@@ -62,18 +63,24 @@ export function normalizeUsageReset(raw: RawUsageReset | null | undefined): Usag
 
 export function normalizeLimits(subscription: Subscription): Limits {
   const developer = subscription.developer ?? {};
-  const cap = num(developer.window_percent) > 0 ? num(developer.window_percent) : limitsStore.get().cap;
-  limitsStore.set({ cap });
   const used = num(developer.window_used_percent);
+  const percent = num(developer.window_percent);
+  // старый сервер мог прислать только расход и ёмкость окна
+  const legacy = developer.window_hours === undefined && (Number.isFinite(used) || percent > 0);
+  const duration = num(developer.window_hours);
+  const hours = duration > 0 ? duration : legacy ? 5 : null;
+  const cap = percent > 0 ? percent : limitsStore.get().cap;
+  limitsStore.set({ cap });
   const remaining = num(subscription.remaining_percent);
   const allowed = typeof developer.allowed === 'boolean' ? developer.allowed : null;
   const reason = String(developer.reason_code ?? '');
   return {
-    windowRemaining: Number.isFinite(used) ? clamp((1 - used / cap) * 100) : null,
-    windowResetsAt: developer.window_resets_at ?? null,
-    windowHours: Number(developer.window_hours) || 5,
+    windowRemaining: hours != null && Number.isFinite(used) ? clamp((1 - used / cap) * 100) : null,
+    windowResetsAt: hours == null ? null : developer.window_resets_at ?? null,
+    windowHours: hours,
     remaining: Number.isFinite(remaining) ? Math.max(0, Math.round(remaining)) : null,
     expiresAt: subscription.expires_at ?? null,
+    ...(subscription.code_expert ? { expert: subscription.code_expert } : {}),
     plan: subscription.plan ? String(subscription.plan).toLowerCase() : null,
     trial: subscription.trial === true,
     paidActive: subscription.paid_active === true,
@@ -95,7 +102,7 @@ const empty: Limits = {
 };
 
 interface Billing {
-  window_used_percent?: number;
+  window_used_percent?: number | null;
   window_resets_at?: string | null;
   remaining_percent?: number;
 }
@@ -104,7 +111,11 @@ interface Billing {
 export function applyBillingLimits(billing: Billing | undefined): void {
   if (!billing || typeof billing !== 'object') return;
   const next: Limits = { ...empty, ...(limitsStore.get().value ?? {}) };
-  if (billing.window_used_percent != null && Number.isFinite(Number(billing.window_used_percent))) {
+  if (billing.window_used_percent === null) {
+    next.windowHours = null;
+    next.windowRemaining = null;
+    next.windowResetsAt = null;
+  } else if (next.windowHours != null && Number.isFinite(num(billing.window_used_percent))) {
     next.windowRemaining = clamp((1 - Number(billing.window_used_percent) / limitsStore.get().cap) * 100);
     next.windowResetsAt = billing.window_resets_at ?? null;
   }

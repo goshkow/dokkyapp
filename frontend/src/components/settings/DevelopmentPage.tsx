@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, post } from '../../lib/api';
 import { PERMISSION_OPTIONS } from '../../lib/permissions';
 import { savePermission } from '../../state/chat';
-import { scheduleKeepalive } from '../../state/codingSession';
+import { canChooseExpert, scheduleKeepalive } from '../../state/codingSession';
 import { saveSettings, useData } from '../../state/data';
 import { confirmDialog, guarded } from '../../state/overlay';
 import { loadRemote, saveRemote, useRemote } from '../../state/remoteControl';
@@ -57,10 +57,13 @@ export function DevelopmentPage({ say }: { say: Say }) {
         />
         <Pick
           title="Режим рассуждений"
-          detail="Light быстрее и дешевле, Pro разбирает задачу глубже, Max подходит для самых сложных. Режим можно менять в самом диалоге."
-          options={[['light', 'Light'], ['pro', 'Pro'], ['max', 'Max']]}
+          detail="Light для быстрых задач, Pro для подробного разбора, Max для сложных изменений. На Ultra и Atlas Эксперт координирует до трёх исполнителей и проверяет их работу."
+          options={[['light', 'Light'], ['pro', 'Pro'], ['max', 'Max'], ['expert', 'Эксперт']]}
           value={settings.coding_reasoning_mode}
-          save={saveKey('coding_reasoning_mode')}
+          save={async (value) => {
+            if (value === 'expert' && !(await canChooseExpert())) return;
+            await saveKey('coding_reasoning_mode')(value);
+          }}
           say={say}
         />
         <Pick title="Подтверждение действий" detail="Вручную - вы подтверждаете каждое изменение. Автоматически - Докки сам проверяет нужность и безопасность действия и спрашивает вас, если сомневается. Разрешить всё - любые действия без вопросов. Режим действует для выбранного проекта и текущего аккаунта." options={PERMISSION_OPTIONS.map((item) => [item.value, item.label])} value={settings.permission_profile === 'read-only' ? 'ask' : settings.permission_profile || 'ask'} save={(value) => savePermission(value as 'ask' | 'trusted' | 'full')} say={say} />
@@ -85,9 +88,9 @@ export function DevelopmentPage({ say }: { say: Say }) {
           say={say}
         />
       </Section>
-      <Section title="Remote access">
+      <Section title="Доступ с других устройств">
         <Toggle
-          title="Remote access для новых чатов"
+          title="Показывать новые чаты на других устройствах"
           detail="Новый чат сразу виден на сайте Докки и в приложении на телефоне. Выключите - новые чаты останутся только на этом компьютере, а показать отдельный чат можно переключателем в «Среде» рабочей области."
           checked={remoteStatus?.share_new !== false}
           disabled={!remoteStatus}

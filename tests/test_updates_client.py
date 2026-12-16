@@ -79,7 +79,8 @@ def test_download_checks_hash_and_resumes(updater):
     def handler(request):
         calls.append(request.headers.get("range"))
         start = int(request.headers["range"].split("=")[1].rstrip("-")) if "range" in request.headers else 0
-        return httpx.Response(206 if start else 200, content=BODY[start:])
+        headers = {"Content-Range": f"bytes {start}-{len(BODY)-1}/{len(BODY)}"} if start else {}
+        return httpx.Response(206 if start else 200, headers=headers, content=BODY[start:])
 
     serve(updater, handler)
     entry = latest()["stable"]["macos-arm64"]["dmg"]
@@ -388,3 +389,101 @@ def test_background_check_is_quiet_and_does_not_interrupt_download(updater):
 
 def test_updates_are_checked_every_15_minutes():
     assert service.CHECK_EVERY == 15 * 60
+
+
+def test_resume_on_other_entry_without_duplicate_bytes(updater):
+    from koddi.dokky.ingress import ENTRIES, Ingress
+
+    class Interrupted(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield BODY[:200]
+            raise httpx.ReadError("потеря сети")
+
+    seen = []
+
+    async def handler(request):
+        seen.append((request.url.host, request.headers.get("range")))
+        if len(seen) == 1:
+            return httpx.Response(200, stream=Interrupted())
+        return httpx.Response(206, content=BODY[200:], headers={
+            "Content-Range": f"bytes 200-{len(BODY)-1}/{len(BODY)}",
+        })
+
+    updater.transport = Ingress(httpx.MockTransport(handler))
+    path = asyncio.run(updater.download(latest()["stable"]["macos-arm64"]["dmg"]))
+    assert path.read_bytes() == BODY
+    assert seen == [(ENTRIES[0], None), (ENTRIES[1], "bytes=200-")]
+
+
+def test_wrong_range_preserves_partial_file(updater):
+    entry = latest()["stable"]["macos-arm64"]["dmg"]
+    partial = service.updates_dir() / (entry["name"] + ".part")
+    partial.write_bytes(BODY[:8])
+    serve(updater, lambda req: httpx.Response(206, content=BODY[9:], headers={
+        "Content-Range": f"bytes 9-{len(BODY)-1}/{len(BODY)}",
+    }))
+    with pytest.raises(httpx.RemoteProtocolError):
+        asyncio.run(updater.download(entry))
+    assert partial.read_bytes() == BODY[:8]
+
+
+def test_winning_sample_is_included_in_hash(updater, monkeypatch):
+    from koddi.dokky.ingress import ENTRIES, Ingress
+    from koddi.updates import mirrors
+
+    monkeypatch.setattr(mirrors, "LARGE", 10)
+    monkeypatch.setattr(mirrors, "SAMPLE", 80)
+    seen = []
+
+    async def handler(req):
+        host = req.url.host
+        if host != ENTRIES[1]:
+            raise httpx.ConnectTimeout("нет соединения")
+        byte_range = req.headers["range"]
+        seen.append(byte_range)
+        start, end = (0, 79) if byte_range == "bytes=0-79" else (80, len(BODY)-1)
+        return httpx.Response(206, content=BODY[start:end+1], headers={
+            "Content-Range": f"bytes {start}-{end}/{len(BODY)}",
+        })
+
+    updater.transport = Ingress(httpx.MockTransport(handler))
+    target = asyncio.run(updater.download(latest()["stable"]["macos-arm64"]["dmg"]))
+    assert target.read_bytes() == BODY
+    assert seen == ["bytes=0-79", "bytes=80-"]
+
+
+@pytest.mark.parametrize("backup", [True, False])
+def test_slow_download_kept_until_faster_probe(updater, monkeypatch, backup):
+    from types import SimpleNamespace
+    from koddi.dokky.ingress import ENTRIES, Ingress
+
+    clock = [1.0]
+    seen = []
+
+    class Slow(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            clock[0] += 16
+            yield BODY[:100]
+            yield BODY[100:]
+
+    async def probe(client, url, names, start, total):
+        clock[0] += 0.1
+        if start and backup:
+            return names[-1], BODY[start:start+50]
+        return None
+
+    async def handler(req):
+        seen.append((req.url.host, req.headers.get("range")))
+        if req.url.host == ENTRIES[0]:
+            return httpx.Response(200, stream=Slow())
+        return httpx.Response(206, content=BODY[150:], headers={
+            "Content-Range": f"bytes 150-{len(BODY)-1}/{len(BODY)}",
+        })
+
+    monkeypatch.setattr(service, "LARGE", 10)
+    monkeypatch.setattr(service, "fastest", probe)
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    updater.transport = Ingress(httpx.MockTransport(handler))
+    target = asyncio.run(updater.download(latest()["stable"]["macos-arm64"]["dmg"]))
+    assert target.read_bytes() == BODY
+    assert seen == [(ENTRIES[0], None)] + ([(ENTRIES[-1], "bytes=150-")] if backup else [])

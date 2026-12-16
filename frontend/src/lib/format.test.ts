@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { relativeTime, serverTime } from './format';
+import { countLabel, relativeTime, serverTime } from './format';
 
 describe('время сервера', () => {
   it('SQLite без пояса читается как UTC, а не как местное время', () => {
@@ -32,4 +32,10 @@ describe('медиа сообщений формата app/1', () => {
     expect(resolveMedia('![Новое](dokky:media/later)', true)).toBe('');
     expect(resolveMedia('![Новое](dokky:media/later)', false)).toBe('Новое');
   });
+});
+
+it('склоняет счётчики проектов и навыков с учётом десятков', () => {
+  expect([0, 1, 2, 4, 5, 11, 12, 14, 21, 22].map((n) => countLabel(n, 'проект', 'проекта', 'проектов'))).toEqual([
+    '0 проектов', '1 проект', '2 проекта', '4 проекта', '5 проектов', '11 проектов', '12 проектов', '14 проектов', '21 проект', '22 проекта',
+  ]);
 });

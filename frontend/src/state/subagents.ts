@@ -24,3 +24,7 @@ export function clearSubagents(): void {
 }
 
 export const useSubagentRun = (id: string): SubagentRun | undefined => useStore(subagentRuns, (state) => state.runs[id]);
+
+export const executorView = createStore<{ id: number | null }>({ id: null });
+export const showExecutor = (id: number | null) => executorView.set({ id });
+export const useExecutorId = () => useStore(executorView, (state) => state.id);

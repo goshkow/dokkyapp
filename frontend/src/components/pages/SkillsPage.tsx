@@ -1,5 +1,6 @@
 import { Copy, Layers, Pencil, Play, Plus, Sparkles, Trash2, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { countLabel } from '../../lib/format';
 import { ApiError, del, post, put } from '../../lib/api';
 import { loadLocal, useData } from '../../state/data';
 import { confirmDialog, guarded, inputDialog } from '../../state/overlay';
@@ -204,7 +205,7 @@ export function SkillsPage() {
   return (
     <PageRoot
       title="Навыки"
-      subtitle={loaded ? `${items.length} ${items.length === 1 ? 'навык' : 'навыков'}` : undefined}
+      subtitle={loaded ? countLabel(items.length, 'навык', 'навыка', 'навыков') : undefined}
       commands={<button type="button" className="primary" onClick={() => setEditing(blank)}><Plus aria-hidden="true" /><span>Новый навык</span></button>}
     >
       {tabs}

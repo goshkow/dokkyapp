@@ -11,13 +11,13 @@ from collections.abc import Iterable
 from contextlib import contextmanager
 
 from koddi.dokky.client import DokkyError
+from koddi.policy.preferences import MODES
 from koddi.storage.db import db, get_setting, set_setting
 
 MODE_WARNING = (
     "Смена режима может увеличить стоимость следующего запроса, поскольку ИИ может потребоваться "
     "повторно обработать историю диалога. Сама история сохранится."
 )
-MODES = {"light", "pro", "max"}
 _active: set[tuple[str, int | str]] = set()
 _active_lock = threading.Lock()
 
@@ -298,6 +298,31 @@ def isolate_recovered_journal(chat_id: int, value: dict) -> None:
     save(chat_id, value)
 
 
+def initial_mode(chat_id: int) -> tuple[str, bool]:
+    from koddi.policy.grants import current_owner
+    from koddi.policy.preferences import reasoning_mode
+
+    with db() as conn:
+        row = conn.execute(
+            "SELECT c.parent_chat_id,p.id FROM chats c LEFT JOIN chats p ON p.id=c.parent_chat_id "
+            "AND p.owner_id=c.owner_id AND p.project_id IS c.project_id AND p.parent_chat_id IS NULL "
+            "WHERE c.id=? AND c.owner_id=?", (chat_id, current_owner())
+        ).fetchone()
+    if row and row[0] is not None:
+        if row[1] is None:
+            raise DokkyError("Основной чат недоступен", 404, "not_found")
+        parent = load(row[1])
+        return (parent["session"]["reasoning_mode"] if parent else reasoning_mode()), True
+    return reasoning_mode(), False
+
+
+def role_fields(mode: str, executor: bool) -> dict:
+    caps = (get_setting("dokky_bootstrap", {}) or {}).get("capabilities") or {}
+    if mode != "expert" and not caps.get("code_agent_roles"):
+        return {}
+    return {"agent_role": "executor" if executor else "expert" if mode == "expert" else "agent"}
+
+
 async def ensure(chat_id: int, client=None) -> dict:
     client = client or account_client()
     value = await asyncio.to_thread(load, chat_id)
@@ -313,9 +338,7 @@ async def ensure(chat_id: int, client=None) -> dict:
         chat = conn.execute("SELECT title FROM chats WHERE id=?", (chat_id,)).fetchone()
     if not chat:
         raise DokkyError("Чат не найден", 404, "not_found")
-    from koddi.policy.preferences import reasoning_mode
-
-    mode = reasoning_mode()
+    mode, executor = initial_mode(chat_id)
     with db() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO coding_session_keys(chat_id,user_id,request_key,body_json) VALUES (?,?,?,?)",
@@ -323,7 +346,7 @@ async def ensure(chat_id: int, client=None) -> dict:
                 chat_id,
                 owner(),
                 str(uuid.uuid4()),
-                json.dumps({"title": chat[0][:200], "reasoning_mode": mode}),
+                json.dumps({"title": chat[0][:200], "reasoning_mode": mode, **role_fields(mode, executor)}),
             ),
         )
         creation = conn.execute(
@@ -352,9 +375,7 @@ def turn_mode(chat_id: int) -> str:
     """Режим, в котором пойдёт следующее сообщение: отложенная смена применяется именно с ним."""
     value = load(chat_id)
     session = value["session"] if value else {}
-    from koddi.policy.preferences import reasoning_mode
-
-    mode = session.get("pending_reasoning_mode") or session.get("reasoning_mode") or reasoning_mode()
+    mode = session.get("pending_reasoning_mode") or session.get("reasoning_mode") or initial_mode(chat_id)[0]
     return mode if mode in MODES else "pro"
 
 
@@ -473,7 +494,7 @@ async def switch_mode(chat_id: int, mode: str, acknowledge: bool, client=None) -
             if not (has_messages or session.get("history", {}).get("length", 0)):
                 session.pop("pending_reasoning_mode", None)
                 return await _switch_mode(chat_id, mode, acknowledge, client)
-            if not acknowledge and not cache_preserved(session):
+            if not acknowledge and ("expert" in (mode, session.get("reasoning_mode")) or not cache_preserved(session)):
                 raise DokkyError(MODE_WARNING, 409, "confirmation_required")
             if mode != session.get("pending_reasoning_mode"):
                 session["pending_reasoning_mode"] = mode
@@ -670,6 +691,7 @@ def prepare(value: dict, messages: list, tools: list, *, checkpoint: bool = Fals
         "reasoning_mode": value["session"].get("reasoning_mode", "pro"),
         "messages": messages,
     }
+    body.update(role_fields(body["reasoning_mode"], value["session"].get("agent_role") == "executor"))
     # дельта допустима только при точном совпадении канонического префикса
     if history and history.get("length") == len(previous) and messages[: len(previous)] == previous:
         tail = messages[len(previous) :]

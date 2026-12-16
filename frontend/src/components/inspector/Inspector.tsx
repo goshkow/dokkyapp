@@ -1,6 +1,7 @@
 import { TurnResult } from './TurnResult';
+import { CardFrame, type CardFrameProps } from './CardFrame';
 import {
-  ChevronDown, ChevronRight, ExternalLink, Eye, FileCode2, Folder, FolderGit2, Files, Gauge, GitCompare, Globe, History, ListChecks, Code2, Network, ShieldCheck, Save, SlidersHorizontal, Undo2, X, type LucideIcon,
+  UsersRound, ChevronRight, ExternalLink, Eye, FileCode2, Folder, FolderGit2, Files, Gauge, GitCompare, Globe, History, ListChecks, Code2, Network, ShieldCheck, Save, SlidersHorizontal, Undo2, X, type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { changeDiffModel, diffStats, pruneDiffCache, type DiffFile } from '../../lib/diff';
@@ -24,6 +25,7 @@ import { Markdown } from '../chat/Markdown';
 import { PlanList } from '../chat/Plan';
 import { PanelSetup, cardShow, cardVisible } from './PanelSetup';
 import { PlanTimeline } from './PlanTimeline';
+import { ExecutorRows } from '../chat/Executors';
 import { BackgroundAgents } from './BackgroundAgents';
 import { currentReasoningMode } from '../../state/codingSession';
 import { useBrowser } from '../../state/browser';
@@ -38,9 +40,8 @@ import { latestByGate, useQuality } from '../../state/quality';
 import { useCardOrder, type CardName } from './cardOrder';
 import { usePanelFold } from './panelFold';
 
-function Card({ id, name, icon: Icon, title, meta, focus, open: wanted, dragging = false, children }: {
-  id: string; name: string; icon: LucideIcon; title: string; meta?: ReactNode; focus: boolean; open: boolean; dragging?: boolean; children: ReactNode;
-}) {
+function Card(props: CardFrameProps & { name: CardName }) {
+  const { name, focus, open: wanted } = props;
   // раскрытый блок занимает высоту панели: «Среда» и «Контекст» на это время сворачиваются до заголовков, но не пропадают
   const yielded = useWorkspace((s) => !focus && Boolean(s.focus));
   const open = wanted && !yielded;
@@ -53,19 +54,7 @@ function Card({ id, name, icon: Icon, title, meta, focus, open: wanted, dragging
       else void guarded(() => selectInspector(name as Focus))();
     } else toggleOverview(name as 'environment' | 'context');
   };
-  return (
-    <section className={`inspector-card ${focus ? 'focus-card' : 'overview-card'}${open ? ' open' : ''}${dragging ? ' dragging' : ''}`} id={id} data-card={name} data-glass={`card-${name}`}>
-      <button className="card-head" type="button" aria-expanded={open} aria-controls={`${id}-body`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Перетащите, чтобы переставить блок" onClick={onHead}>
-        <Icon aria-hidden="true" />
-        <span>{title}</span>
-        {meta !== undefined && <small className="card-meta">{meta}</small>}
-        <ChevronDown className="card-chevron" aria-hidden="true" />
-      </button>
-      <div className="card-body" id={`${id}-body`} inert={!open}>
-        <div className="card-inner" data-overlay-scroll={focus ? "" : undefined}>{children}</div>
-      </div>
-    </section>
-  );
+  return <CardFrame {...props} open={open} onToggle={onHead} />;
 }
 
 function Environment() {
@@ -240,6 +229,7 @@ const CARDS: Record<CardName, { title: string; icon: LucideIcon }> = {
   map: { title: 'Карта проекта', icon: Network },
   quality: { title: 'Качество', icon: ShieldCheck },
   browser: { title: 'Браузер', icon: Globe },
+  executors: { title: 'Исполнители', icon: UsersRound },
   plan: { title: 'План', icon: ListChecks },
 };
 
@@ -267,6 +257,8 @@ export function Inspector() {
   const stats = useMemo(() => diffStats(changes.flatMap((change) => changeDiffModel(change))), [changes]);
   const count = useMemo(() => changes.flatMap((change) => changeDiffModel(change)).length || changes.length, [changes]);
   const shown = useData((s) => s.settings.inspector_cards);
+  const executors = useData((s) => s.localChats.find((c) => c.id === chatId)?.executors);
+  const activeCount = executors?.filter((item) => item.status === 'running').length ?? 0;
   const editing = useWorkspace((s) => Boolean(s.editor || s.folder));
   const onPhone = useRemote((s) => s.status);
   // карта полезна, когда по ней ходит агент: событие остаётся в ленте чата
@@ -279,6 +271,7 @@ export function Inspector() {
     map: mapped,
     quality: failedGates > 0,
     browser: browserCount > 0,
+    executors: Boolean(executors?.length),
     plan: steps.length > 0 || Boolean(plan?.document),
   };
   const visible = (name: CardName) => cardVisible(cardShow(shown, name), used[name], focus === name);
@@ -341,6 +334,12 @@ export function Inspector() {
         <BrowserView active={focus === 'browser' && rightOpen} />
       </Card>
     ),
+    executors: (
+      <Card key="executors" dragging={reorder.dragging === 'executors'} id="card-executors" name="executors" {...CARDS.executors}
+        meta={activeCount ? `${activeCount} в работе` : executors?.length || ''} focus open={focus === 'executors'}>
+        {executors?.length ? <ExecutorRows items={executors} /> : <p className="executor-empty">Здесь появятся задания исполнителей</p>}
+      </Card>
+    ),
     plan: (
       <Card key="plan" dragging={reorder.dragging === 'plan'} id="card-plan" name="plan" {...CARDS.plan} meta={steps.length ? `${done}/${steps.length}` : ''} focus open={focus === 'plan'}>
         <section id="task-plan" className="task-plan">
@@ -365,6 +364,7 @@ export function Inspector() {
         ref={reorder.box}
         className={`inspector-cards${reorder.dragging ? ' reordering' : ''}`}
         data-focus={focus}
+        data-overlay-scroll={!focus && !setup ? 'inspector' : undefined}
         {...reorder.handlers}
         onPointerMove={(event) => {
           reorder.handlers.onPointerMove(event);

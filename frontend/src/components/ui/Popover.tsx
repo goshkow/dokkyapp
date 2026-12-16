@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { isWindows } from '../../lib/platform';
-import { moveMenuFocus } from '../../lib/menuKeys';
+import { focusMenuStart, moveMenuFocus } from '../../lib/menuKeys';
 import { OUTSIDE_POINTER } from '../../lib/mirror';
 import { nativePopupPossible, openNativePopup } from '../../lib/nativePopup';
 
@@ -142,7 +142,7 @@ export function Popover({ open, anchor, onClose, className = '', role = 'menu', 
 
   // фокус внутрь при открытии
   useEffect(() => {
-    if (!windowed && open && node.current) node.current.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled), [role="option"][aria-selected="true"], [role="option"]:not(:disabled)')?.focus({ preventScroll: true });
+    if (!windowed && open && node.current) focusMenuStart(node.current);
   }, [windowed, open, mounted]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

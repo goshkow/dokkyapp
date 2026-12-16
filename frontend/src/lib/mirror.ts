@@ -75,7 +75,8 @@ export function exposeStore<T extends object>(name: string, store: Store<T>, pic
   };
   publishers.set(name, () => publish(true));
   store.subscribe(() => {
-    if (scheduled) return;
+    // хост отмечает наличие плиток при готовности документа. окну меню снимки не нужны
+    if (!window.koddiTiles || scheduled) return;
     scheduled = true;
     queueMicrotask(() => { scheduled = false; publish(false); });
   });
@@ -121,7 +122,7 @@ export function call<R>(to: Role, name: string, args: unknown[]): Promise<R> {
 function receive(raw: string): void {
   let message: Wire;
   try { message = JSON.parse(raw) as Wire; } catch { return; }
-  if (message.k === 'hello' && !isMirror) {
+  if (message.k === 'hello' && !isMirror && window.koddiTiles) {
     for (const publish of publishers.values()) publish();
   } else if (message.k === 'state' && isMirror) {
     const store = stores.get(message.n);

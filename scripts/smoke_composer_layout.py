@@ -1,7 +1,11 @@
 """Геометрия настоящего поля ввода при вложениях, переносах и смене масштаба."""
+from io import BytesIO
+
+from PIL import Image
+
 from smoke_next import check, development_api, open_chat
 from smoke_pasted_text import paste
-from ui_testkit import browser_page
+from ui_testkit import WINDOWS_INIT, browser_page
 
 
 def geometry(page):
@@ -72,4 +76,40 @@ def scenario_composer_rewrap_on_resize():
         check(not page.errors, str(page.errors))
 
 
-SCENARIOS = [scenario_composer_alignment_and_attachment_font, scenario_composer_rewrap_on_resize]
+def scenario_windows_composer_icons():
+    """При дробном масштабе ровная разметка ещё не гарантирует совпадения центров на экране."""
+    for dpi in (1.1, 1.25):
+        api = development_api()
+        api.extra['/api/chats/1/turn'] = lambda *args: {'active': True}
+        with browser_page(api, init_script=WINDOWS_INIT, device_scale_factor=dpi,
+                          args=[f'--force-device-scale-factor={dpi}']) as page:
+            page.wait_for_selector('#prompt')
+            open_chat(page)
+            stop = page.locator('#send[data-icon="stop"]')
+            stop.wait_for()
+            box = stop.bounding_box()
+            clip = {'x': int(box['x']) - 3, 'y': int(box['y']) - 3, 'width': 38, 'height': 38}
+            image = Image.open(BytesIO(page.screenshot(clip=clip))).convert('L')
+            # на срезе через центр белые отрезки слева и справа от квадрата должны быть равны
+            for vertical in (False, True):
+                line = [image.getpixel((image.width // 2, i) if vertical else (i, image.height // 2))
+                        for i in range(image.height if vertical else image.width)]
+                white = [i for i, pixel in enumerate(line) if pixel > 128]
+                check(bool(white), 'не видна кнопка остановки')
+                dark = [i for i in range(white[0], white[-1]) if line[i] <= 128]
+                check(abs(len(dark) - 12 * dpi) <= 1, f'размер квадрата при {dpi}: {line}')
+                check(abs((dark[0] - white[0]) - (white[-1] - dark[-1])) <= 1, f'квадрат съехал при {dpi}: {line}')
+
+            page.fill('#prompt', 'Уточнение')
+            page.wait_for_selector('#queue-draft:not([hidden])')
+            page.wait_for_function("""() => [...document.querySelectorAll('.composer-icon:enabled:not([hidden])')]
+                .every(b => b.getAnimations().length === 0)""")
+            for button in page.locator('.composer-field button.composer-icon:visible').all():
+                rect = button.bounding_box()
+                icon = button.locator('svg').bounding_box()
+                for key in ('x', 'y', 'width', 'height'):
+                    check(abs(rect[key] - icon[key]) < .1, f'{button.get_attribute("id")}: разные границы при {dpi}')
+            check(not page.errors, str(page.errors))
+
+
+SCENARIOS = [scenario_composer_alignment_and_attachment_font, scenario_composer_rewrap_on_resize, scenario_windows_composer_icons]

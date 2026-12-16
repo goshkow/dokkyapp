@@ -45,7 +45,7 @@ def level_for(depth: str | None) -> str:
     current = mode()
     if current == "economy":
         return "light"
-    if current == "strict":
+    if current == "strict" or depth == "expert":
         return "max"
     return depth if depth in BUDGETS else "pro"
 

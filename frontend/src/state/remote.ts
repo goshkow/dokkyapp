@@ -2,6 +2,7 @@
  * Действия, которые вызывают плитки Liquid Glass (вид sidebar). В главном виде это обычные функции,
  * в плитке - вызов того же действия у главного вида через хост (lib/mirror.ts).
  */
+import { showExecutor } from './subagents';
 import { del } from '../lib/api';
 import { exposeActions, remote } from '../lib/mirror';
 import type { Chat, Project, AppSettings } from '../lib/types';
@@ -46,6 +47,7 @@ const table = {
   downloadUpdate: realDownloadUpdate,
   restartForUpdate: realRestartForUpdate,
   openChat: realOpenChat,
+  openExecutor: showExecutor,
   newChat: startChat,
   openPage: realOpenPage,
   goBack: realGoBack,
@@ -80,6 +82,7 @@ const table = {
 };
 exposeActions(table as unknown as Record<string, (...args: never[]) => unknown>);
 
+export const openExecutor = remote('openExecutor', showExecutor);
 export const openChat = remote('openChat', (chat: Chat) => realOpenChat(chat));
 export const newChat = remote('newChat', (project: Project | null = null) => startChat(project));
 export const openPage = remote('openPage', realOpenPage);

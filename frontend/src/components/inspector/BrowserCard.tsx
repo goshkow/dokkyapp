@@ -1,5 +1,5 @@
 import { copyText } from '../../lib/clipboard';
-import { Camera, MousePointer2, ArrowLeft, ArrowRight, ExternalLink, Globe, Monitor, RotateCcwSquare, RotateCw, Smartphone, Tablet, X } from 'lucide-react';
+import { Camera, Copy, MousePointer2, ArrowLeft, ArrowRight, ExternalLink, Globe, Monitor, RotateCcwSquare, RotateCw, Smartphone, Tablet, X } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react';
 import { openExternal } from '../../lib/external';
 import { closeBrowser, pickBrowser, sendBrowserInput, setBrowserDevice, useBrowser, watchBrowser } from '../../state/browser';
@@ -73,7 +73,8 @@ export function BrowserView({ active }: { active: boolean }) {
   }
 
   // крупнее настоящего размера не растягиваем, а рамку оставляем и у экрана во всю ширину
-  const scale = frame && room.width ? Math.min(1, (room.width - 16) / frame.width, (room.height - 16) / frame.height) : 0;
+  const scale = frame && room.width > 16 && room.height > 16 ? Math.min(1, (room.width - 16) / frame.width, (room.height - 16) / frame.height) : 0;
+  const frameSize = frame && scale > 0 ? { width: Math.round(frame.width * scale), height: Math.round(frame.height * scale) } : undefined;
   const place = (event: MouseEvent<HTMLElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     return { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height };
@@ -171,15 +172,27 @@ export function BrowserView({ active }: { active: boolean }) {
         )}
         {frame && <span className="browser-size">{frame.width} × {frame.height}{scale > 0 && scale < 0.995 ? ` · ${Math.round(scale * 100)}%` : ''}</span>}
       </div>
-      {selector && <button className="secondary browser-selector" title={selector} onClick={(event) => void copyText(selector, event, 'Селектор скопирован')}>Копировать · {selector}</button>}
-      {before && <label className="browser-comparison">До<input type="range" aria-label="Граница сравнения" value={split} onChange={(event) => setSplit(Number(event.target.value))} />После</label>}
+      {selector && !before && (
+        <button type="button" className="browser-selector" title={selector} aria-label={`Скопировать селектор ${selector}`} onClick={(event) => void copyText(selector, event, 'Селектор скопирован')}>
+          <code dir="ltr">{selector}</code><Copy aria-hidden="true" />
+        </button>
+      )}
+      {before && (
+        <label className="browser-comparison">
+          До<input type="range" aria-label="Граница сравнения" value={split} aria-valuetext={`До ${split}%, после ${100 - split}%`}
+            onChange={(event) => setSplit(Number(event.target.value))} />После
+        </label>
+      )}
       <div ref={stage} className="browser-stage" tabIndex={0} role="application" aria-label="Страница в браузере" onKeyDown={(event) => void onKey(event)}>
-        <canvas ref={snapshot} aria-hidden="true" style={{ display: before ? 'block' : 'none', position: 'absolute', pointerEvents: 'none', zIndex: 1, width: Math.round((frame?.width ?? 0) * scale), height: Math.round((frame?.height ?? 0) * scale), clipPath: `inset(0 ${100 - split}% 0 0)` }} />
+        <div className="browser-snapshot" aria-hidden="true" hidden={!before} style={frameSize} data-device={frame?.device}>
+          <canvas ref={snapshot} style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }} />
+          <span style={{ left: `${split}%` }} />
+        </div>
         {frame ? (
           <img ref={picture}
             className="browser-frame"
             data-device={frame.device}
-            style={scale > 0 ? { width: Math.round(frame.width * scale), height: Math.round(frame.height * scale) } : undefined}
+            style={frameSize}
             src={frame.src}
             alt={frame.title || frame.url}
             draggable={false}

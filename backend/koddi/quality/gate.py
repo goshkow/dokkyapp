@@ -1,8 +1,8 @@
 """Качество хода: контракт задачи, прогоны проверок, ревью и решение перед task.complete.
 
 Состояния: implemented → verification_pending → verifying → failed/repairing → verified | unverified | blocked.
-Гейт включается только в сессиях, где у модели есть qa.run (старые сессии с прежним набором инструментов
-не меняются). Цикл ограничен: после MAX_REPAIR неудачных прогонов или повтора одинакового падения
+Гейт включается в сессиях с qa.run. При явном запрете команд остаётся проверка критериев без запуска QA.
+Цикл ограничен: после MAX_REPAIR неудачных прогонов или повтора одинакового падения
 и после MAX_GATE_BLOCKS отказов завершение пропускается с честным статусом в отчёте, а не зелёной галочкой.
 """
 
@@ -171,7 +171,8 @@ def turn_changes(turn_id: int | None) -> dict[str, str | None]:
     with db() as conn:
         rows = conn.execute(
             "SELECT f.path,f.before_text FROM file_changes f JOIN change_sets c ON c.id=f.change_set_id "
-            "WHERE c.turn_id=? AND c.status='applied' AND c.project_id IS NOT NULL ORDER BY f.id", (turn_id,)).fetchall()
+            "WHERE (c.turn_id=? OR c.turn_id IN (SELECT id FROM turns WHERE parent_turn_id=?)) "
+            "AND c.status='applied' AND c.project_id IS NOT NULL ORDER BY f.id", (turn_id, turn_id)).fetchall()
     first: dict[str, str | None] = {}
     for row in rows:
         first.setdefault(row["path"], row["before_text"])
@@ -350,8 +351,8 @@ def _qa_allowed(workspace: Path, project_id: int | None) -> bool:
 
 def evaluate(*, turn_id: int | None, workspace: Path | None, project_id: int | None, mode: str, tool_names: set[str],
              evidence: Any, review_enabled: bool, final_attempt: bool = False,
-             blocked_steps: list[str] | None = None) -> GateDecision:
-    if turn_id is None or workspace is None or mode not in GATED_MODES or "qa.run" not in tool_names:
+             blocked_steps: list[str] | None = None, no_commands: bool = False) -> GateDecision:
+    if turn_id is None or workspace is None or mode not in GATED_MODES or ("qa.run" not in tool_names and not no_commands):
         return GateDecision(True, "implemented")
     state = load(turn_id)
     items = normalize_evidence(evidence)
@@ -373,7 +374,7 @@ def evaluate(*, turn_id: int | None, workspace: Path | None, project_id: int | N
         save(turn_id, gate_blocks=blocks + 1, state="verification_pending" if not current else state["state"])
         return GateDecision(False, state["state"], error=message, details=details)
 
-    if changes and not exhausted:
+    if changes and not exhausted and not no_commands:
         if not _qa_allowed(workspace, project_id):
             pass  # профиль только чтение: проверки запускать нельзя, отчёт скажет «не проверено»
         elif not current:
@@ -429,7 +430,8 @@ def evaluate(*, turn_id: int | None, workspace: Path | None, project_id: int | N
     if blocked_steps and final in {"verified", "unverified"}:
         final = "blocked"
     save(turn_id, state=final, evidence=items)
-    report = render_report(final, qa, judged, review, contract, state, current)
+    report = render_report(final, qa, judged, review, contract, state, current,
+                           skipped_by_user=bool(no_commands and changes and not current))
     if blocked_steps:
         report += "\nЗаблокированные шаги:\n" + "\n".join(f"- {step}" for step in _texts(blocked_steps))
     return GateDecision(True, final, report=report)
@@ -450,9 +452,15 @@ def apply_review(turn_id: int, fingerprint_value: str | None, verdict: dict[str,
     return None
 
 
-def render_report(final: str, qa: dict, judged: list[dict], review: dict, contract: dict, state: dict, current: bool) -> str:
+def render_report(final: str, qa: dict, judged: list[dict], review: dict, contract: dict, state: dict, current: bool,
+                  *, skipped_by_user: bool = False) -> str:
     lines = [f"**Проверка Докки: {STATE_LABELS.get(final, final)}**"]
-    if qa.get("summary") and current:
+    if skipped_by_user:
+        lines = ["**Докки** · Автопроверки пропущены по просьбе пользователя."]
+        # добровольный пересказ ответа не дублируем. Оставляем весь договор и любые невыполненные пункты
+        if not contract.get("acceptance"):
+            judged = [item for item in judged if item["status"] == "not_met"]
+    elif qa.get("summary") and current:
         lines.append(qa["summary"])
     elif not current:
         lines.append("Автоматические проверки после последних правок не запускались.")

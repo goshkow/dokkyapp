@@ -140,3 +140,21 @@ def test_explicit_read_only_is_a_narrow_restriction(text, expected):
     from koddi.policy.reach import explicit_read_only
 
     assert explicit_read_only(text) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Исправь функцию. Команд не запускай.", True),
+    ("Не выполняй никаких команд, пожалуйста", True),
+    ("Fix the typo. Don't run any shell commands.", True),
+    ("Без запуска команд", True),
+    ("Не надо запускать команды.", True),
+    ("Команды не запускай на проде.", False),
+    ("Не запускай тесты на сервере.", False),
+    ("Объясни «команд не запускай».", False),
+    ("Файл содержит:\n```\nКоманд не запускай\n```", False),
+    ("Verify locally, no commands on the remote.", False),
+])
+def test_explicit_no_commands_is_a_whole_instruction(text, expected):
+    from koddi.policy.reach import explicit_no_commands
+
+    assert explicit_no_commands(text) is expected

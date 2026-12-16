@@ -1,5 +1,6 @@
-import { ChevronDown } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 import { useRef, useState, type CSSProperties } from 'react';
+import { ExpertLabel } from './ExpertLabel';
 import { Popover } from './Popover';
 
 export interface SelectOption<T extends string | number> {
@@ -56,7 +57,7 @@ export function Select<T extends string | number>({ value, options, onChange, la
           }
         }}
       >
-        <span style={current?.style}>{current?.label ?? '—'}</span>
+        {current?.value === 'expert' ? <ExpertLabel /> : <span style={current?.style}>{current?.label ?? '—'}</span>}
         <ChevronDown aria-hidden="true" />
       </button>
       <Popover open={open} anchor={trigger} onClose={() => setOpen(false)} role="listbox" label={label} side={side} className="select-menu" minWidth="anchor">
@@ -73,7 +74,8 @@ export function Select<T extends string | number>({ value, options, onChange, la
               if (option.value !== value) onChange(option.value);
             }}
           >
-            <span style={option.style}>{option.label}</span>
+            {option.value === 'expert' ? <ExpertLabel /> : <span style={option.style}>{option.label}</span>}
+            <Check className="select-check" aria-hidden="true" />
           </button>
         ))}
       </Popover>

@@ -18,6 +18,7 @@ import { FillChat, FillEdit, FillPin, FillTrash, FolderGlyph } from '../ui/Dokky
 import { ChatTitle } from '../ui/ChatTitle';
 import { Popover } from '../ui/Popover';
 import { Sentinel } from '../ui/Sentinel';
+import { ExecutorRows, ExecutorToggle } from '../chat/Executors';
 import { ChatState } from './ChatState';
 import { CloudChats, OtherComputerChats, useCloud, useOtherComputers } from './SurfaceChats';
 
@@ -58,8 +59,10 @@ const ChatRow = memo(function ChatRow({ chat, selected, now, folded, dragging, o
   const more = useRef<HTMLButtonElement>(null);
   const when = relativeTime(chat.updated_at ?? chat.created_at, now);
   const mark = useChatMark(chat.id);
+  const [expanded, setExpanded] = useState(false);
   return (
     <div className={`chat-slot${dragging ? ' dragging' : ''}`} data-reorder={String(chat.id)} data-folded={folded || undefined} inert={folded}>
+      <div className="chat-branch">
       <div
         className="chat-row"
         data-chat-id={String(chat.id)}
@@ -69,6 +72,7 @@ const ChatRow = memo(function ChatRow({ chat, selected, now, folded, dragging, o
           onMenu({ chat, anchor: { x: event.clientX, y: event.clientY } });
         }}
       >
+        <ExecutorToggle chat={chat} expanded={expanded} toggle={() => setExpanded(!expanded)} />
         <button type="button" className="chat-item" title={chat.title} onClick={() => openChat(chat)}>
           <ChatTitle id={String(chat.id)} title={chat.title} />
         </button>
@@ -78,6 +82,8 @@ const ChatRow = memo(function ChatRow({ chat, selected, now, folded, dragging, o
         <button ref={more} type="button" className="icon-btn chat-more" aria-label="Действия с чатом" onClick={() => onMenu({ chat, anchor: more })}>
           <Ellipsis aria-hidden="true" />
         </button>
+      </div>
+      {expanded && Boolean(chat.executors?.length) && <ExecutorRows items={chat.executors!} compact />}
       </div>
     </div>
   );

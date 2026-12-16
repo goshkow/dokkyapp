@@ -24,9 +24,9 @@ def flags() -> list[str]:
 @pytest.mark.skipif(os.name != "nt", reason="режимы отрисовки Windows")
 def test_gpu_mode_is_default_with_gpu_compositing():
     configure_webengine_rendering()
-    # Chromium на ANGLE Direct3D 11 с композитингом на видеокарте, Qt Quick на OpenGL
-    assert os.environ["QSG_RHI_BACKEND"] == "opengl"
+    assert os.environ["QSG_RHI_BACKEND"] == "d3d11"
     assert "--use-angle=d3d11" in flags()
+    assert "--ignore-gpu-blocklist" not in flags()
     # композитинг процессором в одном потоке давал 50-60 мс на кадр: его в обычном режиме быть не должно
     assert "--disable-gpu-compositing" not in flags() and "--disable-gpu" not in flags()
     assert os.environ.get("QT_QUICK_BACKEND") != "software"
@@ -49,7 +49,7 @@ def test_software_mode_uses_warp_not_single_thread_compositing(monkeypatch, valu
 def test_diagnostic_renderers(monkeypatch):
     monkeypatch.setenv("KODDI_RENDERER", "d3d11")
     configure_webengine_rendering()
-    assert "QSG_RHI_BACKEND" not in os.environ and "--use-angle=d3d11" in flags()
+    assert os.environ.pop("QSG_RHI_BACKEND") == "d3d11" and "--use-angle=d3d11" in flags()
     os.environ.pop("QTWEBENGINE_CHROMIUM_FLAGS", None)
     monkeypatch.setenv("KODDI_RENDERER", "opengl")
     configure_webengine_rendering()
@@ -71,16 +71,45 @@ def test_custom_flags_are_kept(monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="режимы отрисовки Windows")
-def test_user_renderer_flags_win(monkeypatch):
-    monkeypatch.setenv("QTWEBENGINE_CHROMIUM_FLAGS", "--use-angle=vulkan")
+@pytest.mark.parametrize("flag", ["--use-angle=vulkan", "--use-gl=desktop", "--disable-gpu"])
+def test_user_renderer_flags_win(monkeypatch, flag):
+    monkeypatch.setenv("QTWEBENGINE_CHROMIUM_FLAGS", flag)
+    monkeypatch.setenv("QSG_RHI_BACKEND", "opengl")
     configure_webengine_rendering()
-    assert flags() == ["--use-angle=vulkan"]
+    assert flags() == [flag]
+    assert os.environ["QSG_RHI_BACKEND"] == "opengl"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="режимы отрисовки Windows")
+def test_warp_keeps_software_adapter_when_compositing_is_disabled(monkeypatch):
+    monkeypatch.setenv("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu-compositing")
+    configure_webengine_rendering("software")
+    assert flags() == ["--disable-gpu-compositing", "--use-angle=d3d11-warp"]
+    assert os.environ["QSG_RHI_PREFER_SOFTWARE_RENDERER"] == "1"
 
 
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("KODDI_DATA_DIR", str(tmp_path))
     return tmp_path
+
+
+@pytest.mark.skipif(os.name != "nt", reason="режимы отрисовки Windows")
+def test_window_fallback_replaces_previous_backend(data_dir, monkeypatch):
+    from koddi import desktop
+
+    monkeypatch.setattr(desktop, "_ENV_BEFORE", dict.fromkeys(desktop._RENDER_KEYS))
+    monkeypatch.setattr(desktop, "d3d11_hardware_ok", lambda: True)
+    configure_webengine_rendering()
+    assert desktop.prepare_window_rendering() == "gpu"
+    assert flags() == ["--use-angle=d3d11"]
+    assert desktop.prepare_window_rendering() == "software"
+    assert flags() == ["--use-angle=d3d11-warp"]
+    assert os.environ["QSG_RHI_PREFER_SOFTWARE_RENDERER"] == "1"
+    assert desktop.prepare_window_rendering() == "safe"
+    assert "QSG_RHI_PREFER_SOFTWARE_RENDERER" not in os.environ
+    assert "QSG_RHI_BACKEND" not in os.environ
+    assert "--disable-gpu" in flags() and not any(value.startswith("--use-angle") for value in flags())
 
 
 def test_crash_before_window_falls_back_step_by_step(data_dir, monkeypatch):

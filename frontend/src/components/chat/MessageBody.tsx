@@ -1,4 +1,4 @@
-﻿import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+﻿import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DOKKY_UI_FENCE, dokkyUiAttach, onDokkyUiReady } from '../../lib/dokkyUi';
 import type { Message } from '../../lib/journal';
 import { renderMarkdown } from '../../lib/markdown';
@@ -112,8 +112,11 @@ export function AssistantBody({ id, content, running, message, highlight = true,
   return <div className="message-body-slot" ref={slot} />;
 }
 
+export const UserMeasurements = createContext<Set<() => boolean> | null>(null);
+
 /** Сообщение пользователя: обычный текст без разметки. Длинное показывает семь строк и раскрывается нажатием. */
 export function UserBody({ content }: { content: string }) {
+  const pending = useContext(UserMeasurements);
   const copy = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -122,13 +125,15 @@ export function UserBody({ content }: { content: string }) {
     const measure = () => {
       const line = parseFloat(getComputedStyle(node).lineHeight);
       // одну лишнюю строку прятать незачем: кнопка заняла бы столько же места
-      setLong(node.scrollHeight > line * 8 + 1);
+      const next = node.scrollHeight > line * 8 + 1;
+      setLong(next);
+      return next !== long;
     };
     const observer = new ResizeObserver(measure);
     observer.observe(node);
-    measure();
-    return () => observer.disconnect();
-  }, [content]);
+    pending?.add(measure);
+    return () => { observer.disconnect(); pending?.delete(measure); };
+  }, [content, pending]);
   const folded = long && !expanded;
   return (
     <div

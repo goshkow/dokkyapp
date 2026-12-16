@@ -1,3 +1,4 @@
+import { ChevronRight, Users } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
 
@@ -40,14 +41,21 @@ export function BackgroundAgents({ chatId }: { chatId: number }) {
   }, [chatId]);
   if (!agents.length && !failed) return null;
   return <section className="plan-timeline background-agents" aria-label="Фоновые агенты">
-    <h4>Фоновые агенты</h4>
-    {failed && <p role="status">Не удалось обновить результаты</p>}
+    <h4><Users aria-hidden="true" />Фоновые агенты</h4>
+    {failed && <p role="status" className="danger">Не удалось обновить результаты</p>}
     {agents.map((agent) => <details key={agent.id}>
-      <summary>{agent.title} · {labels[agent.status] ?? agent.status}</summary>
+      <summary>
+        <ChevronRight aria-hidden="true" />
+        <span>{agent.title}</span>
+        <small className={agent.status === 'failed' ? 'danger' : agent.status === 'completed' ? 'positive' : undefined}>
+          {labels[agent.status] ?? agent.status}
+        </small>
+      </summary>
       {agent.pending_messages > 0 && <p>В очереди сообщений: {agent.pending_messages}</p>}
-      {agent.undelivered_messages > 0 && <p>Не доставлено сообщений: {agent.undelivered_messages}</p>}
+      {agent.undelivered_messages > 0 && <p className="danger">Не доставлено сообщений: {agent.undelivered_messages}</p>}
       {agent.summary && <p>{agent.summary}</p>}
-      {agent.error && <p>{agent.error}</p>}
+      {agent.error && <p className="danger">{agent.error}</p>}
+      {!agent.summary && !agent.error && !agent.pending_messages && !agent.undelivered_messages && <p>Подробностей пока нет</p>}
     </details>)}
   </section>;
 }

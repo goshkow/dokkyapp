@@ -52,8 +52,23 @@ html:not(.glass) .composer-toolbar :is(.workspace-selector, .select-trigger) {
   color: var(--text);
   box-shadow: var(--float-shadow);
 }
-html:not(.glass) .composer-toolbar :is(.workspace-selector, .select-trigger) span { color: var(--text); }
+html:not(.glass) .composer-toolbar :is(.workspace-selector, .select-trigger) > span:not(.expert-label) { color: var(--text); }
 html:not(.glass) .composer-toolbar :is(.workspace-selector:hover, .select-trigger:hover:not(:disabled), .select-trigger[aria-expanded="true"]) { background: var(--solid-hover); }
+
+/* в узком чате сначала сокращаем название папки, сохраняя разрешения и режим */
+html:not(.glass) #composer[data-product-scope="development"] .composer-toolbar { container: code-controls / inline-size; }
+@container code-controls (width >= 0px) {
+  .agent-controls { flex-shrink: 0; max-width: calc(100% - 96px); }
+  .agent-controls .select-trigger:last-child { flex-shrink: 0; }
+}
+@container code-controls (width < 460px) {
+  html:not(.glass) .composer-toolbar .select-trigger { padding-inline: 8px; gap: 4px; }
+}
+@container code-controls (width < calc(13em + 155px)) {
+  .composer-toolbar .workspace-selector { flex: 0 0 36px; justify-content: center; }
+  .workspace-selector :is(span, svg:last-child) { display: none; }
+  .agent-controls { max-width: calc(100% - 42px); }
+}
 
 /* подпись правой панели в строке кнопок окна: закрывает панель кнопка в той же строке, вторая не нужна */
 @media (min-width: 861px) {
@@ -108,3 +123,32 @@ html:not(.glass) .card-head, html:not(.glass) .card-head span { font-weight: 500
 
 /* очередь и карточки над полем тоже сплошные */
 html:not(.glass) :is(#local-queue, .approval-panel) { background: var(--panel); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+
+/* в контрастной теме Windows обычная заливка кнопки совпадает с фоном панели */
+@media (forced-colors: active) {
+  html:not(.glass) .pref-switch {
+    forced-color-adjust: none;
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+    background: ButtonFace;
+  }
+  html:not(.glass) .pref-switch::after { background: ButtonText; box-shadow: none; }
+  html:not(.glass) .pref-switch[aria-checked="true"] { background: Highlight; }
+  html:not(.glass) .pref-switch[aria-checked="true"]::after { background: HighlightText; }
+  html:not(.glass) .pref-switch:focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }
+  html:not(.glass) .pref-pictures :is(.pref-win, .pref-lines) { display: none; }
+  html:not(.glass) .pref-pictures button { min-height: 44px; padding: 6px; }
+  html:not(.glass) :is(
+    :is(.pref-segment, .pref-pictures) button[aria-pressed="true"],
+    .panel-setup-modes button[aria-checked="true"],
+    .side-tile[aria-current="page"],
+    :is(.task-tabs, .lib-tabs, .map-modes) button[aria-selected="true"]
+  ) {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    outline-color: ButtonText;
+    box-shadow: none;
+    transition: none;
+  }
+}

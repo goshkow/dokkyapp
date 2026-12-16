@@ -22,6 +22,17 @@ WEB_NEXT = ROOT / "backend/koddi/desktop/web-next"
 WEB_LEGACY = ROOT / "backend/koddi/desktop/web"
 
 
+WINDOWS_INIT = """
+    document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.classList.add('desktop-window', 'platform-win', 'role-main');
+        const css = document.createElement('link');
+        css.rel = 'stylesheet';
+        css.href = '/ui/desktop-window.css';
+        document.head.append(css);
+    });
+"""
+
+
 class _Handler(SimpleHTTPRequestHandler):
     base = WEB_NEXT
 
@@ -207,7 +218,7 @@ class Api:
 
 
 @contextmanager
-def browser_page(api: Api, *, viewport=(1280, 860), legacy=False, init_script: str | None = None, args: list[str] | None = None, clock: bool = False, setup=None):
+def browser_page(api: Api, *, viewport=(1280, 860), legacy=False, init_script: str | None = None, args: list[str] | None = None, clock: bool = False, setup=None, device_scale_factor: float = 1):
     """Открывает собранный интерфейс на подставном API и возвращает страницу."""
     handler = type("Handler", (_Handler,), {"base": WEB_LEGACY if legacy else WEB_NEXT})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -216,7 +227,7 @@ def browser_page(api: Api, *, viewport=(1280, 860), legacy=False, init_script: s
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True, args=args or [])
-            page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]}, bypass_csp=True)
+            page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]}, bypass_csp=True, device_scale_factor=device_scale_factor)
             page.errors = errors  # type: ignore[attr-defined]
             page.on("pageerror", lambda error: errors.append(str(error)))
             if clock:  # время страницы можно перематывать: периодические опросы проверяются без ожидания

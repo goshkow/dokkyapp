@@ -82,7 +82,7 @@ export interface UsageBundle {
   dokky?: {
     usage?: { cached_tokens?: number; prompt_tokens?: number; context_tokens?: number };
     cache?: { prompt_tokens?: number; valid_until?: string };
-    billing?: { window_used_percent?: number; window_resets_at?: string | null; remaining_percent?: number };
+    billing?: { window_used_percent?: number | null; window_resets_at?: string | null; remaining_percent?: number };
     context?: { used_tokens?: number; window_tokens?: number; percent?: number };
   };
 }

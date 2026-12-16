@@ -143,7 +143,7 @@ export function Composer() {
       />
       <footer ref={bar} className="composer-toolbar">
         {development && (
-          <button id="workspace-selector" type="button" className="workspace-selector chat-control" data-glass={barGlass ? 'pill' : undefined} title="Выбрать рабочую папку" aria-label="Выбрать рабочую папку" aria-haspopup="dialog" onClick={guarded(chooseWorkspace)}>
+          <button id="workspace-selector" type="button" className="workspace-selector chat-control" data-glass={barGlass ? 'pill' : undefined} title={project ? `Выбрать рабочую папку · ${project.name}` : 'Выбрать рабочую папку'} aria-label="Выбрать рабочую папку" aria-haspopup="dialog" onClick={guarded(chooseWorkspace)}>
             <Folder size={15} aria-hidden="true" />
             <span>{project?.name || 'Выбрать проект'}</span>
             <ChevronRight size={12} aria-hidden="true" />
@@ -178,7 +178,7 @@ export function Composer() {
               glass={barGlass ? 'mode' : undefined}
               value={currentReasoningMode()}
               disabled={reasoningDisabled}
-              options={[{ value: 'light', label: 'Light' }, { value: 'pro', label: 'Pro' }, { value: 'max', label: 'Max' }]}
+              options={[{ value: 'light', label: 'Light' }, { value: 'pro', label: 'Pro' }, { value: 'max', label: 'Max' }, { value: 'expert', label: 'Эксперт' }]}
               onChange={(value) => guarded(() => changeReasoningMode(value))()}
             />
           )}

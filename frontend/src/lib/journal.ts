@@ -38,6 +38,7 @@ export interface TurnInfo {
 }
 
 export interface MessageMeta {
+  agent_role?: 'expert' | 'executor';
   status?: string;
   channel?: string;
   kind?: string;

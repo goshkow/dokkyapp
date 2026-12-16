@@ -17,7 +17,7 @@ export function trayPayload(limits: Limits | null, catalog: Catalog | null): Tra
   const free = limits.plan === 'free';
   return {
     plan: planName(limits.plan, catalog) || null,
-    window: !free && limits.windowRemaining != null
+    window: !free && limits.windowHours != null && limits.windowRemaining != null
       ? { remaining: limits.windowRemaining, hours: limits.windowHours, resets_at: seconds(limits.windowResetsAt) }
       : null,
     total: !free && limits.remaining != null ? { remaining: limits.remaining, resets_at: seconds(limits.expiresAt) } : null,

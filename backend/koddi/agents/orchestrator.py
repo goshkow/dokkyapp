@@ -12,11 +12,12 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
+from koddi.agents import expert, subagents
 from koddi.agents.questions import PROPERTIES as QUESTION_PROPERTIES
 from koddi.agents.questions import normalize as normalize_questions, summary as question_summary
 from koddi.agents.queue import request_queue
 from koddi.agents.progress import FailureTracker, local_title, plan_error, progress_text, remaining_steps, resumes_plan, title_source
-from koddi.tools.read_tools import RESEARCH_TOOLS
+from koddi.tools.read_tools import DIRECT_EDITS, RESEARCH_TOOLS, WITHOUT_COMMANDS
 from koddi.agents.telemetry import ObservedClient, TurnMetrics, current_metrics
 from koddi.agents.history import (
     CHECKPOINT,
@@ -42,7 +43,7 @@ from koddi.telemetry.errors import report_error
 from koddi.policy.describe import describe_action
 from koddi.policy.grants import permission_profile as access_profile
 from koddi.policy.instructions import format_instructions
-from koddi.policy.reach import explicit_read_only, scope_check, wide_reach
+from koddi.policy.reach import explicit_no_commands, explicit_read_only, scope_check, wide_reach
 from koddi.policy.review import review_action
 from koddi.agents.recovery import current_owner
 from koddi.remote import RemoteAIClient, remote_config
@@ -238,10 +239,21 @@ async def prefetch_reads(calls, runner, cancel_event, *, usable, hook) -> dict[s
 
 
 def _call_arguments(call: dict) -> dict | None:
+    raw = call["arguments"]
     try:
-        args = json.loads(call["arguments"])
+        args = json.loads(raw)
     except (ValueError, TypeError):
-        return None
+        # у готового текстового отчёта иногда теряется только последняя скобка.
+        # действия, неполные строки и доказательства не восстанавливаем. Гейт остаётся обязательным
+        if call.get("name") != "task.complete" or not isinstance(raw, str) or not raw.rstrip().endswith('"'):
+            return None
+        try:
+            pairs = json.loads(raw + "}", object_pairs_hook=list)
+        except ValueError:
+            return None
+        if len(pairs) != 1 or pairs[0][0] != "summary" or not isinstance(pairs[0][1], str):
+            return None
+        args = dict(pairs)
     return args if isinstance(args, dict) else None
 
 
@@ -263,26 +275,24 @@ def _brief_arguments(args: object) -> dict:
     return {key: str(args[key])[:200] for key in ("path", "query", "pattern", "command", "url", "symbol") if key in args}
 
 
-async def _read_only_delegations(rest: list[dict], project_id: int | None, workspace: Path | None, *,
-                                 first: dict) -> list[tuple[str, dict]]:
-    """Следующие подряд читающие поручения, если и первое читающее: их можно запустить вместе с ним."""
+async def _parallel_delegations(rest: list[dict], project_id: int | None, workspace: Path | None, *,
+                                 first: dict, writers: bool) -> list[tuple[str, dict]]:
+    """Группа соседних поручений. В режиме эксперта запись защищает общий замок."""
     from koddi.agents.subagents import resolve
 
-    def read_only(args: dict | None) -> bool:
+    def eligible(args: dict | None) -> bool:
         # группа запускается до того, как цикл дойдёт до каждого вызова: аргументы проверяются здесь же
-        if (not args or not isinstance(args.get("title"), str) or not isinstance(args.get("task"), str)
-                or not args["task"].strip() or not isinstance(args.get("agent", ""), str)
-                or ("mode" in args and args["mode"] not in {"development", "debug", "plan", "review"})
-                or set(args) - {"title", "task", "agent", "mode"}):
+        if not args or AgentOrchestrator._control_error("task.delegate", args):
             return False
-        return resolve(args.get("agent"), project_id, _owner_or_empty(), workspace).get("read_only") is True
+        spec = resolve(args.get("agent"), project_id, _owner_or_empty(), workspace)
+        return bool(spec.get("read_only") or (writers and spec.get("name") == "general"))
 
-    if not await asyncio.to_thread(read_only, first):
+    if not await asyncio.to_thread(eligible, first):
         return []
     group = []
     for call in rest:
         args = _call_arguments(call)
-        if call["name"] != "task.delegate" or not await asyncio.to_thread(read_only, args):
+        if call["name"] != "task.delegate" or not await asyncio.to_thread(eligible, args):
             break
         group.append((call["id"], args))
     return group
@@ -453,15 +463,21 @@ CONTROL_TOOLS = [
     ),
     control_tool(
         "task.delegate",
-        "Delegate a self-contained subtask to a subagent with its own context; you get back only its final report, so "
+        "Delegate a self-contained subtask to a subagent with its own context; you get back a compact report and action log, so "
         "your context stays small. agent: 'explore' - read-only research (find code, read files, answer a question); "
         "several explore calls in one step run in parallel. 'general' (default) - can change files and run commands, "
-        "one at a time. Project agents (listed in the request when the user trusted them) are called by name. The "
+        "in Expert mode up to three can work concurrently with serialized writes. Project agents (listed in the request when the user trusted them) are called by name. The "
         "subagent does not see this conversation: put everything it needs into task.",
         {
             "title": {"type": "string"},
             "task": {"type": "string"},
             "agent": {"type": "string"},
+            "owned_files": {
+                "type": "array", "maxItems": 16, "uniqueItems": True,
+                "items": {"type": "string", "minLength": 1, "maxLength": 240},
+                "description": "Expert general writers only. Exact project-relative files this writer may edit. "
+                               "Disjoint per batch. Omit for read-only work or unknown paths.",
+            },
             "mode": {"type": "string", "enum": ["plan", "development", "debug", "review"]},
         },
         required=["title", "task"],
@@ -600,7 +616,7 @@ def failure_text(exc: BaseException) -> str:
     return redact(str(exc))
 
 
-def create_message(chat_id: int, kind: str, turn_id: int | None = None) -> int:
+def create_message(chat_id: int, kind: str, turn_id: int | None = None, agent_role: str | None = None) -> int:
     with db() as conn:
         return int(
             conn.execute(
@@ -611,6 +627,7 @@ def create_message(chat_id: int, kind: str, turn_id: int | None = None) -> int:
                         {
                             "status": "running",
                             "kind": kind,
+                            **({"agent_role": agent_role} if agent_role else {}),
                             "turn_id": turn_id,
                             "events": [],
                             "started_at": datetime.now(timezone.utc).isoformat(
@@ -674,9 +691,16 @@ def wake_answer(request_id: int) -> None:
 class AgentOrchestrator:
     """Цикл инструментов с удалённой моделью: история провайдера и история интерфейса хранятся отдельно."""
 
-    def __init__(self, client: RemoteAIClient | None = None, *, _depth: int = 0):
+    def __init__(self, client: RemoteAIClient | None = None, *, _depth: int = 0,
+                 _writer: asyncio.Lock | None = None, _parent_turn: int | None = None,
+                 _no_commands: bool = False, _team: expert.Team | None = None, _member: str = ""):
         self.client = client
         self._depth = _depth
+        self._writer = _writer
+        self._parent_turn = _parent_turn
+        self._no_commands = _no_commands
+        self._team = _team
+        self._member = _member
 
     async def run(
         self,
@@ -700,11 +724,19 @@ class AgentOrchestrator:
         options.pop("_context_checkpoint", None)
         agent_tools = options.pop("_agent_tools", None)
         background_read_only = options.pop("_background_read_only", False)
+        sibling_writer = asyncio.Lock()
+        writer_held = False
+        coordinator = False
+        team, member = self._team, self._member
+        team_view = team.snapshot(member) if team else None
+        shared_writes = team is not None and team.parallel_writes
         request = display_message if display_message is not None else user_message
         research = mode == "research" or (
             self._depth == 0 and mode in {"development", "debug", "build"} and explicit_read_only(request)
         )
-        skip_hooks = background_read_only or research
+        # ограничение задаёт человек. Текст поручения, отчёт или аргументы модели не могут отменить QA
+        no_commands = self._no_commands or (not self._depth and explicit_no_commands(request))
+        skip_hooks = background_read_only or research or no_commands
         if config.get("provider") == "dokky":
             options["_chat_id"] = chat_id
         title_task = None
@@ -727,9 +759,9 @@ class AgentOrchestrator:
             )
             turn_id = int(
                 conn.execute(
-                    "INSERT INTO turns(chat_id,status,owner_pid,owner_token,queued_request_id,history_from) "
-                    "VALUES (?,'running',?,?,?,(SELECT COALESCE(MAX(id),0) FROM agent_history WHERE chat_id=?))",
-                    (chat_id, *current_owner(), queued_request_id, chat_id),
+                    "INSERT INTO turns(chat_id,status,owner_pid,owner_token,queued_request_id,parent_turn_id,history_from) "
+                    "VALUES (?,'running',?,?,?,?,(SELECT COALESCE(MAX(id),0) FROM agent_history WHERE chat_id=?))",
+                    (chat_id, *current_owner(), queued_request_id, self._parent_turn, chat_id),
                 ).lastrowid
             )
             conn.execute(
@@ -856,29 +888,41 @@ class AgentOrchestrator:
 
         async def take_corrections() -> list[dict]:
             """Сообщения, которые человек отправил «сейчас» во время работы: агент читает их между шагами."""
-            nonlocal research, skip_hooks, completion_reminded, preserve_criteria
+            nonlocal research, skip_hooks, no_commands, completion_reminded, preserve_criteria
             result = []
             for item in request_queue.waiting_corrections(chat_id, mode) if self._depth == 0 else []:
                 content = await with_attachments(item["content"], item["attachment_ids"]) if item["attachment_ids"] else item["content"]
                 message = await durable_write(request_queue.take_correction, chat_id, turn_id, item, content)
                 if message:
                     completion_reminded = preserve_criteria = False
+                    if explicit_no_commands(item["content"]):
+                        no_commands = skip_hooks = True
+                        allowed_names.intersection_update(WITHOUT_COMMANDS)
                     if explicit_read_only(item["content"]):
                         research = skip_hooks = True
                         allowed_names.intersection_update(RESEARCH_TOOLS | {"task.complete", "task.ask_user"})
                     result.append(message)
             return result
 
-        async def delegate(call_id: str, args: dict, *, existing: dict | None = None,
+        async def delegate(call_id: str, args: dict, *, batch: expert.Team | None = None, existing: dict | None = None,
                            child_cancel_override: threading.Event | None = None, followup: str | None = None):
             """Сабагент в своём чате: события прогресса для ленты, последним - результат для модели (dict)."""
             from koddi.agent_runtime import create_task, update_task_status
-            from koddi.agents import subagents
 
             spec = await asyncio.to_thread(subagents.resolve, args.get("agent"), project_id, _owner_or_empty(), workspace)
             if "error" in spec:
                 yield {"ok": False, **spec}
                 return
+            if research and not spec["read_only"]:
+                yield {"ok": False, "error": "Для исследования доступен только explore."}
+                return
+            if coordinator and not batch and args.get("owned_files") and spec["name"] == "general":
+                batch = expert.Team([(call_id, args)])
+            if batch:
+                if call_id in batch.conflicts:
+                    yield {"ok": False, "error_code": "team_conflict", "error": batch.conflicts[call_id]}
+                    return
+                batch.status(call_id, "running")
             title = str(args.get("title") or "Подзадача").strip()[:120] or "Подзадача"
             child_mode = args.get("mode") or "development"
             if existing is None:
@@ -893,7 +937,16 @@ class AgentOrchestrator:
             else:
                 child_chat = existing["chat_id"]
                 child_task = {"id": existing["id"]}
+            from koddi.events import event_bus
+
+            async def finish(status: str, progress: dict | None = None):
+                update_task_status(child_task["id"], status, progress=progress)
+                if existing is None:
+                    await event_bus.publish("subagent.finished", {"chat_id": chat_id, "agent_id": child_task["id"]})
+
             update_task_status(child_task["id"], "running")
+            if existing is None:
+                await event_bus.publish("subagent.started", {"chat_id": chat_id, "agent_id": child_task["id"]})
             if not spec["read_only"]:
                 from koddi.changes.writer import release as release_writer
 
@@ -902,7 +955,7 @@ class AgentOrchestrator:
             child_options = dict(options)
             if spec["tools"] is not None:
                 child_options["_agent_tools"] = spec["tools"]
-            if existing is not None:
+            if existing is not None or research:
                 child_options["_background_read_only"] = True
             # своя отмена: лимит времени останавливает только сабагента, а отмена хода - и его.
             # время, пока сабагент ждёт ответа человека, в лимит не входит
@@ -912,21 +965,26 @@ class AgentOrchestrator:
             def expired() -> bool:
                 return clock["paused"] is None and monotonic() > clock["deadline"]
 
+            child_owner = existing["owner"] if existing is not None else _owner_or_empty()
+
             async def watch():
                 next_owner_check = 0.0
                 while not child_cancel.is_set():
                     if cancel_event.is_set() or expired():
                         child_cancel.set()
                         return
-                    if existing is not None and monotonic() >= next_owner_check:
-                        if await asyncio.to_thread(_owner_or_empty) != existing.get("owner"):
+                    if monotonic() >= next_owner_check:
+                        if await asyncio.to_thread(_owner_or_empty) != child_owner:
                             child_cancel.set()
                             return
                         next_owner_check = monotonic() + 1
                     await asyncio.sleep(0.2)
 
             watcher = asyncio.create_task(watch())
-            child_stream = AgentOrchestrator(client.client, _depth=self._depth + 1).run(
+            child_stream = AgentOrchestrator(client.client, _depth=self._depth + 1,
+                                             _writer=sibling_writer if coordinator else None,
+                                             _parent_turn=turn_id if existing is None else None,
+                                             _no_commands=no_commands, _team=batch, _member=call_id).run(
                 chat_id=child_chat, project_id=project_id, workspace=workspace,
                 user_message=followup if followup is not None else f"{spec['role']}\n\nTask:\n{args['task']}",
                 display_message=followup if followup is not None else args["task"],
@@ -935,6 +993,7 @@ class AgentOrchestrator:
             progress = {"call_id": call_id, "task_id": child_task["id"], "chat_id": child_chat, "title": title,
                         "agent": spec["name"]}
             timed_out = False
+            step_errors = []
             try:
                 yield sse("task.progress", {**progress, "event": "started"})
                 async for event in child_stream:
@@ -946,6 +1005,16 @@ class AgentOrchestrator:
                     if kind == "agent.input_required":
                         clock["paused"] = clock["paused"] or monotonic()
                         yield event  # вопрос или подтверждение сабагента задаёт окно родителя
+                    elif coordinator and kind == "tool.result":
+                        # отказ до запуска инструмента не попадает в tool_calls
+                        try:
+                            completed = json.loads(body)
+                        except ValueError:
+                            continue
+                        action = completed.get("result")
+                        if isinstance(action, dict) and action.get("ok") is False:
+                            step_errors.append({"tool": completed.get("name"),
+                                                "error": str(action.get("error") or action.get("reason") or "")[:200]})
                     elif kind == "tool.call":
                         try:
                             called = json.loads(body)
@@ -955,44 +1024,58 @@ class AgentOrchestrator:
                                                     "arguments": _brief_arguments(called.get("arguments"))})
             except asyncio.CancelledError:
                 if cancel_event.is_set() or not expired():
-                    update_task_status(child_task["id"], "cancelled")
+                    await finish("cancelled")
                     raise
                 timed_out = True
             except GeneratorExit:
-                update_task_status(child_task["id"], "cancelled")
+                await finish("cancelled")
+                raise
+            except Exception:
+                await finish("failed")
                 raise
             finally:
                 watcher.cancel()
                 await child_stream.aclose()
             with db() as conn:
-                row = conn.execute("SELECT status FROM turns WHERE chat_id=? ORDER BY id DESC LIMIT 1", (child_chat,)).fetchone()
+                row = conn.execute("SELECT status,id FROM turns WHERE chat_id=? ORDER BY id DESC LIMIT 1", (child_chat,)).fetchone()
                 content = conn.execute(
-                    "SELECT content FROM messages WHERE chat_id=? AND role='assistant' AND content<>'' ORDER BY id DESC LIMIT 1",
-                    (child_chat,),
+                    "SELECT content FROM messages WHERE chat_id=? AND role='assistant' AND content<>'' "
+                    "AND json_extract(metadata_json,'$.turn_id')=? ORDER BY id DESC LIMIT 1",
+                    (child_chat, row["id"] if row else None),
                 ).fetchone()
             child_status = row[0] if row else "failed"
-            result = {"ok": child_status == "completed", "agent": spec["name"], "task_id": child_task["id"],
+            result = {"ok": not timed_out and child_status == "completed", "agent": spec["name"], "task_id": child_task["id"],
                       "chat_id": child_chat, "summary": content[0] if content else "",
                       "status": "timeout" if timed_out else child_status}
+            if coordinator and row:
+                result["observed"] = await asyncio.to_thread(expert.evidence, row["id"], step_errors)
+                if not result["ok"]:
+                    result["error"] = ("Отчёт неполный. Проверьте уже применённые изменения и возьмите на себя "
+                                       "только недостающую часть задания.")
+                if len(result["summary"]) > 3500:
+                    # в конце отчёта обычно остаются оговорки и пропущенные проверки
+                    result["summary"] = result["summary"][:2400] + "\n…\n" + result["summary"][-1050:]
+                    result["summary_truncated"] = True
             if timed_out:
                 result["error"] = (f"Сабагент не уложился в {subagents.TIMEOUT_SECONDS // 60} минут и остановлен; "
                                    "summary - то, что он успел сообщить.")
-            update_task_status(child_task["id"], child_status, progress=result)
+            await finish(result["status"], result)
             yield sse("task.progress", {**progress, "event": "finished", "status": result["status"]})
             yield result
 
         async def delegate_together(group: list[tuple[str, dict]], results: dict[str, dict]):
-            """Читающие сабагенты одного шага - одновременно (не больше PARALLEL_LIMIT); события идут по мере прихода."""
+            """Сабагенты одного шага - одновременно (не больше PARALLEL_LIMIT); события идут по мере прихода."""
             from koddi.agents.subagents import PARALLEL_LIMIT as AGENTS_AT_ONCE
 
             stream: asyncio.Queue = asyncio.Queue()
             limit = asyncio.Semaphore(AGENTS_AT_ONCE)
+            batch = expert.Team(group) if coordinator else None
 
             async def one(call_id: str, args: dict):
                 results[call_id] = {"ok": False, "error": "Сабагент не запустился."}
                 try:
                     async with limit:
-                        async for item in delegate(call_id, args):
+                        async for item in delegate(call_id, args, batch=batch):
                             if isinstance(item, str):
                                 await stream.put(item)
                             else:
@@ -1001,6 +1084,8 @@ class AgentOrchestrator:
                     audit_event("WARNING", "agents.subagent_failed", type(exc).__name__, {"chat_id": chat_id})
                     results[call_id] = {"ok": False, "error": f"Сабагент завершился с ошибкой: {type(exc).__name__}"}
                 finally:
+                    if batch and call_id not in batch.conflicts:
+                        batch.status(call_id, results[call_id].get("status", "failed"))
                     await stream.put(None)
 
             workers = [asyncio.create_task(one(call_id, args)) for call_id, args in group]
@@ -1021,8 +1106,6 @@ class AgentOrchestrator:
             owner = _owner_or_empty()
 
             async def run_background(record: dict, child_cancel: threading.Event, message: str | None) -> dict:
-                from koddi.agents import subagents
-
                 if _owner_or_empty() != owner or record.get("project_id") != project_id:
                     return {"ok": False, "status": "cancelled", "error": "Аккаунт или проект изменился"}
                 spec = await asyncio.to_thread(subagents.resolve, record["agent"], project_id, owner, workspace)
@@ -1116,9 +1199,15 @@ class AgentOrchestrator:
                 tools = [t for t in tools if t["function"]["name"] != "task.ask_user"] + controls
                 if context_limit(config) < SMALL_WINDOW_TOKENS:
                     tools = [t for t in tools if t["function"]["name"] not in SMALL_WINDOW_SKIP]
+            depth = "light"
+            if config.get("provider") == "dokky":
+                from koddi.dokky.coding import turn_mode
+
+                depth = turn_mode(chat_id)
+                coordinator = depth == "expert" and not self._depth and mode in {"development", "debug", "research"}
             mcp_bindings = {}
             # сабагенту со своим набором MCP не передаётся: не поднимаем серверы и не спрашиваем о них зря
-            if workspace and not research and agent_tools is None and (
+            if workspace and not research and not coordinator and not shared_writes and not no_commands and agent_tools is None and (
                 mode in {"development", "debug"}
                 or (config.get("provider") == "dokky" and mode in {"plan", "review"})
             ):
@@ -1197,6 +1286,16 @@ class AgentOrchestrator:
                 keep = set(agent_tools) | CHILD_CONTROLS
                 tools = [item for item in tools if item["function"]["name"] in keep]
                 allowed_names &= keep
+            if self._depth:
+                allowed_names -= {"task.delegate", "task.background_start", "task.background"}
+            if coordinator:
+                allowed_names &= RESEARCH_TOOLS | expert.CONTROL
+                allowed_names.add("task.delegate")
+            if shared_writes:
+                # при параллельной правке запись только через общий учёт файлов. Команды интеграции - после пакета
+                allowed_names &= RESEARCH_TOOLS | DIRECT_EDITS | subagents.CHILD_CONTROLS | {"qa.run", "quality.run"}
+            if no_commands:
+                allowed_names &= WITHOUT_COMMANDS
             # инструменты, которых в закреплённой сессии уже нет в приложении: вызов получает отказ, ход не обрывается
             stale_tools: set[str] = set()
             if config.get("provider") == "dokky":
@@ -1237,17 +1336,15 @@ class AgentOrchestrator:
             current_context = None
             pinned_system = None
             context_checkpoint = False
-            depth = "light"
             if config.get("provider") == "dokky":
-                from koddi.dokky.coding import load as load_session, turn_mode
+                from koddi.dokky.coding import load as load_session
 
-                depth = turn_mode(chat_id)
                 system = compose_coding_system_prompt()
                 # у начатого чата system закреплён сервером: что в нём устарело, доедет снимком
                 started = (await asyncio.to_thread(load_session, chat_id) or {}).get("messages") or []
                 pinned_system = str(started[0].get("content") or "") if started and started[0].get("role") == "system" else None
                 current_context = compose_coding_context(
-                    project_id=project_id, mode="research" if research else mode, workspace=workspace, memory=memory, plan=plan, depth=depth, project_map=project_map,
+                    project_id=project_id, mode="research" if research else mode, workspace=workspace, memory=memory, plan=plan, depth=depth, executor=bool(self._depth), no_commands=no_commands, team=team_view, project_map=project_map,
                     hints=hints, profile=profile, pinned_system=pinned_system,
                 )
             else:
@@ -1293,7 +1390,7 @@ class AgentOrchestrator:
                             if "event" in event:
                                 yield sse(event["event"], {k: v for k, v in event.items() if k != "event"})
                     except DokkyError as exc:
-                        if not soft_dokky_error(exc):
+                        if "expert" in (depth, canonical["session"].get("reasoning_mode")) or not soft_dokky_error(exc):
                             raise
                         # смена режима остаётся отложенной и применится со следующим сообщением
                         drop_transition(chat_id)
@@ -1328,6 +1425,9 @@ class AgentOrchestrator:
 
                     # порядок прежних функций сохраняем для кэша. Новые добавляем в конец,
                     # изменённые берём из текущей версии, недоступные больше не предлагаем.
+                    # незавершённый запрос выше повторяется в исходном виде. В новом показываем только инструменты роли
+                    if coordinator or no_commands or (self._depth and depth == "expert"):
+                        tools = [item for item in tools if item["function"]["name"] in allowed_names]
                     pinned = canonical["tools"]
                     order = {item["function"]["name"]: i for i, item in enumerate(pinned)}
                     tools = tool_schemas_for_new_session(
@@ -1414,11 +1514,15 @@ class AgentOrchestrator:
                 }
                 messages.append(reminder)
                 await durable_write(journal, chat_id, reminder)
+            agent_role = "executor" if self._depth else "expert" if depth == "expert" else None
             runner = ToolRunner(workspace, project_id, turn_id, False, cancel_event, review_actions=True)
             # инженерный цикл (red/green, атака на предпосылку) включается только в сессиях с quality.run:
             # закреплённые старые сессии ведут себя как раньше
-            runner.ub_workflow = "quality.run" in {item["function"]["name"] for item in tools}
+            runner.ub_workflow = ("quality.run" in {item["function"]["name"] for item in tools}
+                                  or (coordinator and "qa.run" in allowed_names))
             runner.quality_depth = depth
+            if team:
+                runner.reserve_edits = lambda paths: team.reserve(member, paths)
             reach_checked: set[str] = set()
             if first and config.get("provider") == "dokky":
                 with db() as conn:
@@ -1523,7 +1627,7 @@ class AgentOrchestrator:
 
                     if force_compaction or measured_context >= context_limit(active_config) * 0.9:
                         current_context = compose_coding_context(
-                            project_id=project_id, mode=mode, workspace=workspace, memory=memory, plan=plan, depth=depth, project_map=project_map,
+                            project_id=project_id, mode=mode, workspace=workspace, memory=memory, plan=plan, depth=depth, executor=bool(self._depth), no_commands=no_commands, team=team_view, project_map=project_map,
                             hints=hints, profile=profile, pinned_system=pinned_system,
                         )
                         try:
@@ -1566,7 +1670,7 @@ class AgentOrchestrator:
                     if current_context is not None:
                         current_context = compose_coding_context(
                             project_id=project_id, mode=mode, workspace=workspace,
-                            memory=memory, plan=plan, depth=depth, project_map=project_map, hints=hints,
+                            memory=memory, plan=plan, depth=depth, executor=bool(self._depth), no_commands=no_commands, team=team_view, project_map=project_map, hints=hints,
                             profile=profile, pinned_system=pinned_system,
                         )
                         fixed.append(current_context)
@@ -1666,7 +1770,7 @@ class AgentOrchestrator:
                 metrics.loop_cycles = step
                 yield sse("agent.step", {"step": step})
                 text, calls, reason = "", [], None
-                message_id = await durable_write(create_message, chat_id, "text", turn_id)
+                message_id = await durable_write(create_message, chat_id, "text", turn_id, agent_role)
                 created_ids.append(message_id)
                 last_flush = 0.0
                 stream_options = dict(options)
@@ -1785,10 +1889,10 @@ class AgentOrchestrator:
 
                     needs_gate = bool(contract.get("acceptance") or await asyncio.to_thread(gate.turn_changes, turn_id))
                     remind_complete = needs_gate and not completion_reminded
-                    if needs_gate and completion_reminded and not soft_kind and "qa.run" in allowed_names:
+                    if needs_gate and completion_reminded and not soft_kind and (no_commands or "qa.run" in allowed_names):
                         decision = await asyncio.to_thread(
                             gate.evaluate, turn_id=turn_id, workspace=workspace, project_id=project_id,
-                            mode=mode, tool_names=allowed_names, evidence=None, review_enabled=False, final_attempt=True,
+                            mode=mode, tool_names=allowed_names, evidence=None, review_enabled=False, final_attempt=True, no_commands=no_commands,
                             blocked_steps=[s["title"] for s in plan if s["status"] == "blocked"],
                         )
                         if decision.report:
@@ -1858,6 +1962,9 @@ class AgentOrchestrator:
                             "soft_" + soft_kind, "SoftNudge", stage="step", reasoning_mode=depth, step=step,
                         )
                         audit_event("WARNING", "ai.soft_nudge", soft_kind, {"step": step, "count": soft_nudges})
+                        if self._depth and depth == "expert" and soft_nudges > 1:
+                            # повтор без прогресса отдаём родителю как сбой, а не успешное выполнение
+                            raise ValueError(SOFT_STOP_NOTES[soft_kind])
                         if soft_nudges > SOFT_NUDGE_LIMIT:
                             # модель так и не сдвинулась: ход завершается понятным объяснением, история сохранена
                             note = SOFT_STOP_NOTES[soft_kind]
@@ -1893,9 +2000,10 @@ class AgentOrchestrator:
                         completion_reminded = True
                         reminder = {
                             "role": "user",
-                            "content": "Check the latest changes with qa.run when available. Resolve any remaining "
-                                       "requirements and call task.complete with summary and evidence for each "
-                                       "acceptance criterion. State actual blockers. Do not repeat the report as plain text.",
+                            "content": ("Commands are forbidden. Mark untested criteria unverified. " if no_commands else
+                                        "Check the latest changes with qa.run when available. ")
+                                       + "Resolve any remaining requirements and call task.complete with summary and "
+                                       "evidence for each acceptance criterion. State actual blockers. Do not repeat the report as plain text.",
                         }
                         messages.append(reminder)
                         await durable_write(journal, chat_id, reminder)
@@ -1994,6 +2102,10 @@ class AgentOrchestrator:
                         or name not in allowed_names
                     ):
                         result = {"ok": False, "error": "Инструмент недоступен в активном режиме."}
+                    elif no_commands and name in DIRECT_EDITS and await asyncio.to_thread(
+                        subagents.has_executable_hooks, project_id, workspace
+                    ):
+                        result = {"ok": False, "error": "Для правки нужны исполняемые хуки проекта. Пользователь запретил запуск команд."}
                     elif name in stale_tools:
                         result = {"ok": False, "error": "Инструмент изменился после начала диалога и сейчас недоступен. Используй доступные инструменты текущего хода."}
                     elif error := self._control_error(name, args):
@@ -2037,6 +2149,9 @@ class AgentOrchestrator:
                             else:
                                 preserve_criteria = False
                                 result = {"ok": True, "response": value}
+                    elif coordinator and name == "task.complete" and any(c["name"] == "task.delegate" for c in calls):
+                        result = {"ok": False, "error": "Сначала проверьте фактический результат исполнителей. "
+                                  "Сопоставьте изменения, пропуски и проверки с каждым требованием."}
                     elif name == "task.complete":
                         diagnostics = getattr(runner, "completion_diagnostics", lambda: [])()
                         result = None
@@ -2056,6 +2171,7 @@ class AgentOrchestrator:
                                 client, selected, cancel_event, turn_id=turn_id, workspace=workspace, project_id=project_id,
                                 mode=mode, tool_names={t["function"]["name"] for t in tools} & allowed_names,
                                 evidence=args.get("evidence"), task=user_message, runner=runner, depth=depth,
+                                no_commands=no_commands,
                                 blocked_steps=[s["title"] for s in plan if s["status"] == "blocked"],
                             ):
                                 if isinstance(value, str):
@@ -2076,7 +2192,7 @@ class AgentOrchestrator:
 
                                 await durable_write(gate.save, turn_id, commit_message=suggested_commit)
                             completion_summary = args["summary"] + (f"\n\n---\n{quality_report}" if quality_report else "")
-                            final_id = await durable_write(create_message, chat_id, "text", turn_id)
+                            final_id = await durable_write(create_message, chat_id, "text", turn_id, agent_role)
                             created_ids.append(final_id)
                             await durable_write(
                                 save_message,
@@ -2093,7 +2209,7 @@ class AgentOrchestrator:
                                 },
                             )
                     elif name == "task.background_start":
-                        from koddi.agents import background_subagents, subagents
+                        from koddi.agents import background_subagents
 
                         owner = _owner_or_empty()
                         spec = await asyncio.to_thread(subagents.resolve, args.get("agent") or "explore", project_id, owner, workspace)
@@ -2142,8 +2258,8 @@ class AgentOrchestrator:
                         else:
                             group = [(call["id"], args)]
                             if not pending_followup and not complete:
-                                group += await _read_only_delegations(calls[position + 1:], project_id, workspace,
-                                                                      first=args)
+                                group += await _parallel_delegations(calls[position + 1:], project_id, workspace,
+                                                                     first=args, writers=coordinator and not research)
                             if len(group) > 1:
                                 for other in calls[position + 1: position + len(group)]:
                                     yield await announce(other, _call_arguments(other))
@@ -2188,6 +2304,17 @@ class AgentOrchestrator:
                                 "name": tool_name,
                                 "arguments": args,
                             }
+                        from koddi.policy.engine import READ_ONLY_TOOLS
+
+                        if self._writer and not writer_held and execution_name not in READ_ONLY_TOOLS:
+                            while not writer_held:
+                                if cancel_event.is_set():
+                                    raise asyncio.CancelledError
+                                try:
+                                    await asyncio.wait_for(self._writer.acquire(), 0.3)
+                                    writer_held = True
+                                except TimeoutError:
+                                    continue
                         binding = mcp_bindings.get(name)
                         early = prefetched.pop(call["id"], None)
                         if early is not None:
@@ -2359,10 +2486,17 @@ class AgentOrchestrator:
                             # модель забывает отмечать шаги, и план в окне застывает: короткое напоминание в результате
                             calls_since_plan = 0
                             result = {**result, "plan_reminder": PLAN_REMINDER, "remaining_steps": remaining_steps(plan)}
+                    excerpt_limit = 5000 if coordinator and name in RESEARCH_TOOLS else 20000
+                    view = expert.review_lines(name, result, excerpt_limit) if coordinator else result
+                    if team and not complete:
+                        updated = team.snapshot(member)
+                        if updated != team_view:
+                            team_view = updated
+                            view = {**view, "team_update": updated}
                     response = {
                         "role": "tool",
                         "tool_call_id": call["id"],
-                        "content": json.dumps(result, ensure_ascii=False),
+                        "content": json.dumps(view, ensure_ascii=False),
                     }
                     ordinary_output = json.dumps(
                         {
@@ -2372,7 +2506,7 @@ class AgentOrchestrator:
                         },
                         ensure_ascii=False,
                     )
-                    if len(ordinary_output) > 24000 and name != "project.instructions":
+                    if len(ordinary_output) > excerpt_limit + 1000 and name != "project.instructions":
                         saved_output = await durable_write(
                             save_tool_output, turn_id, activity_id, len(events), response["content"]
                         )
@@ -2382,7 +2516,8 @@ class AgentOrchestrator:
                                 "truncated": True,
                                 **saved_output,
                                 "read_tool": "tool.output_read",
-                                "excerpt": tool_output_excerpt(ordinary_output, 20000),
+                                "excerpt": tool_output_excerpt(ordinary_output, excerpt_limit),
+                                **({"team_update": view["team_update"]} if team and "team_update" in view else {}),
                                 **({"project_instructions": rules} if rules else {}),
                             },
                             ensure_ascii=False,
@@ -2483,6 +2618,8 @@ class AgentOrchestrator:
 
             await ready_title(.01)
             release(turn_id)
+            if writer_held and self._writer:
+                self._writer.release()
             current_metrics.reset(metric_token)
             if "runner" in locals():
                 _forget_running(chat_id, runner)
@@ -2502,12 +2639,13 @@ class AgentOrchestrator:
 
     async def _quality_gate(self, client, model: str, cancel_event, *, turn_id: int, workspace: Path | None,
                             project_id: int | None, mode: str, tool_names: set[str], evidence: Any, task: str,
-                            runner=None, depth: str | None = None, blocked_steps: list[str] | None = None):
+                            runner=None, depth: str | None = None, blocked_steps: list[str] | None = None,
+                            no_commands: bool = False):
         """Гейт перед task.complete: отдаёт события SSE и последним - (отказ или None, отчёт для итога)."""
         from koddi.quality import gate
         from koddi.quality.reviewer import needed, review_changes
 
-        if workspace is None or "qa.run" not in tool_names:
+        if workspace is None or ("qa.run" not in tool_names and not no_commands):
             yield (None, "")
             return
         changes = await asyncio.to_thread(gate.turn_changes, turn_id)
@@ -2516,11 +2654,11 @@ class AgentOrchestrator:
         def evaluate():
             return gate.evaluate(turn_id=turn_id, workspace=workspace, project_id=project_id, mode=mode,
                                  tool_names=tool_names, evidence=evidence, review_enabled=review_enabled,
-                                 blocked_steps=blocked_steps)
+                                 blocked_steps=blocked_steps, no_commands=no_commands)
 
         decision = await asyncio.to_thread(evaluate)
         quality_results: list = []
-        if (decision.allow and changes and runner is not None and "quality.run" in tool_names
+        if (decision.allow and changes and not no_commands and runner is not None and "quality.run" in tool_names
                 and mode in gate.GATED_MODES and project_id is not None):
             from koddi.quality import engine
 
@@ -2626,8 +2764,13 @@ class AgentOrchestrator:
             return None if normalize_questions(args) else "Передайте хотя бы один вопрос"
         if name == "task.complete" and not args["summary"].strip():
             return "Итог не должен быть пустым"
-        if name == "task.delegate" and not args["task"].strip():
-            return "Опишите задачу для сабагента: он не видит этот разговор"
+        if name == "task.delegate":
+            if not args["task"].strip():
+                return "Опишите задачу для сабагента: он не видит этот разговор"
+            for path in args.get("owned_files", []):
+                parts = path.replace("\\", "/").split("/")
+                if ":" in path or any(piece in {"", ".", ".."} for piece in parts) or "\x00" in path:
+                    return "Укажите точные пути файлов от корня проекта"
         if name == "task.background_start" and (not args["title"].strip() or not args["task"].strip()):
             return "Укажите название и задачу для фонового агента"
         return None

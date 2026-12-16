@@ -6,6 +6,8 @@ import { guarded } from '../../state/overlay';
 import { useUi } from '../../state/ui';
 import { pageNames, useView } from '../../state/view';
 import { CloudSearch } from '../search/CloudSearch';
+import { ExecutorChat } from './Executors';
+import { CodeNews } from './CodeNews';
 import { BranchPicker } from './BranchPicker';
 import { ChatSearchBar } from './ChatSearchBar';
 import { Composer } from './Composer';
@@ -140,6 +142,7 @@ export function Chat() {
       <Composer />
       {page === 'chat' && <MessageRail />}
       <ExpandedEditor />
+      {scope === 'development' && page === 'chat' && <><ExecutorChat /><CodeNews /></>}
       {scope === 'search' && <CloudSearch />}
     </>
   );

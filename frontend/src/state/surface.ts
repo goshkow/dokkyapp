@@ -194,6 +194,26 @@ export function parseState(value: unknown): Pick<SurfaceState, 'sections' | 'cha
   return { sections, chats, hasMore: flag(raw.hasMore), multiChat: raw.multiChat !== false, product: raw.product === 'search' ? 'search' : 'chat' };
 }
 
+// сравниваем только разобранные строки фиксированной формы, включая вложенные действия и данные компьютера
+function sameRow(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((value, i) => sameRow(value, b[i]));
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  return Object.keys(left).every((key) => sameRow(left[key], right[key]));
+}
+
+function reuseRows<T>(previous: T[], next: T[], key: (row: T) => string | number): T[] {
+  if (!previous.length) return next.length ? next : previous;
+  const byKey = new Map(previous.map((row) => [key(row), row]));
+  const rows = next.map((row) => {
+    const old = byKey.get(key(row));
+    return old && sameRow(old, row) ? old : row;
+  });
+  return rows.length === previous.length && rows.every((row, i) => row === previous[i]) ? previous : rows;
+}
+
 /* связь с фреймом: только главный вид */
 let frame: HTMLIFrameElement | null = null;
 let renewTimer = 0;
@@ -413,10 +433,16 @@ function onMessage(event: MessageEvent): void {
     case 'ready':
       surface.set({ status: 'ready' });
       return;
-    case 'state':
-      surface.set(parseState(message.state));
-      rememberSurface();
+    case 'state': {
+      // сайт присылает весь список даже при смене одного индикатора. сохраняем ссылки для memo и подписок
+      const previous = surface.get();
+      const next = parseState(message.state);
+      next.chats = reuseRows(previous.chats, next.chats, (row) => row.id);
+      next.sections = reuseRows(previous.sections, next.sections, (row) => row.key);
+      surface.set(next);
+      if (surface.get() !== previous) rememberSurface();
       return;
+    }
     case 'billing':
       openBilling();
       return;

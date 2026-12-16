@@ -507,6 +507,7 @@ async def transition(
                     "create_body": {
                         "title": value["session"].get("title", "Продолжение диалога")[:200],
                         "reasoning_mode": mode,
+                        **coding.role_fields(mode, value["session"].get("agent_role") == "executor"),
                     },
                     "before": context_size(source, value["tools"], dokky=True),
                     "runtime_context": copy.deepcopy(runtime_context),

@@ -56,7 +56,8 @@ html[data-theme="light"] .brand-mark { filter: invert(1); }
 /* плитки разделов: пять равных квадратов в ряд */
 .side-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 4px 2px 6px; }
 /* в широком меню плитка тянется только в ширину */
-.side-tile { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1 / 1; max-height: 46px; padding: 0; border: 0; border-radius: 15px; background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); transition: background-color 150ms ease, scale 200ms var(--ease), color 150ms ease; }
+/* при инверсии фона и значка плавная смена цветов на полпути делает их одинаковыми */
+.side-tile { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1 / 1; max-height: 46px; padding: 0; border: 0; border-radius: 15px; background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); transition: scale 200ms var(--ease); }
 .side-tile svg { width: 21px; height: 21px; color: inherit; }
 .side-tile:active { scale: 0.95; }
 .side-tile[aria-expanded="true"] { background: var(--hover); }
@@ -236,3 +237,22 @@ html[data-theme="light"] .plan-badge[data-plan][data-colored] { background-image
   100% { opacity: 1; color: inherit; filter: none; }
 }
 @media (prefers-reduced-motion: reduce) { .title-letter { animation: none; } }
+
+.chat-branch { min-width: 0; }
+.chat-slot.dragging .chat-row { background: var(--hover); }
+.executor-toggle { width: 25px; height: 32px; flex: none; display: grid; place-items: center; color: var(--muted); }
+.executor-toggle:hover { color: var(--text); }
+.executor-toggle + .chat-item { padding-left: 1px; }
+.executor-tree { margin: 3px 0 5px 12px; padding-left: 6px; border-left: 1px solid var(--line); }
+.executor-link { display: flex; align-items: center; width: 100%; gap: 8px; padding: 8px; border-radius: 9px; color: var(--muted); font-size: var(--fs-13); text-align: left; }
+.executor-link:hover, .executor-link:focus-visible { background: var(--hover); color: var(--text); }
+.executor-link > span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.executor-link > svg { flex: none; }
+.executor-list { display: grid; padding: 2px 6px 6px; }
+.executor-list .executor-link > span { color: var(--text); }
+.executor-link small { font-size: var(--fs-12); }
+.executor-spin { color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduced"]) .executor-spin { animation: executor-spin 1.4s linear infinite; }
+}
+@keyframes executor-spin { to { transform: rotate(360deg); } }

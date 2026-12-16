@@ -900,3 +900,254 @@ async def test_full_profile_does_not_confirm_a_screen_request_after_timeout(cont
     assert denied == [1]
     result = json.loads(model.requests[-1]["messages"][-1]["content"])
     assert not result["ok"] and "запретил" in result["error"]
+
+
+def expert_sessions(context, monkeypatch):
+    sessions = {}
+
+    def session(chat):
+        return sessions.setdefault(chat, {
+            "session": {"id": f"cs_{chat:024x}", "reasoning_mode": "expert",
+                        "agent_role": "expert" if chat == context["chat"] else "executor",
+                        "history": {"length": 0, "hash": ""}},
+            "messages": [], "tools": [], "history": None,
+        })
+
+    async def ensure(chat):
+        return session(chat)
+
+    monkeypatch.setattr(coding, "load", session)
+    monkeypatch.setattr(coding, "ensure", ensure)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writes", [False, True])
+async def test_expert_parallel_execution_reports_actual_evidence(context, monkeypatch, writes):
+    import asyncio
+
+    expert_sessions(context, monkeypatch)
+    active_writers = peak_writers = 0
+    attempted = []
+
+    async def hook(name, *args):
+        nonlocal active_writers, peak_writers
+        if name == "pre_tool" and args[3] == "file.create":
+            active_writers += 1
+            peak_writers = max(peak_writers, active_writers)
+            attempted.append(args[4]["path"])
+            await asyncio.sleep(.2)
+            active_writers -= 1
+            return "Проверка отказа до записи"
+
+    if writes:
+        monkeypatch.setattr(agent, "plugin_hook", hook)
+
+    class Team:
+        active = peak = 0
+        observed = []
+        roles = []
+
+        async def stream(self, **kw):
+            messages = kw["messages"]
+            snapshot = next(m["content"] for m in messages if str(m.get("content")).startswith(CONTEXT_PREFIX))
+            role = json.loads(snapshot[len(CONTEXT_PREFIX):])["agent_role"]
+            self.roles.append(role)
+            assert messages[0]["content"] == compose_coding_system_prompt()
+            if role == "executor":
+                team_view = json.loads(snapshot[len(CONTEXT_PREFIX):])["team"]
+                assert team_view["total_peers"] == 3 and len(team_view["peers"]) == 3
+                assert len({m["task"] for m in [team_view["self"], *team_view["peers"]]}) == 4
+                assert "inspect source" not in str(team_view)
+                assert not {"shell.run", "task.delegate", "task.background_start"} & {
+                    t["function"]["name"] for t in kw["tools"]
+                }
+                self.active += 1
+                self.peak = max(self.peak, self.active)
+                await asyncio.sleep(.2)
+                self.active -= 1
+                if messages[-1]["role"] == "user" and writes:
+                    yield {"tool_call": {"id": "write", "name": "file.create",
+                                         "arguments": json.dumps({"path": "worker.txt", "content": "test"})}}
+                elif messages[-1]["role"] == "user":
+                    yield {"tool_call": {"id": "read", "name": "file.read", "arguments": '{"path":"AGENTS.md"}'}}
+                else:
+                    yield final("Готово")
+            elif messages[-1]["role"] == "tool":
+                self.observed.extend(json.loads(m["content"]) for m in messages if m["role"] == "tool")
+                yield final("Проверил отчёты")
+            else:
+                for index in range(4):
+                    yield {"tool_call": {"id": f"call{index}", "name": "task.delegate",
+                                         "arguments": json.dumps({"agent": "general", "title": f"check-{index}",
+                                                                  "task": f"inspect source {index}"})}}
+
+    team = Team()
+    events = await run(context, team)
+    assert "turn.completed" in events[-1], events[-1]
+    assert team.peak == 3
+    assert len(team.observed) == 4 and len({r["chat_id"] for r in team.observed}) == 4
+    if writes:
+        assert peak_writers == 1 and len(attempted) == 4
+        for report in team.observed:
+            proof = report["observed"]
+            assert proof["review_needed"] and not proof["applied_files"]
+            assert proof["step_errors"][0]["tool"] == "file.create"
+            assert "Проверка отказа" in proof["step_errors"][0]["error"]
+        assert not (context["workspace"] / "worker.txt").exists()
+        return
+    for report in team.observed:
+        assert report["ok"], report
+        assert report["observed"]["reads"][0]["path"] == "AGENTS.md"
+        assert "AGENTS.md" not in report["summary"]
+
+
+@pytest.mark.asyncio
+async def test_expert_tool_scope_and_return_to_max(context):
+    context["canonical"]["session"]["reasoning_mode"] = "expert"
+    model = Model(context, [final(), final(), final()])
+    for task in ("Проверь код", "Исправь файл. Команд не запускай."):
+        assert "turn.completed" in (await run(context, model, task))[-1]
+    context["canonical"]["session"]["reasoning_mode"] = "max"
+    assert "turn.completed" in (await run(context, model))[-1]
+    expert, limited, normal = [{t["function"]["name"] for t in r["tools"]} for r in model.requests]
+    assert {"task.delegate", "file.read", "git.diff", "qa.run"} <= expert
+    assert not {"file.edit", "shell.run", "quality.run"} & expert
+    assert {"task.delegate", "file.read", "task.complete"} <= limited
+    assert "qa.run" not in limited and "git.diff" not in limited
+    assert {"shell.run", "file.edit", "qa.run"} <= normal
+    assert len(expert) < len(normal) / 2
+
+
+def test_expert_worker_keeps_shared_openui_catalog(context):
+    system = compose_coding_system_prompt()
+    assert "private reasoning" in system and "<openui>" in system and "Map([MapPin(" in system
+    snapshot = compose_coding_context(mode="development", workspace=context["workspace"], project_id=None,
+                                      depth="expert", executor=True, pinned_system=system, no_commands=True)
+    data = json.loads(snapshot["content"][len(CONTEXT_PREFIX):])
+    assert data["work_depth"] == "expert" and data["agent_role"] == "executor"
+    assert "explicitly forbids" in data["role_instructions"]
+    assert "answer_blocks_policy" not in data and "Development mode" in data["active_mode_instructions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_off", [False, True])
+async def test_expert_enforces_parent_limits_and_handles_partial_reports(context, monkeypatch, cut_off):
+    expert_sessions(context, monkeypatch)
+    results = []
+    attempts = []
+
+    class Team:
+        async def stream(self, **kw):
+            messages = kw["messages"]
+            tools = {t["function"]["name"] for t in kw["tools"]}
+            snapshot = next(m["content"] for m in messages if str(m.get("content")).startswith(CONTEXT_PREFIX))
+            data = json.loads(snapshot[len(CONTEXT_PREFIX):])
+            assert "qa.run" not in tools and "shell.run" not in tools
+            assert "explicitly forbids" in data["role_instructions"]
+            if data["agent_role"] == "expert":
+                if messages[-1]["role"] == "user":
+                    yield {"tool_call": {"id": "delegate", "name": "task.delegate", "arguments": json.dumps(
+                        {"title": "Проверка", "agent": "general", "task": "Проверь функцию и запусти тесты"})}}
+                else:
+                    results.append(json.loads(messages[-1]["content"]))
+                    yield final("Проверил ограничения")
+            elif cut_off:
+                attempts.append(1)
+                yield {"content": "Неполный ответ", "finish_reason": "length"}
+            elif messages[-1]["role"] == "user":
+                assert "file.edit" in tools and "task.delegate" not in tools
+                yield {"tool_call": {"id": "qa", "name": "qa.run", "arguments": "{}"}}
+            else:
+                assert not json.loads(messages[-1]["content"])["ok"]
+                yield final("Начало " + "x" * 4000 + " Тесты не запускались")
+
+    events = await run(context, Team(), "Проверь функцию. Команд не запускай.")
+    assert "turn.completed" in events[-1] and len(results) == 1
+    result = results[0]
+    if cut_off:
+        assert len(attempts) == 2 and result["status"] == "failed"
+        assert not result["ok"] and result["summary"] == "Неполный ответ" and result["error"]
+        return
+    assert result["summary_truncated"] and result["summary"].endswith("Тесты не запускались")
+    assert result["observed"]["step_errors"][0]["tool"] == "qa.run"
+    assert not result["observed"]["checks_and_commands"]
+
+
+def test_expert_uses_source_line_numbers_without_touching_originals():
+    from koddi.agents.expert import review_lines
+
+    first = {"ok": True, "path": "a", "content": "first\r\n\r\nlast"}
+    files = {"ok": True, "files": [first, {"ok": True, "path": "b", "content": "another"}]}
+    view = review_lines("file.read_many", files, 5000)
+    assert view["files"][0]["numbered_content"] == "1|first\r\n2|\r\n3|last"
+    assert view["files"][1]["numbered_content"] == "1|another"
+    assert "content" not in view["files"][0] and first["content"] == "first\r\n\r\nlast"
+    assert review_lines("file.read_range", {**first, "start": 20}, 5000)["numbered_content"].endswith("22|last")
+    assert review_lines("file.read_many", files, 30) is files
+    assert review_lines("file.read_chunk", first, 5000) is first
+
+
+@pytest.mark.parametrize("name, raw", [
+    ("file.edit", '{"path":"app.py","old_text":"x","new_text":"y"'),
+    ("shell.run", '{"command":"echo 1"'),
+    ("task.complete", '{"summary":"оборвано'),
+    ("task.complete", '{"summary":"раз","summary":"два"'),
+    ("task.complete", '{"summary":"ответ","evidence":"придумано"'),
+    ("task.complete", '{"summary":"ответ","commit_message":"ещё"'),
+])
+def test_truncated_actions_and_ambiguous_reports_are_discarded(name, raw):
+    assert agent._call_arguments({"name": name, "arguments": raw}) is None
+
+
+@pytest.mark.asyncio
+async def test_expert_complete_recovers_only_a_closed_summary_string(context):
+    context["canonical"]["session"]["reasoning_mode"] = "expert"
+    summary = 'Строка 4. Сравнение с полем "id".'
+    raw = json.dumps({"summary": summary}, ensure_ascii=False)[:-1]
+    model = Model(context, [{"tool_call": {"name": "task.complete", "arguments": raw, "id": "report"}}])
+    events = await run(context, model, "Проверь код. Ничего не меняй.")
+    assert "turn.completed" in events[-1] and len(model.requests) == 1
+    assert any(summary == json.loads(e.split("data: ", 1)[1]).get("content") for e in events if "message.delta" in e)
+
+
+@pytest.mark.asyncio
+async def test_expert_surfaces_sibling_conflict_and_delivers_openui(context, monkeypatch):
+    expert_sessions(context, monkeypatch)
+    monkeypatch.setattr("koddi.policy.grants.permission_profile", lambda *a, **kw: "full")
+    monkeypatch.setattr(agent, "access_profile", lambda *a, **kw: "full")
+    target = context["workspace"] / "shared.py"
+    target.write_text("before = 0\n")
+    card = '```openui\nroot = Stats([Stat("1", "Изменено файлов"), Stat("1", "Конфликтов")])\n```'
+    results = []
+
+    class Team:
+        async def stream(self, **kw):
+            messages = kw["messages"]
+            assert "<openui>" in messages[0]["content"]
+            snapshot = next(m["content"] for m in messages if str(m.get("content")).startswith(CONTEXT_PREFIX))
+            data = json.loads(snapshot[len(CONTEXT_PREFIX):])
+            if data["agent_role"] == "expert":
+                if messages[-1]["role"] == "user":
+                    for i, title in enumerate(("Интерфейс", "Клиент")):
+                        args = {"title": title, "task": "Своя правка", "agent": "general"}
+                        if i == 0:
+                            args["owned_files"] = ["shared.py"]
+                        yield {"tool_call": {"id": f"worker-{i}", "name": "task.delegate", "arguments": json.dumps(args)}}
+                else:
+                    results.extend(json.loads(m["content"]) for m in messages if m["role"] == "tool")
+                    yield {"tool_call": {"id": "final", "name": "task.complete", "arguments": json.dumps({"summary": card})}}
+            elif messages[-1]["role"] == "user":
+                team = data["team"]
+                if team["self"]["id"] == 2:
+                    assert team["peers"][0]["reserved"] == ["shared.py"]
+                args = {"path": "shared.py", "content": f"owner = {team['self']['id']}\n", "description": "Правка"}
+                yield {"tool_call": {"id": "write", "name": "file.write_patch", "arguments": json.dumps(args)}}
+            else:
+                yield final("Проверить по журналу")
+
+    events = await run(context, Team(), "Работайте вместе. Команд не запускай.")
+    assert "turn.completed" in events[-1] and len(results) == 2
+    assert target.read_text() == "owner = 1\n"
+    assert results[0]["observed"]["applied_files"] == ["shared.py"]
+    assert "закреплён" in results[1]["observed"]["step_errors"][0]["error"]
+    assert any(card in json.loads(e.split("data: ", 1)[1]).get("content", "") for e in events if "message.delta" in e)

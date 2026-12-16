@@ -31,7 +31,7 @@ export function computeNotice(limits: Limits | null, scope: string, catalog: Cat
   const reset: Action[] = limits.usageReset?.available ? [{ label: 'Сбросить использование', run: () => openBilling() }] : [];
 
   // скользящее окно в 5 часов относится только к Докки Code
-  if (scope === 'development' && limits.windowRemaining != null && limits.windowRemaining <= LOW) {
+  if (scope === 'development' && limits.windowHours != null && limits.windowRemaining != null && limits.windowRemaining <= LOW) {
     const reopens = resetTime(limits.windowResetsAt);
     const exhausted = limits.windowRemaining <= 0;
     return {

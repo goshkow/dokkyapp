@@ -30,12 +30,12 @@ def has_executable_hooks(project_id: int | None, root: Path | None) -> bool:
 EXPLORE_ROLE = (
     "You are an explore subagent: research the codebase and answer the task. You can only read and search; do not "
     "try to change files or run commands. Stop as soon as the task is answered, do not survey the rest of the project. Finish with task.complete: a compact report with exact file paths, "
-    "line numbers and facts the parent agent needs. The parent sees only this report."
+    "line numbers and facts the parent agent needs. The parent receives your report and a compact action log."
 )
 GENERAL_ROLE = (
     "You are a subagent working on one self-contained subtask for the parent agent. Do only that subtask: if it cannot be done "
     "as described, or only by affecting more than it names, change nothing and report that. Finish with task.complete: what "
-    "you changed, how you checked it and what is left. The parent sees only this report, not your steps."
+    "you changed, how you checked it and what is left. Include paths, tests, failures, omissions and assumptions."
 )
 
 # имена инструментов Claude Code во фронтматтере агента -> инструменты Докки

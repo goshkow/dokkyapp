@@ -28,3 +28,10 @@ export function compactPath(path: string): string {
 }
 
 export const numberText = (value: number): string => Number(value).toLocaleString('ru-RU');
+
+export const countLabel = (count: number, one: string, few: string, many: string) => {
+  const tail = count % 100;
+  const last = count % 10;
+  const word = tail > 10 && tail < 20 ? many : last === 1 ? one : last >= 2 && last <= 4 ? few : many;
+  return `${count} ${word}`;
+};

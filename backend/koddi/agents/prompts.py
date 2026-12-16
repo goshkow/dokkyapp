@@ -20,7 +20,7 @@ MODE_FILES = {
     "research": "prompts/modes/research.ru.txt",
 }
 
-# глубина работы совпадает с режимом сессии Докки (Light/Pro/Max); каталог лежит в system, активная - в снимке
+# обычные профили лежат в system. Эксперт получает инструкции своей роли в снимке
 DEPTH_FILES = {
     "light": "prompts/depth/light.ru.txt",
     "pro": "prompts/depth/pro.ru.txt",
@@ -131,7 +131,7 @@ HARNESS_POLICY = (
     "Subagents: task.delegate runs a subtask in a separate context and returns only its report. agent='explore' - "
     "read-only research; several explore calls in one response run in parallel, so split broad investigation (where is X, "
     "how does Y work, find all usages) into a few explore tasks instead of reading dozens of files yourself. agent='general' - "
-    "a self-contained change, one at a time. Project agents from project_agents are called by name. The subagent does not see "
+    "a self-contained change. Expert may batch up to three independent assignments. Project agents from project_agents are called by name. The subagent does not see "
     "this conversation: give it the full task with paths and the expected answer. Do not delegate a single quick lookup. "
     "Subagents cannot delegate further and are stopped after 15 minutes. "
     "When task.background_start is available, use it for independent read-only research while you continue your own work; "
@@ -283,6 +283,9 @@ def compose_coding_context(
     memory: list[dict[str, Any]] | None = None,
     plan: list[dict] | None = None,
     depth: str = "light",
+    executor: bool = False,
+    no_commands: bool = False,
+    team: dict | None = None,
     project_map: dict | None = None,
     hints: dict | None = None,
     profile: dict[str, list[str]] | None = None,
@@ -323,7 +326,16 @@ def compose_coding_context(
     if blocks := answer_blocks_update(pinned_system):
         context["answer_blocks_policy"] = blocks
     # дальше своё у каждого чата и хода
-    context["work_depth"] = depth if depth in DEPTH_FILES else "light"
+    from koddi.agents import expert
+
+    context["work_depth"] = depth if depth == "expert" or depth in DEPTH_FILES else "light"
+    context["agent_role"] = "executor" if executor else "expert" if depth == "expert" else "agent"
+    context["role_instructions"] = (expert.EXECUTOR if executor else expert.COORDINATOR if depth == "expert" else
+                                    "Delegate only when an independent subtask benefits from its own context.")
+    if executor:
+        context["team"] = team or {}
+    if no_commands:
+        context["role_instructions"] += " " + expert.NO_COMMANDS
     context["memory"] = [redact(str(item.get("content", ""))) for item in (memory or [])[-12:]]
     if profile and "memory_erased" in profile:
         context["memory_erased"] = profile["memory_erased"]
@@ -335,8 +347,8 @@ def compose_coding_context(
         context["project_agents"] = hints.get("project_agents") or {}
         context["task_files"] = redact(hints.get("task_files") or {})
         context["knowledge_hints"] = redact(hints.get("knowledge_hints") or {})
-        if "engineering_state" in hints:
-            context["engineering_state"] = redact(hints["engineering_state"])
+        if "engineering_state" in hints or no_commands or depth == "expert":
+            context["engineering_state"] = redact(hints.get("engineering_state") or {})
         context["plugin_hooks"] = redact(hints.get("plugin_hooks") or {})
     return {"role": "user", "content": CONTEXT_PREFIX + json.dumps(context, ensure_ascii=False)}
 

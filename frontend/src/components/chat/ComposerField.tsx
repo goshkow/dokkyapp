@@ -94,7 +94,8 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
     const measure = () => {
       const style = getComputedStyle(node);
       const single = parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-      node.style.height = 'auto';
+      // сброс нужен только для сжатия выросшего поля. на одной строке он удваивает число раскладок
+      if (parseFloat(node.style.height) > single + 1) node.style.height = 'auto';
       const natural = node.value ? Math.max(single, node.scrollHeight) : single;
       const height = Math.min(180, natural);
       node.style.height = `${height}px`;
@@ -103,6 +104,7 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
       setMultiline(expanded);
       setTall(!recording && natural > 100);
       // длинная подсказка занимает около 26 кеглей: в поле уже она обрывалась бы на полуслове
+      width = node.getBoundingClientRect().width;
       setNarrow(node.clientWidth > 0 && node.clientWidth < 27 * parseFloat(style.fontSize));
       onExpanded?.(expanded);
       const surface = getComputedStyle(field);

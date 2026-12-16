@@ -1,3 +1,4 @@
+import { ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
 import { remote } from '../../lib/mirror';
@@ -62,7 +63,7 @@ export function PlanTimeline({ chatId, latestUser }: { chatId: number | null; la
   if (chatId == null) return null;
   return (
     <details className="plan-timeline" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>История запросов</summary>
+      <summary><ChevronRight aria-hidden="true" />История запросов</summary>
       {open && <div className="plan-timeline-content">
         {items.length > 0 && <ol aria-label="Запросы в чате">
           {items.map((item) => <li key={item.id}>

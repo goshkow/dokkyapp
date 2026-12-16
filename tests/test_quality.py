@@ -463,3 +463,30 @@ def test_resume_cannot_pick_contract_from_another_task(env):
     no_contract = new_turn(env.chat_id)
     current = new_turn(env.chat_id)
     assert not gate.inherit_contract(env.chat_id, current, source_turn=no_contract)
+
+
+def test_forbidden_commands_keep_criteria_and_never_grant_a_pass(env):
+    gate.save_contract(env.turn_id, {"acceptance": ["add(2, 3) == 5"]})
+    edit(env.runner, "calc.py", "return a + b", "return (a + b)")
+    args = dict(turn_id=env.turn_id, workspace=env.root, project_id=env.project_id, mode="development",
+                tool_names={"file.edit", "task.complete"}, review_enabled=True, no_commands=True)
+    missing = gate.evaluate(**args, evidence=[])
+    assert not missing.allow and missing.details["missing"] == ["add(2, 3) == 5"]
+    done = gate.evaluate(**args, evidence=[{"criterion": "add(2, 3) == 5", "status": "met", "check": "fake"}])
+    assert done.allow and done.state == "verification_pending" and "✓" not in done.report
+    assert "по просьбе пользователя" in done.report and "add(2, 3)" in done.report
+    assert gate.load(env.turn_id)["qa_runs"] == 0
+    # никакого постоянного обхода для следующих запросов
+    assert not evaluate(env).allow
+
+
+def test_manual_check_summary_keeps_failures_without_repeating_the_whole_answer(env):
+    edit(env.runner, "calc.py", "return a + b", "return (a + b)")
+    args = dict(turn_id=env.turn_id, workspace=env.root, project_id=env.project_id, mode="development",
+                tool_names={"file.edit", "task.complete"}, review_enabled=False, no_commands=True)
+    evidence = [{"criterion": "Граница", "status": "unverified"}]
+    done = gate.evaluate(**args, evidence=evidence)
+    assert done.allow and len(done.report.splitlines()) == 1
+    assert gate.load(env.turn_id)["evidence"][0]["criterion"] == "Граница"
+    incomplete = gate.evaluate(**args, evidence=evidence + [{"criterion": "Откат", "status": "not_met"}])
+    assert "Откат" in incomplete.report and "Граница" not in incomplete.report

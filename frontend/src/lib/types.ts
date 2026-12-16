@@ -11,7 +11,15 @@ export interface Project {
   exists?: boolean;
 }
 
+export interface Executor {
+  id: number;
+  title: string;
+  parent_chat_id: number;
+  status: string;
+}
+
 export interface Chat {
+  executors?: Executor[];
   id: Id;
   title: string;
   mode?: string;
@@ -94,7 +102,7 @@ export interface AppSettings {
   /** Порядок блоков правой панели; пустой - порядок по умолчанию. */
   inspector_order: string[];
   inspector_cards: Record<string, 'on' | 'auto' | 'off'>;
-  coding_reasoning_mode: 'light' | 'pro' | 'max';
+  coding_reasoning_mode: 'light' | 'pro' | 'max' | 'expert';
   coding_keepalive: boolean;
   coding_runtime_extensions: boolean;
 }
@@ -136,12 +144,13 @@ export interface UsageReset {
 
 /** Остаток лимитов и состояние подписки: проценты, время освобождения и доступ к режимам. */
 export interface Limits {
+  expert?: 'plan' | 'closed' | 'available';
   windowRemaining: number | null;
   windowResetsAt: string | null;
-  windowHours: number;
+  windowHours: number | null;
   remaining: number | null;
   expiresAt: string | null;
-  /** Тариф с сервера: free, trial, base, super (Plus), premium, ultra. */
+  /** Тариф с сервера: free, trial, base, super (Plus), premium, ultra, atlas. */
   plan: string | null;
   trial: boolean;
   paidActive: boolean;

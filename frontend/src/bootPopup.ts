@@ -1,5 +1,5 @@
 /** Страница окна меню: показывает копию разметки меню из вида-владельца и отдаёт ему щелчки и ввод. */
-import { moveMenuFocus } from './lib/menuKeys';
+import { focusMenuStart, moveMenuFocus } from './lib/menuKeys';
 import { call, exposeActions, type Role } from './lib/mirror';
 import { nodeAt, pathOf, type PopupAction, type PopupContent } from './lib/nativePopup';
 
@@ -79,10 +79,7 @@ exposeActions({
 });
 
 // окно показано и получило клавиатуру: фокус на текущий пункт или поле поиска
-window.koddiPopupShown = () => {
-  panel.querySelector<HTMLElement>('input:not([type=checkbox]):not([type=radio]), [role="option"][aria-selected="true"], [role="menuitem"]:not(:disabled), [role="option"]:not(:disabled)')
-    ?.focus({ preventScroll: true });
-};
+window.koddiPopupShown = () => focusMenuStart(panel);
 window.koddiPopupBlur = () => dismiss('blur');
 
 new ResizeObserver(report).observe(panel);

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { buildFeed, type FeedItem } from '../../lib/feed';
 import { conciseStatus } from '../../lib/journal';
 import { reducedMotion } from '../../lib/motion';
@@ -14,6 +14,7 @@ import { Sentinel } from '../ui/Sentinel';
 import { PageHost } from '../pages/PageHost';
 import { CloudWork } from './CloudExtras';
 import { Journal } from './Journal';
+import { UserMeasurements } from './MessageBody';
 import { MessageItem } from './MessageItem';
 import { LivePlan, PlanApproval } from './Plan';
 import { useHomeOn } from './Home';
@@ -62,11 +63,17 @@ function useFeedScroll(node: React.RefObject<HTMLElement | null>) {
     document.addEventListener('wheel', edge, { passive: true, capture: true });
     // пока панель едет, колонка меняет ширину: выбранный абзац удерживается на месте
     let frame = 0;
+    const BLOCK = 'p,li,h1,h2,h3,h4,pre,table,blockquote,.code-block,.activity,.journal-commentary,.message-actions';
+    const blockAt = (x: number, y: number) => {
+      // в ленте достаточно первого попадания. под перекрывающей панелью нужен поиск по слоям
+      const top = document.elementFromPoint(x, y);
+      if (top && feed.contains(top)) return top.closest(BLOCK);
+      return document.elementsFromPoint(x, y).find((item) => feed.contains(item) && item.matches(BLOCK));
+    };
     const hold = (duration = 520) => {
       if (!feed.isConnected) return;
       const box = feed.getBoundingClientRect();
-      const target = instance.enabled() ? null : document.elementsFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-        .find((item) => feed.contains(item) && item.matches('p,li,h1,h2,h3,h4,pre,table,blockquote,.code-block,.activity,.journal-commentary,.message-actions'));
+      const target = instance.enabled() ? null : blockAt(box.left + box.width / 2, box.top + box.height / 2);
       const offset = target ? target.getBoundingClientRect().top - box.top : 0;
       const end = performance.now() + duration;
       cancelAnimationFrame(frame);
@@ -80,13 +87,12 @@ function useFeedScroll(node: React.RefObject<HTMLElement | null>) {
       frame = requestAnimationFrame(tick);
     };
     // окно меняет ширину колонки: удерживаем блок у верхнего края ленты, чтобы чат не уезжал вверх и вниз
-    const BLOCK = 'p,li,h1,h2,h3,h4,pre,table,blockquote,.code-block,.activity,.journal-commentary,.message-actions';
     let held: { node: Element; offset: number } | null = null;
     let width = feed.clientWidth;
     const remember = () => {
       const box = feed.getBoundingClientRect();
       const inset = Math.max(0, (parseFloat(getComputedStyle(main ?? feed).getPropertyValue('--feed-top')) || 58) - 20);
-      const node = document.elementsFromPoint(box.left + box.width / 2, box.top + inset + 6).find((item) => feed.contains(item) && item.matches(BLOCK));
+      const node = blockAt(box.left + box.width / 2, box.top + inset + 6);
       held = node ? { node, offset: node.getBoundingClientRect().top - box.top } : null;
     };
     let rememberFrame = 0;
@@ -180,11 +186,22 @@ function ChatItems(): ReactNode {
   const known = seen.current;
   const first = items[0]?.key;
   const height = useRef({ first, height: 0 });
+  const [measurements] = useState(() => new Set<() => boolean>());
+  const [, remeasure] = useReducer((version: number) => version + 1, 0);
 
   // догрузка старой истории не сдвигает читаемое место
   useLayoutEffect(() => {
     const feed = document.getElementById('feed');
     if (!feed) return;
+    // ответы уже вставлены. измеряем все вопросы за одну раскладку, сдвигаем ленту после их сворачивания
+    if (measurements.size) {
+      let changed = false;
+      for (const measure of measurements) if (measure()) changed = true;
+      measurements.clear();
+      if (changed) return remeasure();
+    }
+    // временная строка «Загружаю» исчезает вместе с отметкой подгрузки
+    if (olderBusy) return;
     const before = height.current;
     if (before.first && first !== before.first && !chat.get().running && items.some((item) => item.key === before.first)) {
       feed.scrollTop += feed.scrollHeight - before.height;
@@ -241,7 +258,7 @@ function ChatItems(): ReactNode {
   }
   const older = development ? olderAvailable : Boolean(olderCursor);
   return (
-    <>
+    <UserMeasurements.Provider value={measurements}>
       {older && (
         <>
           <Sentinel scroller="#feed" edge="top" margin={600} onReach={() => { if (!chat.get().olderBusy) void loadOlder(); }} />
@@ -262,7 +279,7 @@ function ChatItems(): ReactNode {
           default: return null;
         }
       })}
-    </>
+    </UserMeasurements.Provider>
   );
 }
 

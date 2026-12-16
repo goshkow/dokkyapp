@@ -25,7 +25,7 @@ export function RemoteAccess() {
   return (
     <div ref={row} className="environment-remote" onMouseEnter={() => hover(true)} onMouseLeave={() => hover(false)}>
       <Smartphone aria-hidden="true" />
-      <span id="remote-access-label">Remote access</span>
+      <span id="remote-access-label">Доступ с других устройств</span>
       <button
         type="button"
         role="switch"
@@ -41,10 +41,12 @@ export function RemoteAccess() {
       <Popover open={tip} anchor={row} onClose={() => setTip(false)} role="tooltip" id="remote-access-tip" className="remote-tip" align="end">
         <span className="remote-tip-icon"><Smartphone aria-hidden="true" /></span>
         <span>
-          <b>Remote access</b>
-          {available
-            ? 'Этот чат виден на сайте Докки и в приложении на телефоне: оттуда его можно читать и продолжать работу. Выключите - чат пропадёт с других устройств, на компьютере он останется.'
-            : 'Доступ с других устройств выключен. Включить его можно в настройках, раздел «Доступ с телефона».'}
+          <b>Доступ с других устройств</b>
+          {!available
+            ? 'Доступ с других устройств выключен. Включить его можно в настройках, раздел «Доступ с телефона».'
+            : on
+              ? 'Чат доступен на сайте Докки и в приложении на телефоне. Если выключить доступ, чат останется только на этом компьютере.'
+              : 'Этот чат виден только на этом компьютере. Включите доступ, чтобы продолжить работу на сайте Докки или в приложении на телефоне.'}
         </span>
       </Popover>
     </div>

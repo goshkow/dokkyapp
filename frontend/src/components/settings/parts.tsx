@@ -186,11 +186,11 @@ export function Block({ title, detail, value, placeholder, save, say, max, rows 
   );
 }
 
-export function Action({ title, detail, label, onClick, danger, disabled, icon }: {
-  title: string; detail?: ReactNode; label: string; onClick: () => void; danger?: boolean; disabled?: boolean; icon?: ReactNode;
+export function Action({ title, detail, label, onClick, danger, disabled, icon, stack = false }: {
+  title: string; detail?: ReactNode; label: string; onClick: () => void; danger?: boolean; disabled?: boolean; icon?: ReactNode; stack?: boolean;
 }) {
   return (
-    <Row title={title} detail={detail}>
+    <Row title={title} detail={detail} stack={stack}>
       <button type="button" className={`pref-button${danger ? ' danger' : ''}`} disabled={disabled} onClick={onClick}>{icon}<span>{label}</span></button>
     </Row>
   );

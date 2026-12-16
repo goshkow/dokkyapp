@@ -142,6 +142,27 @@ describe('связь с фреймом', () => {
     vi.restoreAllMocks();
   });
 
+  it('повтор состояния не перерисовывает меню, а порядок, права и состояние компьютера обновляются', () => {
+    const sections = [{ key: 'library', label: 'Библиотека' }];
+    const remote = { host_id: 'pc', host_name: 'Дом', online: true };
+    const actions = [{ action: 'rename', label: 'Имя' }];
+    const send = (chats: unknown[]) => deliver({ dokkySurface: 1, type: 'state', state: { sections, chats } });
+    const rows = [chat(1), chat(2, { remote }), chat(3, { actions })];
+    send(rows);
+    const first = surface.get();
+    send(rows);
+    expect(surface.get()).toBe(first);
+    send([chat(3), chat(1), chat(2, { remote: { ...remote, revoked: true } })]);
+    const next = surface.get();
+    expect(next.sections).toBe(first.sections);
+    expect(next.chats[1]).toBe(first.chats[0]);
+    expect(next.chats[0]?.actions).toEqual([]);
+    expect(next.chats[2]?.remote?.revoked).toBe(true);
+    send([chat(1, { asking: true })]);
+    expect(surface.get().chats).toHaveLength(1);
+    expect(surface.get().chats[0]?.asking).toBe(true);
+  });
+
   it('после перезагрузки страницы слой приложения повторяется, только пока он открыт', async () => {
     const again = async () => {
       posted.length = 0;

@@ -199,21 +199,14 @@ def _add_flags(*wanted: str) -> None:
 
 def _has_user_renderer_flags() -> bool:
     flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
-    return any(flag.startswith("--use-angle") or flag.startswith("--use-gl") for flag in flags)
+    return any(flag.partition("=")[0] in {"--use-angle", "--use-gl", "--disable-gpu"} for flag in flags)
 
 
 def configure_webengine_rendering(mode: str = "") -> None:
-    """Режимы отрисовки окна (Windows). Измерено на реальной сборке и реальных чатах:
+    """На Windows Qt и Chromium обмениваются текстурами Direct3D 11 без перехода через WGL.
 
-    * ``gpu`` (по умолчанию): Chromium считает кадры через ANGLE на Direct3D 11 с композитингом на видеокарте,
-      Qt Quick показывает готовую текстуру через OpenGL. Кадр 16,7 мс, процессор ~0,5 с на сценарий прокрутки.
-    * ``software``: тот же конвейер, но на WARP (программный Direct3D 11 от Microsoft, многопоточный) и Qt Quick,
-      и Chromium. Видеокарта и драйвер NVIDIA не загружаются вообще, кадр тоже 16,7 мс (процессор ~2 ядра).
-      Раньше здесь был композитинг Chromium на процессоре в одном потоке: 50-60 мс на кадр и лаги в любом чате.
-
-    Диагностика через ``KODDI_RENDERER``: ``d3d11`` (Qt Quick тоже на Direct3D 11), ``opengl`` (ANGLE-GL: на этой
-    связке окно бывало пустым), ``safe`` (всё на процессоре без Direct3D и OpenGL, медленно, на случай без D3D11).
-    Флаги пользователя в ``QTWEBENGINE_CHROMIUM_FLAGS`` сильнее наших.
+    При отключённом ускорении оба используют программный Direct3D (WARP).
+    Режим safe обходится без Direct3D. Для диагностики остаётся KODDI_RENDERER=opengl.
     """
     renderer = os.getenv("KODDI_RENDERER", "").strip().lower()
     software = software_rendering()
@@ -231,16 +224,15 @@ def configure_webengine_rendering(mode: str = "") -> None:
         os.environ.setdefault("QSG_RHI_BACKEND", "d3d11")
         os.environ.setdefault("QSG_RHI_PREFER_SOFTWARE_RENDERER", "1")
         angle = ("--use-angle=d3d11-warp",)
-    elif renderer == "d3d11":
-        angle = ("--use-angle=d3d11",)
     elif renderer == "opengl":
         os.environ.setdefault("QSG_RHI_BACKEND", "opengl")
         angle = ("--use-gl=angle", "--use-angle=gl")
     else:
-        os.environ.setdefault("QSG_RHI_BACKEND", "opengl")
+        os.environ.setdefault("QSG_RHI_BACKEND", "d3d11")
         angle = ("--use-angle=d3d11",)
     if not _has_user_renderer_flags():
-        _add_flags(*angle, "--ignore-gpu-blocklist")
+        # Chromium сам исключает проблемные сочетания видеокарт и драйверов
+        _add_flags(*angle)
 
 
 

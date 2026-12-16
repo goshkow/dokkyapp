@@ -1,9 +1,10 @@
 import {
-  Download, FileCode2, FolderOpen, Link as LinkIcon, Plus, RefreshCw, Search, Trash2, Undo2,
+  ChevronRight, Download, FileCode2, FolderOpen, History, Link as LinkIcon, Plus, RefreshCw, Search, Trash2, Undo2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, del, post } from '../../lib/api';
 import { changeDiffModel, diffStats, pruneDiffCache, type Change, type DiffFile } from '../../lib/diff';
+import { countLabel, serverTime } from '../../lib/format';
 import { restoreTurn, rollbackError, rollbackHunk } from '../../state/chatAgent';
 import { createProject, openFolder } from '../../state/actions';
 import { loadLocal } from '../../state/data';
@@ -26,7 +27,7 @@ function Projects() {
       {(projects) => (
         <PageRoot
           title="Проекты"
-          subtitle={`${projects.length} ${projects.length === 1 ? 'проект' : 'проектов'}`}
+          subtitle={countLabel(projects.length, 'проект', 'проекта', 'проектов')}
           commands={(
             <>
               <button type="button" className="secondary" onClick={guarded(openFolder)}><FolderOpen aria-hidden="true" /><span>Открыть папку</span></button>
@@ -116,25 +117,26 @@ function ReviewFile({ change, onDone }: { change: Change; onDone: () => void }) 
   return (
     <details className="review-file" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>
+        <ChevronRight className="review-chevron" aria-hidden="true" />
         <FileCode2 aria-hidden="true" />
         <span>{change.description}</span>
+        {change.status === 'rolled_back' && <small className="review-reverted">Отменено</small>}
         <span className="positive">+{counts.add}</span>
         <span className="danger">−{counts.remove}</span>
       </summary>
       {open && (
         <DiffView
           files={files}
-          id={String(change.id)}
+          inline id={`review-${change.id}`}
           onRevert={change.status === 'rolled_back' ? undefined : guarded(async (file: DiffFile, hunk: string) => {
             await rollbackHunk(change.id, file.path, hunk, async () => onDone());
           })}
         />
       )}
-      <div className="actions">
+      {change.status !== 'rolled_back' && <div className="actions">
         <button
           type="button"
           className="secondary"
-          disabled={change.status === 'rolled_back'}
           onClick={guarded(async () => {
             if (!(await confirmDialog('Откатить изменения?', change.description, 'Откатить'))) return;
             const result = await post<Parameters<typeof rollbackError>[0]>(`/api/changes/${change.id}/rollback`);
@@ -143,12 +145,14 @@ function ReviewFile({ change, onDone }: { change: Change; onDone: () => void }) 
             onDone();
           })}
         >
-          <Undo2 aria-hidden="true" /><span>{change.status === 'rolled_back' ? 'Откачено' : 'Откатить'}</span>
+          <Undo2 aria-hidden="true" /><span>Откатить изменение</span>
         </button>
-      </div>
+      </div>}
     </details>
   );
 }
+
+const historyDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 function HistoryGroups({ changes, retry }: { changes: Change[]; retry: () => void }) {
   const groups = new Map<string, Change[]>();
@@ -160,14 +164,16 @@ function HistoryGroups({ changes, retry }: { changes: Change[]; retry: () => voi
   }
   return <>{Array.from(groups, ([key, group]) => {
     const turn = group[0]?.turn_id;
-    const date = group[0]?.created_at;
-    return <section key={key}>
-      <div className="actions">
-        <strong>{turn == null ? 'Изменение' : `Ход №${turn}`}</strong>
-        {date && <time dateTime={date}>{date.replace('T', ' ').slice(0, 16)}</time>}
+    const time = serverTime(group[0]?.created_at);
+    return <section key={key} className="review-turn" aria-labelledby={`review-${key}`}>
+      <header>
+        <h2 id={`review-${key}`}>{turn == null ? 'Изменение' : `Ход №${turn}`}</h2>
+        {Number.isFinite(time) && <time dateTime={new Date(time).toISOString()}>{historyDate.format(time)}</time>}
         {turn != null && group.some(item => item.status !== 'rolled_back') &&
-          <button type="button" className="secondary" onClick={guarded(() => restoreTurn(turn, async () => retry()))}>Вернуть файлы к началу хода…</button>}
-      </div>
+          <button type="button" className="secondary" onClick={guarded(() => restoreTurn(turn, async () => retry()))}>
+            <History aria-hidden="true" />Вернуть файлы к началу хода…
+          </button>}
+      </header>
       {group.map(change => <ReviewFile key={change.id} change={change} onDone={retry} />)}
     </section>;
   })}</>;

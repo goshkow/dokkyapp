@@ -69,10 +69,9 @@ export const moment = (value: string | null, withTime = false): string => {
 };
 
 function LimitRows({ limits, loading, error }: { limits: Limits | null; loading: boolean; error: boolean }) {
-  const rows: [string, number | null | undefined, string | null | undefined, boolean][] = [
-    [`${limits?.windowHours ?? 5} ч`, limits?.windowRemaining, limits?.windowResetsAt, true],
-    ['Подписка', limits?.remaining, limits?.expiresAt, false],
-  ];
+  const rows: [string, number | null | undefined, string | null | undefined, boolean][] = [];
+  if (limits?.windowHours != null) rows.push([`${limits.windowHours} ч`, limits.windowRemaining, limits.windowResetsAt, true]);
+  rows.push(['Подписка', limits?.remaining, limits?.expiresAt, false]);
   return (
     <div className="limit-list">
       {rows.map(([name, percent, at, withTime]) => {

@@ -1,6 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-afterEach(() => { window.history.replaceState({}, '', '/'); delete window.koddiWindowBridge; vi.useRealTimers(); vi.resetModules(); });
+afterEach(() => { window.history.replaceState({}, '', '/'); delete window.koddiWindowBridge; delete window.koddiTiles; vi.useRealTimers(); vi.resetModules(); });
+
+describe('передача состояния через мост окна', () => {
+  it.each([false, true])('отправляет снимок только при наличии плиток (%s)', async (tiles) => {
+    const relay = vi.fn();
+    window.koddiWindowBridge = { relay } as unknown as Window['koddiWindowBridge'];
+    const { exposeStore } = await import('./mirror');
+    const { createStore } = await import('./store');
+    const state = createStore({ text: '' });
+    exposeStore('field', state);
+    window.koddiTiles = tiles;
+    state.set({ text: 'тест' });
+    await Promise.resolve();
+    expect(relay).toHaveBeenCalledTimes(tiles ? 1 : 0);
+    window.koddiRelayIn!(JSON.stringify({ k: 'hello', r: 'sidebar' }));
+    expect(relay).toHaveBeenCalledTimes(tiles ? 2 : 0);
+  });
+});
 
 describe('готовность нативной плитки', () => {
   it('показывает плитку, когда снимок пришёл раньше подписки React', async () => {

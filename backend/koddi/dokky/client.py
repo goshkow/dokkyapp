@@ -17,6 +17,7 @@ if os.name == "nt":
     from ctypes import wintypes
 
 from koddi.config import data_dir
+from koddi.dokky.ingress import ingress_transport
 from koddi.storage.db import get_setting, set_setting
 
 ORIGIN = "https://dokky.dev"
@@ -202,10 +203,12 @@ class DokkyClient:
         # общий клиент с пулом соединений: новое TLS-соединение на каждый запрос делало открытие чатов медленным
         loop = asyncio.get_running_loop()
         if self._pool is None or self._pool_loop is not loop:
+            limits = httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=60)
             self._pool = httpx.AsyncClient(
                 timeout=httpx.Timeout(30, read=120),
                 follow_redirects=False,
-                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=60),
+                transport=ingress_transport(limits=limits),
+                limits=limits,
             )
             self._pool_loop = loop
         return _PooledClient(self._pool)
@@ -584,8 +587,11 @@ class DokkyClient:
         set_setting("dokky_user", value.get("user", {}))
         set_setting("dokky_bootstrap", value)
         from koddi.dokky.coding import settle_local_data
+        from koddi.policy.preferences import initialize_mode
 
-        settle_local_data(str(value.get("user", {}).get("id") or value.get("user", {}).get("user_id") or ""))
+        identity = str(value.get("user", {}).get("id") or value.get("user", {}).get("user_id") or "")
+        initialize_mode(identity, value)
+        settle_local_data(identity)
         return value
 
     async def logout(self, *, expected=None):

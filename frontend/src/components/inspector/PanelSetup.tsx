@@ -20,6 +20,7 @@ const WHEN: Record<CardName, string> = {
   quality: 'когда есть замечания',
   browser: 'когда агент открыл страницу',
   plan: 'когда у задачи есть план',
+  executors: 'когда у чата есть исполнители',
 };
 const MODES: { value: CardShow; label: string; icon: LucideIcon }[] = [
   { value: 'on', label: 'Показывать всегда', icon: Eye },
@@ -27,7 +28,7 @@ const MODES: { value: CardShow; label: string; icon: LucideIcon }[] = [
   { value: 'off', label: 'Скрыть', icon: EyeOff },
 ];
 
-export const cardShow = (saved: AppSettings['inspector_cards'] | undefined, name: CardName): CardShow => saved?.[name] ?? 'on';
+export const cardShow = (saved: AppSettings['inspector_cards'] | undefined, name: CardName): CardShow => saved?.[name] ?? (name === 'executors' ? 'auto' : 'on');
 
 /** Открытый блок виден всегда: его могли открыть из чата или команды, даже если он скрыт. */
 export function cardVisible(show: CardShow, used: boolean, opened: boolean): boolean {

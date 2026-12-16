@@ -3,14 +3,15 @@ import { api, patch, post, put } from '../lib/api';
 import { CACHE_ACTIVE_MS, keepaliveDelay } from '../lib/cacheLease';
 export { keepaliveDelay } from '../lib/cacheLease';
 import type { Id } from '../lib/types';
-import { applyBillingLimits } from './limits';
+import { applyBillingLimits, limitsStore, loadLimits } from './limits';
+import { openBilling } from './settingsUi';
 import { chat, currentChatId, isDevelopment, stale } from './chatCore';
 import type { CodingSession } from './chatTypes';
 import { data, applySettings } from './data';
 import { confirmDialog, notify } from './overlay';
 import { view } from './view';
 
-export const reasoningModes = ['light', 'pro', 'max'] as const;
+export const reasoningModes = ['light', 'pro', 'max', 'expert'] as const;
 export type ReasoningMode = (typeof reasoningModes)[number];
 
 /** Выбранный, но ещё не применённый режим показывается как текущий: он вступит в силу со следующим сообщением. */
@@ -46,6 +47,26 @@ export function resetCodingRequests(): void {
   request += 1;
 }
 
+export async function canChooseExpert(): Promise<boolean> {
+  const identity = data.get().account?.user?.id;
+  await loadLimits();
+  if (identity !== data.get().account?.user?.id) return false;
+  const { value, error } = limitsStore.get();
+  if (error || !value) {
+    notify('Не удалось проверить подписку. Попробуйте ещё раз.');
+    return false;
+  }
+  if (value.expert === 'available') return true;
+  if (value.expert === 'closed') {
+    notify('Эксперт пока доступен только участникам тестирования.');
+  } else if (!value.expert && ['ultra', 'atlas'].includes(value.plan ?? '')) {
+    notify('Сервер пока не поддерживает режим «Эксперт».');
+  } else if (await confirmDialog('Режим «Эксперт»', 'Для доступа нужна подписка Ultra или Atlas. Эксперт планирует работу и проверяет результат до трёх исполнителей.', 'Посмотреть тарифы')) {
+    if (identity === data.get().account?.user?.id) openBilling('ultra');
+  }
+  return false;
+}
+
 export async function changeReasoningMode(mode: string): Promise<void> {
   const previous = currentReasoningMode();
   const owner = data.get().account?.user?.id;
@@ -57,11 +78,12 @@ export async function changeReasoningMode(mode: string): Promise<void> {
   const chatId = currentChatId();
   const version = view.get().version;
   const current = () => !stale(version, chatId) && isDevelopment();
+  if (mode === 'expert' && (!(await canChooseExpert()) || !current() || chat.get().running)) return;
   request += 1;
   chat.set({ reasoningBusy: true });
   try {
     if (chatId == null) {
-      const saved = await put<{ coding_reasoning_mode?: 'light' | 'pro' | 'max' }>('/api/settings', { coding_reasoning_mode: mode });
+      const saved = await put<{ coding_reasoning_mode?: ReasoningMode }>('/api/settings', { coding_reasoning_mode: mode });
       rememberMode(saved.coding_reasoning_mode || (mode as ReasoningMode));
       return;
     }
@@ -77,7 +99,7 @@ export async function changeReasoningMode(mode: string): Promise<void> {
     }
     const hasHistory = Number(session.history?.length || 0) > 0 || chat.get().messages.length > 0;
     // у модели, которая меняет режим без потери кэша, предупреждать не о чем
-    if (hasHistory && !session.cache_preserved && !(await confirmDialog(
+    if (hasHistory && (!session.cache_preserved || [mode, session.reasoning_mode].includes('expert')) && !(await confirmDialog(
       'Сменить режим?',
       'Смена режима может увеличить стоимость следующего запроса, поскольку ИИ может потребоваться повторно обработать историю диалога. Сама история сохранится.',
       'Сменить режим',

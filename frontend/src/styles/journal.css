@@ -122,14 +122,27 @@
 
 .plan-empty, .plan-timeline-content p { color: var(--muted); font-size: var(--fs-12); }
 .plan-timeline { margin-top: 16px; border-top: 1px solid var(--line-soft); }
-.plan-timeline summary { padding: 12px 0; cursor: pointer; font-size: var(--fs-13); }
+.plan-timeline summary, .background-agents h4 {
+  display: flex; align-items: center; gap: 7px; margin: 0;
+  min-height: 36px; padding: 6px 0; font-size: var(--fs-13);
+}
+.plan-timeline summary { list-style: none; cursor: pointer; border-radius: 8px; }
+.plan-timeline summary::-webkit-details-marker { display: none; }
+.plan-timeline summary:hover { background: var(--fill); }
+.plan-timeline summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.plan-timeline summary > svg, .background-agents h4 > svg { flex: none; width: 15px; height: 15px; color: var(--muted); transition: transform 200ms var(--shell-ease); }
+details.plan-timeline[open] > summary > svg, .plan-timeline details[open] > summary > svg { transform: rotate(90deg); }
 .plan-timeline ol { display: grid; gap: 2px; margin: 0 0 10px; padding: 0; list-style: none; }
 .plan-timeline li { min-width: 0; }
 .plan-timeline li button { width: 100%; padding: 7px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .plan-timeline li button:hover { background: var(--fill); }
 .plan-timeline li button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .background-agents { overflow-wrap: anywhere; }
-.background-agents p { white-space: pre-wrap; font-size: var(--fs-13); }
+.background-agents h4 { padding-top: 12px; font-weight: 600; }
+.background-agents summary > span { flex: 1; min-width: 0; }
+.background-agents summary small { font-size: var(--fs-12); max-width: 45%; }
+.background-agents summary small:not(.positive,.danger), .background-agents p:not(.danger) { color: var(--muted); }
+.background-agents p { white-space: pre-wrap; font-size: var(--fs-12); line-height: 1.5; margin: 0 0 6px 22px; }
 
 /* лог хода: строка на действие, без рамок и линий; листается внутри блока, обрезанный край тает */
 .log-scroll {

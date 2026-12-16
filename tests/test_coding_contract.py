@@ -445,3 +445,32 @@ async def test_mode_switch_needs_no_confirmation_when_server_keeps_the_cache(cha
     coding.save(chat, value)
     with pytest.raises(DokkyError):
         await coding.switch_mode(chat, "max", False, client)
+
+
+@pytest.mark.asyncio
+async def test_expert_executor_inherits_chat_instead_of_account_and_preserves_role(chat):
+    from koddi.policy.preferences import initialize_mode, reasoning_mode, save_reasoning_mode
+
+    storage.set_setting("dokky_bootstrap", {"capabilities": {"code_agent_roles": True}})
+    initialize_mode("test-user", {"capabilities": {"code_default": "light"}})
+    assert reasoning_mode() == "light"
+    save_reasoning_mode("max", owner="test-user")
+    initialize_mode("test-user", {"capabilities": {"code_default": "pro"}})
+    assert reasoning_mode() == "max"
+    with storage.db() as conn:
+        conn.execute("UPDATE chats SET owner_id='test-user' WHERE id=?", (chat,))
+        child = conn.execute("INSERT INTO chats(title,mode,owner_id,parent_chat_id) VALUES ('Worker','development','test-user',?)",
+                             (chat,)).lastrowid
+    coding.save(chat, {"session": session(reasoning_mode="expert", agent_role="expert"), "messages": [], "tools": [], "history": None})
+
+    class Client:
+        async def request(self, method, path, *, key, json):
+            assert json == {"title": "Worker", "agent_role": "executor", "reasoning_mode": "expert"}
+            return httpx.Response(201, json=session(reasoning_mode="expert", agent_role="executor", id="cs_"+"b"*24))
+
+    value = await coding.ensure(child, Client())
+    for item, role in [(value, "executor"), (coding.load(chat), "expert")]:
+        body = coding.prepare(item, [{"role": "user", "content": "Проверка"}], [])
+        assert body["agent_role"] == role and body["reasoning_mode"] == "expert"
+        assert body["model"] == "dokky-code" and "reasoning_effort" not in body
+    assert coding.load(child)["session"]["agent_role"] == "executor"

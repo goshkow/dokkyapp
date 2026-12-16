@@ -6,7 +6,18 @@ from koddi.policy.grants import current_owner
 from koddi.storage.db import get_setting, set_setting
 
 
-MODES = {"light", "pro", "max"}
+MODES = {"light", "pro", "max", "expert"}
+
+
+def initialize_mode(identity: str, bootstrap: dict) -> None:
+    """Первый вход задаёт стартовый режим. Обновление тарифа не затирает выбор человека."""
+    if not identity or get_setting("coding_reasoning_mode:" + identity) is not None:
+        return
+    if get_setting("coding_preferences_legacy_owner") == identity and get_setting("coding_reasoning_mode") in MODES:
+        return
+    mode = (bootstrap.get("capabilities") or {}).get("code_default")
+    if mode in ("light", "pro", "max"):
+        save_reasoning_mode(mode, owner=identity)
 
 
 def reasoning_mode() -> str:

@@ -410,7 +410,15 @@ def test_subagent_chat_is_hidden_and_its_question_shows_in_parent(chat, monkeypa
                                 (child, *current_owner())).lastrowid)
         conn.execute("INSERT INTO agent_requests(turn_id,kind,payload_json) VALUES (?,'question','{}')", (turn,))
     client = TestClient(api_app.create_app(), base_url="http://127.0.0.1:8765")
-    assert [item["id"] for item in client.get("/api/chats").json()] == [chat]
+    items = client.get("/api/chats").json()
+    assert [item["id"] for item in items] == [chat]
+    assert [item["id"] for item in items[0]["executors"]] == [child]
+    assert client.get(f"/api/chats/{child}/messages").status_code == 200
+    with storage.db() as conn:
+        other = conn.execute("INSERT INTO chats(title,mode,owner_id,parent_chat_id) VALUES ('other','development','other',?)",
+                             (chat,)).lastrowid
+    assert client.get(f"/api/chats/{other}/messages").status_code == 404
+    assert [item["id"] for item in client.get("/api/chats").json()[0]["executors"]] == [child]
     requests = client.get("/api/agent/requests").json()
     assert [(item["chat_id"], item["turn_id"]) for item in requests] == [(chat, turn)]
 
@@ -515,3 +523,89 @@ def test_model_learns_skills_agents_and_harness_rules(project):
     assert "task.delegate" in small and '"reviewer"' in small and "available_skills" not in small
     silent, _, _ = compose_system_prompt(mode="chat", task="привет", workspace=None, include_tools=False)
     assert "How tools run" not in silent
+
+
+def test_effects_belong_to_one_parent_turn_and_report_failed_checks(chat):
+    from koddi.agents.expert import evidence
+    from koddi.quality.gate import turn_changes
+
+    with storage.db() as conn:
+        parent = conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'running')", (chat,)).lastrowid
+        other = conn.execute("INSERT INTO turns(chat_id,status) VALUES (?,'completed')", (chat,)).lastrowid
+        child = conn.execute("INSERT INTO chats(title,mode,parent_chat_id) VALUES ('Sub','development',?)", (chat,)).lastrowid
+        turn = conn.execute("INSERT INTO turns(chat_id,status,parent_turn_id) VALUES (?,'completed',?)", (child, parent)).lastrowid
+        change = conn.execute("INSERT INTO change_sets(project_id,turn_id,description,diff) VALUES (1,?,'change','+print(42)')", (turn,)).lastrowid
+        conn.execute("INSERT INTO file_changes(change_set_id,path,before_text) VALUES (?,'app.py','old')", (change,))
+        conn.execute("INSERT INTO tool_calls(turn_id,name,status,arguments_json,result_json) VALUES (?,'test.run','error','{}',?)",
+                     (turn, '{"exit_code":1}'))
+        conn.execute("INSERT INTO tool_calls(turn_id,name,status,arguments_json,result_json) VALUES (?, 'file.read_many', 'ok', ?, '{}')",
+                     (turn, '{"paths":["a.py","b.py"]}'))
+        conn.execute("INSERT INTO tool_calls(turn_id,name,status,arguments_json,result_json) VALUES (?, 'file.read_range', 'ok', ?, '{}')",
+                     (turn, '{"path":"app.py","start":4,"end":8}'))
+    assert turn_changes(parent) == {"app.py": "old"}
+    assert not turn_changes(other)
+    proof = evidence(turn)
+    assert proof["applied_files"] == ["app.py"]
+    assert proof["recent_diff_excerpts"] == ["+print(42)"]
+    assert proof["failed_actions"][0]["exit_code"] == 1
+    assert [r["path"] for r in proof["reads"]] == ["a.py", "b.py", "app.py"]
+    assert proof["reads"][-1]["start"] == "4" and proof["reads"][-1]["end"] == "8"
+
+
+def test_expert_file_reservations_cover_the_whole_patch(project):
+    from koddi.agents.expert import Team
+    from koddi.tools import ToolRunner
+
+    project_id, root = project
+    team = Team([("api", {"title": "Интерфейс", "owned_files": ["app/main.py"]}),
+                 ("view", {"title": "Отображение"})])
+    runner = ToolRunner(root, project_id)
+    runner.reserve_edits = lambda paths: team.reserve("view", paths)
+    failed = runner._commit_files({"new.py": (None, "x"), "app/main.py": ("print('ok')\n", "changed")}, "Пакет")
+    assert failed["error_code"] == "team_conflict" and not (root / "new.py").exists()
+    assert team.snapshot("view")["self"]["reserved"] == []
+    assert (root / "app/main.py").read_text() == "print('ok')\n"
+    assert runner.file_write_patch({"path": "new.py", "content": "first"})["ok"]
+    assert team.snapshot("api")["peers"][0]["reserved"] == ["new.py"]
+    team.status("view", "completed")
+    runner.reserve_edits = lambda paths: team.reserve("api", paths)
+    assert runner.file_write_patch({"path": "new.py", "content": "second"})["error_code"] == "team_conflict"
+    assert (root / "new.py").read_text() == "first"
+    assert team.reserve("api", ["unrelated.py"])
+    # в следующем пакете эксперт вправе передать интеграцию другому исполнителю
+    fresh = Team([("merge", {"title": "Сверка", "owned_files": ["new.py"]})])
+    assert not fresh.conflicts
+
+
+def test_expert_detects_overlapping_assignments_and_limits_shared_context():
+    from koddi.agents.expert import Team
+
+    group = [("a", {"title": "Сервер", "task": "не передавать весь текст", "owned_files": ["src/a.py"]}),
+             ("b", {"title": "Клиент", "owned_files": ["SRC\\A.py"]}),
+             ("c", {"title": "Проверка", "agent": "explore"})]
+    team = Team(group)
+    assert set(team.conflicts) == {"b"}
+    assert team.reserve("a", ["src/a.py"]) is None
+    snapshot = team.snapshot("c")
+    assert snapshot["peers"][1]["status"] == "conflict"
+    assert "не передавать" not in str(snapshot)
+    for path in ["../bad", "/tmp/file", "D:\\absolute", "a//b", ""]:
+        assert AgentOrchestrator._control_error("task.delegate", {"title": "x", "task": "x", "owned_files": [path]})
+
+
+def test_two_writers_without_preassigned_paths_cannot_overwrite_each_other():
+    import concurrent.futures
+    import threading
+
+    from koddi.agents.expert import Team
+
+    team = Team([("a", {"title": "A"}), ("b", {"title": "B"})])
+    start = threading.Barrier(2)
+
+    def reserve(key):
+        start.wait(timeout=3)
+        return team.reserve(key, ["src/shared.py"])
+
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(reserve, ("a", "b")))
+    assert results.count(None) == 1

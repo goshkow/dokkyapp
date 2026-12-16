@@ -327,7 +327,7 @@ async def until_disconnect(request: Request, coroutine):
 
 
 MAX_INSTRUCTIONS = 12000
-INSPECTOR_CARDS = frozenset({"environment", "context", "diff", "files", "map", "quality", "browser", "plan"})
+INSPECTOR_CARDS = frozenset({"environment", "context", "diff", "files", "map", "quality", "browser", "plan", "executors"})
 
 
 def _autostart_enabled() -> bool:
@@ -579,7 +579,7 @@ def create_app() -> FastAPI:
             "render_mode": {"gpu", "software"},
             "ui_font": {"inter", "system"},
             "theme": {"dark", "light", "system"},
-            "coding_reasoning_mode": {"light", "pro", "max"},
+            "coding_reasoning_mode": {"light", "pro", "max", "expert"},
         }
         if "code_font" in payload and (
             not isinstance(payload["code_font"], str)
@@ -1190,7 +1190,8 @@ def create_app() -> FastAPI:
         with db() as conn:
             files = [row[0] for row in conn.execute(
                 "SELECT DISTINCT f.path FROM file_changes f JOIN change_sets c ON c.id=f.change_set_id "
-                "WHERE c.turn_id=? AND c.status='applied' AND c.project_id=?", (turn_id, chat["project_id"]),
+                "WHERE (c.turn_id=? OR c.turn_id IN (SELECT id FROM turns WHERE parent_turn_id=?)) "
+                "AND c.status='applied' AND c.project_id=?", (turn_id, turn_id, chat["project_id"]),
             )]
         if set(files) - set(paths):
             freshness = "stale" if paths else "unknown"
@@ -1572,12 +1573,22 @@ def create_app() -> FastAPI:
         owner = local_owner()
         with db() as conn:
             if project_id:
-                # чаты сабагентов открываются из карточки в чате родителя, в списке их нет
+                # верхний уровень содержит только основные чаты
                 rows = conn.execute(
                     "SELECT * FROM chats WHERE project_id=? AND parent_chat_id IS NULL ORDER BY updated_at DESC", (project_id,)
                 ).fetchall()
             else:
                 rows = conn.execute("SELECT * FROM chats WHERE parent_chat_id IS NULL ORDER BY updated_at DESC").fetchall()
+            children: dict[int, list[dict]] = {}
+            for child in conn.execute(
+                "SELECT c.id,c.title,c.parent_chat_id,COALESCE(t.status,'interrupted') AS status "
+                "FROM chats c JOIN chats p ON p.id=c.parent_chat_id "
+                "LEFT JOIN tasks t ON t.id=(SELECT MAX(id) FROM tasks WHERE chat_id=c.id) "
+                "WHERE c.owner_id=? AND p.owner_id=c.owner_id AND p.parent_chat_id IS NULL "
+                "AND c.project_id IS p.project_id AND (? IS NULL OR c.project_id=?) "
+                "ORDER BY c.id DESC", (owner, project_id, project_id)
+            ):
+                children.setdefault(child["parent_chat_id"], []).append(dict(child))
             asking = {
                 row[0]
                 for row in conn.execute(
@@ -1593,7 +1604,8 @@ def create_app() -> FastAPI:
                 return None
             return "question" if chat_id in asking else "working"
 
-        return [{**chat_row(row), "activity": activity(row["id"])} for row in rows if owns(row["owner_id"], owner)]
+        return [{**chat_row(row), "activity": activity(row["id"]), "executors": children.get(row["id"], [])}
+                for row in rows if owns(row["owner_id"], owner)]
 
     def chat_row(row) -> dict:
         return {**dict(row), "pinned": bool(row["pinned"])}
@@ -1895,6 +1907,11 @@ def create_app() -> FastAPI:
     @app.get("/api/chats/{chat_id}/messages")
     def messages_get(chat_id: int, before: int | None = None, limit: int = Query(default=200, ge=1, le=200),
                      compact: bool = False) -> list[dict]:
+        chat = require_chat(chat_id)
+        if chat.get("parent_chat_id"):
+            parent = require_chat(chat["parent_chat_id"])
+            if parent["project_id"] != chat["project_id"] or parent["parent_chat_id"] is not None:
+                raise HTTPException(404, "Чат не найден")
         with db() as conn:
             condition = " AND id<?" if before is not None else ""
             params = (chat_id, before, limit) if before is not None else (chat_id, limit)
@@ -2011,12 +2028,15 @@ def create_app() -> FastAPI:
 
     @app.get("/api/chats/{chat_id}/changes")
     def chat_changes(chat_id: int) -> list[dict]:
+        parent = require_chat(chat_id)
         with db() as conn:
             changes = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT c.* FROM change_sets c JOIN turns t ON t.id=c.turn_id WHERE t.chat_id=? ORDER BY c.id DESC LIMIT 100",
-                    (chat_id,),
+                    "SELECT c.* FROM change_sets c JOIN turns t ON t.id=c.turn_id JOIN chats h ON h.id=t.chat_id "
+                    "WHERE (h.id=? OR (h.parent_chat_id=? AND h.project_id IS ?)) AND h.owner_id=? "
+                    "ORDER BY c.id DESC LIMIT 100",
+                    (chat_id, chat_id, parent["project_id"], parent["owner_id"]),
                 )
             ]
             return attach_change_files(conn, changes)
@@ -2045,6 +2065,8 @@ def create_app() -> FastAPI:
     ) -> StreamingResponse:
         await guard_developer()
         chat = require_chat(chat_id)
+        if chat.get("parent_chat_id"):
+            raise HTTPException(409, "Задание исполнителю передаёт основной чат")
         from koddi.dokky.activity import mark
 
         mark(local_owner(), chat_id)

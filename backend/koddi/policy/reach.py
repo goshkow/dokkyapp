@@ -24,10 +24,30 @@ _READ_ONLY = re.compile(
 )
 
 
-def explicit_read_only(request: str) -> bool:
+_NO_COMMANDS = re.compile(
+    r"(?:(?:пожалуйста|пока|вообще|please) )*"
+    r"(?:(?:никаких )?команды? не (?:запускай|выполняй)(?:те)?"
+    r"|не (?:запускай|выполняй)(?:те)? (?:никаких )?команды?"
+    r"|не (?:надо|нужно) (?:запускать|выполнять) (?:никаких )?команды?"
+    r"|(?:никаких|без(?: запуска| выполнения)?) команд"
+    r"|(?:do not|don't|don’t|never) (?:run|execute) (?:any )?(?:shell |terminal )?commands"
+    r"|no (?:shell |terminal )?commands|without (?:running|executing) (?:any )?commands)",
+    re.I,
+)
+
+
+def _explicit_clause(request: str, pattern: re.Pattern) -> bool:
     """Сужаем права только по отдельному явному указанию, без цитат и локальных ограничений."""
     plain = re.sub(r'\x60{3}.*?(?:\x60{3}|\Z)|\x60[^\x60\n]*\x60|«[^»]*»|"[^"\n]*"|“[^”]*”', "…", request, flags=re.S)
-    return any(_READ_ONLY.fullmatch(" ".join(part.split())) for part in re.split(r"[\n,;.!:—]", plain))
+    return any(pattern.fullmatch(" ".join(part.split())) for part in re.split(r"[\n,;.!:—]", plain))
+
+
+def explicit_read_only(request: str) -> bool:
+    return _explicit_clause(request, _READ_ONLY)
+
+
+def explicit_no_commands(request: str) -> bool:
+    return _explicit_clause(request, _NO_COMMANDS)
 
 
 class Reach(NamedTuple):
