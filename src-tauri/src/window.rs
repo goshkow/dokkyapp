@@ -310,7 +310,9 @@ struct PageRecovery {
     main: std::sync::Mutex<Recovery>,
     popup: std::sync::Mutex<Recovery>,
     #[cfg(target_os = "macos")]
-    recovery_armed: AtomicBool,
+    bridge_started: std::sync::OnceLock<std::sync::mpsc::Sender<()>>,
+    #[cfg(target_os = "macos")]
+    first_screen: AtomicBool,
 }
 
 impl PageRecovery {
@@ -328,15 +330,21 @@ fn page_url(origin: &str, role: &str) -> Url {
     format!("{origin}/ui/{query}").parse().unwrap()
 }
 
-// Bound a stalled navigation that never reaches the native controls.
-// When the bridge connects first it handles a completed but empty page.
+// Check the first document from outside WebKit. It may have window controls
+// but no React root at all, so browser timers cannot drive recovery reliably.
 #[cfg(target_os = "macos")]
 fn watch_first_navigation(app: &AppHandle) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if app.state::<PageRecovery>().bridge_started.set(tx).is_err() {
+        return;
+    }
     let app = app.clone();
     thread::spawn(move || {
-        thread::sleep(Duration::from_secs(20));
+        if rx.recv_timeout(Duration::from_secs(20)).is_ok() {
+            thread::sleep(Duration::from_millis(1500));
+        }
         let pages = app.state::<PageRecovery>();
-        if pages.recovery_armed.swap(true, Ordering::AcqRel)
+        if pages.first_screen.load(Ordering::Acquire)
             || app.state::<Desktop>().closing.load(Ordering::Acquire)
             || pages.main.lock().unwrap().last.is_some()
         {
@@ -418,6 +426,8 @@ fn backend_event(app: &AppHandle, event: Event) {
         Event::Ready => {
             app.manage(PageRecovery::default());
             #[cfg(target_os = "macos")]
+            watch_first_navigation(app);
+            #[cfg(target_os = "macos")]
             if std::env::var_os("KODDI_INTERNAL_TEST").is_some() {
                 eprintln!("Dokky startup: API ready");
             }
@@ -428,8 +438,6 @@ fn backend_event(app: &AppHandle, event: Event) {
                     }
                 }
             }
-            #[cfg(target_os = "macos")]
-            watch_first_navigation(app);
             return;
         }
         Event::Activate => {
@@ -492,18 +500,22 @@ async fn desktop(window: WebviewWindow, action: String, data: Value) -> Result<V
     }
     #[cfg(target_os = "macos")]
     if window.label() == "main" {
-        if action == "ready" {
-            if let Some(pages) = window.try_state::<PageRecovery>() {
-                if !pages.recovery_armed.swap(true, Ordering::AcqRel) {
-                    let _ = window.eval(include_str!("recover-startup.js"));
+        if let Some(pages) = window.try_state::<PageRecovery>() {
+            if action == "interactive" {
+                pages.first_screen.store(true, Ordering::Release);
+            } else if action == "ready" {
+                if let Some(tx) = pages.bridge_started.get() {
+                    let _ = tx.send(());
                 }
             }
         }
         if std::env::var_os("KODDI_INTERNAL_TEST").is_some() {
             if matches!(action.as_str(), "ready" | "interactive") {
                 eprintln!("Dokky startup: main {action}");
-            } else if action == "frame" && data["emptyRoot"] == true {
-                eprintln!("Dokky startup: recovering an empty WebKit document");
+            } else if action == "frame" {
+                if let Some(flags) = data["startupFlags"].as_u64() {
+                    eprintln!("Dokky startup: WebKit state {flags}");
+                }
             }
         }
     }
