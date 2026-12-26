@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -97,6 +98,21 @@ def test_profile_keeps_origin_and_handles_busy_port(tmp_path, monkeypatch):
         monkeypatch.setenv("KODDI_PORT", str(address[1]))
         with pytest.raises(OSError):
             listen(tmp_path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX TCP restart semantics")
+def test_origin_survives_server_closing_an_active_connection(tmp_path, monkeypatch):
+    monkeypatch.delenv("KODDI_PORT", raising=False)
+    with listen(tmp_path) as first:
+        address = first.getsockname()
+        with socket.create_connection(address, timeout=3) as client:
+            stream, _ = first.accept()
+            with stream:
+                stream.sendall(b"x")
+            assert client.recv(1) == b"x"
+            assert client.recv(1) == b""
+    with listen(tmp_path) as restarted:
+        assert restarted.getsockname() == address
 
 
 def test_tauri_activates_existing_qt_profile(tmp_path):

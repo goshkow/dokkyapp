@@ -69,12 +69,20 @@ def listen(profile: Path) -> socket.socket:
     try:
         if os.name == "nt":
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            # A recently closed HTTP connection may still be in TIME_WAIT.
+            # Reuse the origin on POSIX without sharing a live listener.
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind(("127.0.0.1", port))
         except OSError:
             if configured or not port:
                 raise
             listener.bind(("127.0.0.1", 0))
+        if os.name != "nt":
+            # Reserve the address before handing it to uvicorn. On some POSIX
+            # systems two SO_REUSEADDR sockets can bind until one starts listening.
+            listener.listen(socket.SOMAXCONN)
         if not configured:
             path.write_text(str(listener.getsockname()[1]), encoding="utf-8")
         return listener

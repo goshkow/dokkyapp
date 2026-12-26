@@ -62,16 +62,27 @@ jobs:
           npm test -- --maxWorkers=3
 
       - name: Установка
+        env:
+          PIP_PREFER_BINARY: "1"
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
           python -m pip install -r requirements-dmg.txt
           # браузер агента вкладывается в .app при финальной сборке
           python -m playwright install chromium-headless-shell
+
+      - name: Проверка Python и перезапуска локального сервера
+        run: |
           python -m ruff check backend tests scripts
           python -m pytest -q tests/test_dokky_client.py tests/test_tauri_sidecar.py tests/test_ingress.py tests/test_file_read_cache.py tests/test_appearance_settings.py
-          cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
-          command -v ccache || brew install ccache
+
+      - name: Проверка Rust
+        run: cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+
+      - name: Кэш компилятора
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: command -v ccache || brew install --force-bottle ccache || echo "::warning::Нет готового ccache для этой машины"
 
       # кэш компилятора (ccache через Nuitka): повторная сборка пересобирает только изменившиеся модули
       - uses: actions/cache@v6
