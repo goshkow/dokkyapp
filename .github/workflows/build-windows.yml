@@ -41,6 +41,28 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - name: WebView2 для проверки окна на Windows Server
+        shell: pwsh
+        run: |
+          function Get-DokkyWebViewVersion {
+            $key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            foreach ($root in 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\Software') {
+              $version = Get-ItemPropertyValue -LiteralPath "$root\$key" -Name pv -ErrorAction SilentlyContinue
+              if ($version -and [version]$version -gt [version]'0.0.0.0') { return $version }
+            }
+          }
+          if (-not (Get-DokkyWebViewVersion)) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $signature = Get-AuthenticodeSignature -FilePath $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
+              throw 'Подпись установщика WebView2 не прошла проверку'
+            }
+            $result = Start-Process -FilePath $setup -ArgumentList '/silent', '/install' -WindowStyle Hidden -Wait -PassThru
+            if (-not (Get-DokkyWebViewVersion)) { throw "WebView2 не найден после установки ($($result.ExitCode))" }
+          }
+          Write-Host "WebView2 $(Get-DokkyWebViewVersion)"
+
       - name: Версия
         id: version
         shell: bash
@@ -79,7 +101,7 @@ jobs:
           python -m pip install -e ".[dev,tauri-windows]"
           python -m playwright install chromium-headless-shell
           python -m ruff check backend tests scripts
-          python -m pytest -q tests/test_dokky_client.py tests/test_tauri_sidecar.py tests/test_ingress.py
+          python -m pytest -q tests/test_dokky_client.py tests/test_tauri_sidecar.py tests/test_ingress.py tests/test_file_read_cache.py tests/test_appearance_settings.py
           cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
       - name: Сборка и проверка Tauri

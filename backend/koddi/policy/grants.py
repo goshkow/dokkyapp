@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from urllib.parse import urlsplit
 
-from koddi.storage.db import db, get_setting
+from koddi.storage.db import get_setting, settings_reader
 
 
 # отметка явного выбора «Разрешить всё» без проекта: только она даёт полный доступ новым проектам
@@ -27,7 +27,7 @@ def permission_profile(project_id: int | None = None, *, owner: str | None = Non
     ):
         return legacy
     if project_id is not None:
-        with db() as conn:
+        with settings_reader() as conn:
             grant = conn.execute(
                 "SELECT automatic,approval_profile FROM project_grants WHERE owner_id=? AND project_id=?",
                 (owner, project_id),
@@ -69,7 +69,7 @@ def allow_fetch_host(chat_id: int | None, url: str) -> None:
 def private_network_allowed(project_id: int | None) -> bool:
     if project_id is None:
         return False
-    with db() as conn:
+    with settings_reader() as conn:
         row = conn.execute(
             "SELECT private_network FROM project_grants WHERE owner_id=? AND project_id=?",
             (current_owner(), project_id),

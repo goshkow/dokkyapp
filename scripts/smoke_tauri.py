@@ -287,11 +287,15 @@ def check(exe: Path, bench: bool, qt_benchmark: Path | None = None, rate: int = 
             deadline = time.monotonic() + 30
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
-                    if httpx.get(devtools + "/json/version", timeout=1).is_success:
+                    if httpx.get(devtools + "/json/version", timeout=1, trust_env=False).is_success:
                         break
                 except httpx.HTTPError:
                     pass
                 time.sleep(.2)
+            else:
+                details = (out / "window.log").read_text(encoding="utf-8", errors="replace")
+                raise RuntimeError(f"WebView2 did not start CDP (exit={proc.poll()}, "
+                                   f"ready={(out / 'profile/updates/ready.json').exists()}). {details[-1000:]}")
             with sync_playwright() as pw:
                 browser = pw.chromium.connect_over_cdp(devtools, no_defaults=True)
                 context = browser.contexts[0]

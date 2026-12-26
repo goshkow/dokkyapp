@@ -4,7 +4,8 @@ import json
 import asyncio
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -106,8 +107,28 @@ def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
-def get_setting(key: str, default: Any = None) -> Any:
+_settings_reader: ContextVar[sqlite3.Connection | None] = ContextVar("settings_reader", default=None)
+
+
+@contextmanager
+def settings_snapshot() -> Iterator[None]:
+    """Keep synchronous preference and grant lookups on one request-local snapshot."""
     with db() as conn:
+        conn.execute("BEGIN")
+        token = _settings_reader.set(conn)
+        try:
+            yield
+        finally:
+            _settings_reader.reset(token)
+
+
+def settings_reader():
+    active = _settings_reader.get()
+    return nullcontext(active) if active is not None else db()
+
+
+def get_setting(key: str, default: Any = None) -> Any:
+    with settings_reader() as conn:
         row = conn.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
         return json.loads(row["value_json"]) if row else default
 

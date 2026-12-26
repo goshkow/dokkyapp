@@ -70,7 +70,7 @@ from koddi.review import diff_review, safety_review, secret_scan
 from koddi.skills import SkillError, apply_skill, create_skill, delete_skill, list_skills, skill_block
 from koddi.speech import consent_status, set_consent, transcribe_audio, whisper_model_status
 from koddi.storage import init_db
-from koddi.storage.db import db, get_setting, set_setting
+from koddi.storage.db import db, get_setting, set_setting, settings_snapshot
 from koddi.tools import TOOL_SCHEMAS, ToolRunner
 from koddi.tools.schemas import AGENT_UNAVAILABLE_TOOLS
 from koddi.policy.account import local_owner, owns, require_chat
@@ -521,10 +521,16 @@ def create_app() -> FastAPI:
 
     @app.get("/api/settings")
     def settings_get(project_id: int | None = None) -> dict[str, Any]:
+        with settings_snapshot():
+            return _read_settings(project_id)
+
+    def _read_settings(project_id: int | None) -> dict[str, Any]:
         from koddi.desktop import selected_render_mode
         from koddi.policy.grants import permission_profile, private_network_allowed
         from koddi.policy.preferences import reasoning_mode
 
+        user = get_setting("dokky_user", {})
+        owner = str(user.get("id") or user.get("user_id") or "")
         return {
             "theme": get_setting("theme", "dark"),
             "locale": get_setting("locale", "ru"),
@@ -549,8 +555,8 @@ def create_app() -> FastAPI:
             "agent_notifications": get_setting("agent_notifications", True),
             "close_to_tray": get_setting("close_to_tray", True),
             "coding_reasoning_mode": reasoning_mode(),
-            "coding_runtime_extensions": get_setting("coding_runtime_extensions:" + str(get_setting("dokky_user", {}).get("id") or get_setting("dokky_user", {}).get("user_id") or ""), False),
-            "coding_keepalive": get_setting("coding_keepalive:" + str(get_setting("dokky_user", {}).get("id") or get_setting("dokky_user", {}).get("user_id") or "__test__"), True),
+            "coding_runtime_extensions": get_setting("coding_runtime_extensions:" + owner, False),
+            "coding_keepalive": get_setting("coding_keepalive:" + (owner or "__test__"), True),
         }
 
     @app.put("/api/settings")
