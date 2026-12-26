@@ -17,7 +17,7 @@ it('по умолчанию доступно одно окно, настройк
   fireEvent.click(button);
   await waitFor(() => expect(vi.mocked(api)).toHaveBeenLastCalledWith('/api/computer/screen-requests',
     { method: 'PUT', body: JSON.stringify({ enabled: true }) }));
-  expect(button.getAttribute('aria-checked')).toBe('true');
+  await waitFor(() => expect(button.getAttribute('aria-checked')).toBe('true'));
 });
 
 it('при ошибке возвращает ограничение одним окном', async () => {
@@ -27,5 +27,5 @@ it('при ошибке возвращает ограничение одним �
   const button = await screen.findByRole('switch', { name: 'Разрешить запросы на весь экран' });
   fireEvent.click(button);
   await waitFor(() => expect(say).toHaveBeenCalledWith('Нет доступа'));
-  expect(button.getAttribute('aria-checked')).toBe('false');
+  await waitFor(() => expect(button.getAttribute('aria-checked')).toBe('false'));
 });
