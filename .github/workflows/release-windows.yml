@@ -2,12 +2,6 @@ name: Release Windows
 
 # В общем сценарии создаются только артефакты. Публикация доступна при отдельном запуске.
 on:
-  workflow_call:
-    secrets:
-      WINDOWS_SIGNING_CERT:
-        required: false
-      WINDOWS_SIGNING_PASSWORD:
-        required: false
   workflow_dispatch:
     inputs:
       publish:
@@ -30,135 +24,12 @@ on:
 permissions:
   contents: read
 
-env:
-  PYTHONUTF8: "1"
-  PYTHONIOENCODING: "utf-8"
-
 jobs:
   build:
-    runs-on: windows-latest
-    timeout-minutes: 150
-    outputs:
-      version: ${{ steps.version.outputs.value }}
-    env:
-      # подпись включается, когда в репозитории есть секрет с сертификатом
-      CAN_SIGN: ${{ secrets.WINDOWS_SIGNING_CERT != '' }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: "8.0.x"
-
-      - name: Версия
-        id: version
-        shell: bash
-        run: |
-          version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          echo "value=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target/release
-          key: dokky-rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
-
-      - name: Проверка и сборка интерфейса
-        shell: bash
-        working-directory: frontend
-        run: |
-          npm ci
-          npm run build
-          npm test -- --maxWorkers=3
-
-      - name: Установка
-        shell: bash
-        env:
-          PIP_PREFER_BINARY: "1"
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,tauri-windows]"
-          python -m playwright install chromium-headless-shell
-          python -m ruff check backend tests scripts
-          python -m pytest -q tests/test_dokky_client.py tests/test_tauri_sidecar.py tests/test_ingress.py
-          cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
-
-      - name: Сборка и проверка Tauri
-        shell: pwsh
-        run: |
-          python scripts/build_tauri_windows.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $app = Get-Item dist_tauri/*/Dokky/DokkyApp.exe
-          python scripts/smoke_tauri.py $app.FullName --flows
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/build_installer.py tree --dist $app.DirectoryName --out dist_release --version ${{ steps.version.outputs.value }}
-
-      # exe подписываются до упаковки и до манифеста обновления: хеши берутся с итоговых файлов
-      - name: Подпись exe
-        if: env.CAN_SIGN == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
-          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
-        run: |
-          $v = "${{ steps.version.outputs.value }}"
-          .\scripts\sign_windows.ps1 -Files "dist_release/tree/Dokky.exe", "dist_release/tree/app-$v/DokkyApp.exe", "dist_release/tree/app-$v/dokky-backend.exe", "dist_release/.stub/DokkySetup.exe"
-
-      - name: Без подписи
-        if: env.CAN_SIGN != 'true'
-        run: echo "::warning::Секрета WINDOWS_SIGNING_CERT нет - exe не подписаны, SmartScreen будет предупреждать"
-
-      # дерево версии отдельно: из него строится манифест автообновления
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dokky-windows-x64-app-${{ steps.version.outputs.value }}
-          path: dist_release/tree/app-*
-          # Playwright's browser is stored inside .local-browsers.
-          include-hidden-files: true
-          if-no-files-found: error
-
-      - name: Установщик и переносная версия
-        run: python scripts/build_installer.py package --out dist_release --version ${{ steps.version.outputs.value }}
-
-      - name: Подпись установщика
-        if: env.CAN_SIGN == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
-          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
-        run: |
-          .\scripts\sign_windows.ps1 -Files "dist_release/Dokky-${{ steps.version.outputs.value }}-Windows-x64-Setup.exe"
-          python scripts/build_installer.py sums --out dist_release --version ${{ steps.version.outputs.value }}
-
-      - name: Проверка распакованного архива
-        run: python scripts/smoke_tauri_upgrade.py dist_release/Dokky-${{ steps.version.outputs.value }}-Windows-x64-portable.zip
-
-      - name: Проверка установщика
-        run: python scripts/smoke_installer.py dist_release/Dokky-${{ steps.version.outputs.value }}-Windows-x64-Setup.exe
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dokky-windows-x64
-          path: |
-            dist_release/Dokky-${{ steps.version.outputs.value }}-Windows-x64-Setup.exe
-            dist_release/Dokky-${{ steps.version.outputs.value }}-Windows-x64-portable.zip
-            dist_release/SHA256SUMS-windows.txt
-          if-no-files-found: error
-          compression-level: 0
+    uses: ./.github/workflows/build-windows.yml
+    secrets:
+      WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
+      WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
 
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish == true
