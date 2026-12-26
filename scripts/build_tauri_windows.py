@@ -1,6 +1,7 @@
 """Build the same DokkyApp.exe directory layout as the release launcher expects."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -47,6 +48,9 @@ def backend(stage: Path) -> Path:
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native-smoke", action="store_true", help="Test the packaged window without a WebView2 debug port")
+    args = parser.parse_args()
     if sys.platform != "win32":
         raise SystemExit("Требуется Windows")
     output = ROOT / "dist_tauri"
@@ -66,7 +70,8 @@ def main():
         dest = Path(tempfile.mkdtemp(dir=output, prefix="")) / "Dokky"
         app.rename(dest)
         run(sys.executable, "scripts/bundle_browser.py", dest)
-        run(sys.executable, "scripts/smoke_tauri.py", dest / "DokkyApp.exe")
+        smoke = "scripts/smoke_tauri_upgrade.py" if args.native_smoke else "scripts/smoke_tauri.py"
+        run(sys.executable, smoke, dest / "DokkyApp.exe")
         # Give the local preview its own persistent profile. Do not register
         # shortcuts, replace the installed copy, or force WARP in the package.
         (dest.parent / "Dokky-Tauri.cmd").write_text(

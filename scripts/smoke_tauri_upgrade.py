@@ -1,4 +1,4 @@
-"""Exercise two starts of the Windows portable archive or a signed macOS app."""
+"""Exercise two starts of a Windows executable, portable archive or signed macOS app."""
 from __future__ import annotations
 
 import ctypes
@@ -69,7 +69,8 @@ def check(package: Path, tmp: Path):
     for key in ("KODDI_PORT", "KODDI_DATA_DIR", "KODDI_PORTABLE", "DOKKY_PYTHON",
                 "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"):
         env.pop(key, None)
-    if windows:
+    portable = windows and package.suffix.lower() == ".zip"
+    if portable:
         with zipfile.ZipFile(package) as archive:
             archive.extractall(tmp)
         root = tmp / "Dokky"
@@ -82,12 +83,19 @@ def check(package: Path, tmp: Path):
         profile = root / ".koddi-data"
         env["LOCALAPPDATA"] = str(tmp / "Local")
     else:
-        assert sys.platform == "darwin" and package.suffix == ".app"
-        exe = package / "Contents/MacOS/DokkyApp"
         profile = tmp / "profile"
         env["KODDI_DATA_DIR"] = str(profile)
-        check_browser(exe.parent)
-        check_pending(exe.with_name("dokky-backend"), tmp, env)
+        if windows:
+            from smoke_tauri import check_worker
+
+            assert package.name == "DokkyApp.exe" and package.with_name("dokky-backend.exe").is_file()
+            exe = package
+            check_worker(exe, tmp, env)
+        else:
+            assert sys.platform == "darwin" and package.suffix == ".app"
+            exe = package / "Contents/MacOS/DokkyApp"
+            check_browser(exe.parent)
+            check_pending(exe.with_name("dokky-backend"), tmp, env)
 
     profile.mkdir()
     geometry = profile / "window.json"
@@ -101,7 +109,7 @@ def check(package: Path, tmp: Path):
         wait = None
         proc = subprocess.Popen([exe, "--prefer-software"], cwd=exe.parent, env=env)
         try:
-            if windows:
+            if portable:
                 assert proc.wait(timeout=10) == 0
                 pid, wait = windows_window(profile)
             else:

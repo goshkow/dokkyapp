@@ -2911,6 +2911,9 @@ SCENARIOS = [
 
 def main() -> int:
     only = sys.argv[1:]
+    unknown = set(only) - {scenario.__name__ for scenario in SCENARIOS}
+    if unknown:
+        raise SystemExit(f"Unknown scenarios: {sorted(unknown)}")
     failed = 0
     for scenario in SCENARIOS:
         if only and scenario.__name__ not in only:

@@ -8,6 +8,11 @@ on:
         required: false
         type: boolean
         default: false
+      webview_debug:
+        description: "Дополнительные замеры через порт отладки WebView2, если он доступен"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,9 +51,9 @@ jobs:
       - run: python scripts/smoke_tauri_native.py src-tauri/target/debug/dokky${{ runner.os == 'Windows' && '.exe' || '' }}
       - run: python -m playwright install webkit
       - run: python scripts/smoke_tauri_webkit.py
-      - if: runner.os == 'Windows'
+      - if: runner.os == 'Windows' && inputs.webview_debug
         run: python scripts/smoke_tauri.py src-tauri/target/debug/dokky.exe --bench
-      - if: runner.os == 'Windows'
+      - if: runner.os == 'Windows' && inputs.webview_debug
         run: python scripts/smoke_tauri.py src-tauri/target/debug/dokky.exe --flows
       - if: inputs.check_packages
         run: python -m playwright install chromium-headless-shell
@@ -62,10 +67,10 @@ jobs:
         name: Проверка переносной версии Windows
         shell: pwsh
         run: |
-          python scripts/build_tauri_windows.py
+          python scripts/build_tauri_windows.py --native-smoke
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $app = Get-Item dist_tauri/*/Dokky/DokkyApp.exe
-          python scripts/smoke_tauri.py $app.FullName --flows
+          python scripts/smoke_next.py scenario_boot_and_open scenario_send_stream scenario_cloud scenario_cloud_send scenario_history_anchor scenario_search scenario_cached_history scenario_live_stream scenario_par_login scenario_site_surface
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/build_installer.py --dist $app.DirectoryName --out dist_tauri/package
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

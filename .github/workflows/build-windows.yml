@@ -104,14 +104,20 @@ jobs:
           python -m pytest -q tests/test_dokky_client.py tests/test_tauri_sidecar.py tests/test_ingress.py tests/test_file_read_cache.py tests/test_appearance_settings.py
           cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
+      # On hosted Windows the WebView2 debug port can be unavailable even when
+      # the real window has rendered. Exercise both layers independently.
+      - name: Проверка входа, переписок и встроенной страницы
+        run: >-
+          python scripts/smoke_next.py scenario_boot_and_open scenario_send_stream
+          scenario_cloud scenario_cloud_send scenario_history_anchor scenario_search
+          scenario_cached_history scenario_live_stream scenario_par_login scenario_site_surface
+
       - name: Сборка и проверка Tauri
         shell: pwsh
         run: |
-          python scripts/build_tauri_windows.py
+          python scripts/build_tauri_windows.py --native-smoke
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $app = Get-Item dist_tauri/*/Dokky/DokkyApp.exe
-          python scripts/smoke_tauri.py $app.FullName --flows
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/build_installer.py tree --dist $app.DirectoryName --out dist_release --version ${{ steps.version.outputs.value }}
 
       # exe подписываются до упаковки и до манифеста обновления: хеши берутся с итоговых файлов
