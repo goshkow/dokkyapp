@@ -113,15 +113,12 @@
   document.addEventListener('DOMContentLoaded', () => {
     const script = document.createElement('script');
     script.src = splash ? '/desktop-window.js' : '/ui/desktop-window.js';
-    if (!splash) script.onload = async () => {
+    if (!splash) script.onload = () => {
       if (!window.koddiWindowBridge) return;
-      try {
-        await invoke('ready');
-        if (firstScreen) {
-          await firstScreen;
-          await invoke('interactive');
-        }
-      } catch { console.warn('Докки: не удалось подтвердить запуск окна'); }
+      // Focusing the native window may be delayed by the OS. The updater
+      // needs the bridge and a mounted screen, independently of focus.
+      send('ready');
+      if (firstScreen) firstScreen.then(() => send('interactive'));
     };
     document.head.append(script);
   }, { once: true });

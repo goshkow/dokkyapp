@@ -17,6 +17,7 @@ import { DialogHost, ToastHost } from './components/ui/DialogHost';
 import { bindHostCallbacks } from './state/actions';
 import { bootApp, data, isReady, lastProject, useData } from './state/data';
 import { guarded } from './state/overlay';
+import { notifyDesktopReady } from './lib/desktopLink';
 import { ui, useUi } from './state/ui';
 import { restartEvents, startEvents } from './state/events';
 import { surfaceShown, useSurface } from './state/surface';
@@ -72,13 +73,9 @@ export function App() {
   const [released, setReleased] = useState(false);
   const holding = ready && booted && signedIn && siteLoading && !waited && !released;
   useEffect(() => {
-    if (!window.koddiDesktopLink || !booted || failed || holding) return;
-    // Both the signed-out screen and a usable workspace count as a successful boot.
-    // A failed startup or an error boundary must leave the updater free to roll back.
-    const frame = requestAnimationFrame(() => {
-      if (document.querySelector('#shell, #auth-login')) window.dispatchEvent(new Event('koddi:app-ready'));
-    });
-    return () => cancelAnimationFrame(frame);
+    // Effects run after React commits the screen. A covered WebView may not
+    // schedule animation frames until the user brings it to the foreground.
+    if (booted && !failed && !holding) notifyDesktopReady();
   }, [booted, failed, holding, ready]);
   useEffect(() => {
     if (!signedIn) setReleased(false);
