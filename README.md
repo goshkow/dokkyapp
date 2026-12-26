@@ -2,7 +2,8 @@
 
 Настольный клиент Докки и локальная среда разработки с серверным AI. Бэкенд на
 Python/FastAPI крутит агентный цикл и локальные инструменты, интерфейс на
-React/TypeScript живёт в окне PySide6. Код общий для Windows и macOS, всё платформенное
+React/TypeScript открывается в новой оболочке Rust + Tauri 2 или в прежнем окне PySide6.
+Код общий для Windows и macOS, всё платформенное
 (окно, хранение токена, оболочка агента, автозапуск) лежит в отдельных модулях.
 
 Лицензия: [PolyForm Noncommercial 1.0.0](LICENSE) - исходники открыты для чтения, личного
@@ -12,7 +13,15 @@ React/TypeScript живёт в окне PySide6. Код общий для Window
 Сторонние компоненты и их лицензии: [THIRD_PARTY.md](THIRD_PARTY.md), в самом приложении -
 Настройки -> О приложении -> Open Source Licenses.
 
-## Запуск
+## Локальная сборка Tauri
+
+[Инструкция для Windows и macOS](docs/TAURI.md) описывает отдельную сборку,
+проверку переноса профиля и замеры производительности. В Windows для проверки
+на отдельном профиле используйте `dist_tauri\Dokky-Tauri.cmd`. Этот файл запускает
+последнюю сборку, прошедшую обязательную проверку окна.
+Релизные сценарии для обеих систем собирают Tauri. Старую оболочку Qt можно запустить отдельно для сравнения.
+
+## Запуск на Qt
 
 Нужны Windows или macOS 14.4+, Python 3.11+ и аккаунт Докки.
 
@@ -24,7 +33,20 @@ python -m playwright install chromium
 koddi
 ```
 
-На macOS то же самое:
+Если в Windows подвисает окно, полностью выйдите из Докки через меню в трее.
+Запустите [Dokky-local.cmd](Dokky-local.cmd) из корня проекта. Он открывает локальную
+версию со штатным профилем и использует Python из `.venv` или
+`%LOCALAPPDATA%\DokkyDev\dokkyapp\venv`. Если уже запущена другая копия с тем же
+профилем, откроется её окно.
+
+Флаг `--prefer-software` этого запуска выбирает **Процессор (WARP)**, пока вы
+не выбрали режим вручную. В разделе **Настройки → Система → Отрисовка** доступны
+видеокарта, WARP и аварийный режим без Direct3D. WARP может сильнее нагружать
+процессор. Режим без Direct3D предназначен для сбоев самого WARP и может
+замедлить прокрутку. После смены режима полностью перезапустите Докки.
+При аварийном выходе программа попробует следующий режим при запуске.
+
+На macOS запустите приложение из виртуального окружения.
 
 ```bash
 python3.11 -m venv .venv
@@ -76,6 +98,12 @@ python scripts/smoke_next.py
 python scripts/smoke_web.py
 ```
 
+В Windows `python scripts/benchmark_windows_ui.py --software` запускает локальный
+код на временном профиле с тестовыми чатами и встроенной страницей. Оставьте
+окно видимым. Скрипт выводит интервалы между вызовами `requestAnimationFrame`
+в миллисекундах и число пауз дольше 50 мс. Флаг `--rate 4` замедляет выполнение
+кода в Chromium для проверки под нагрузкой.
+
 `smoke_web.py` поднимает отдельный бэкенд с временным профилем и тестовым AI.
 `smoke_dokky.py` гоняет облачный интерфейс на `http://127.0.0.1:8878/ui/` с подменёнными
 ответами API, платных запросов не шлёт. `smoke_live_plan.py` запускается только вручную: он
@@ -83,35 +111,27 @@ python scripts/smoke_web.py
 
 ## Сборка
 
-Windows:
+Подготовьте окружение по [инструкции Tauri](docs/TAURI.md#подготовка). В Windows нужны WebView2, Rust, компилятор и .NET SDK 8. Сценарий ниже берёт путь последней успешно проверенной сборки.
 
 ```powershell
-python scripts/build_with_budget.py --cpu-percent 75 --output dist_koddi_test
-python scripts/smoke_package.py dist_koddi_test/web_host.dist/DokkyApp.exe
+$exe = python scripts/build_tauri_windows.py | Select-Object -Last 1
+if ($LASTEXITCODE) { throw 'Ошибка сборки' }
+python scripts/build_installer.py --dist (Split-Path $exe) --out dist_release
+python scripts/smoke_installer.py (Get-Item dist_release/*-Setup.exe).FullName
+python scripts/smoke_tauri_upgrade.py (Get-Item dist_release/*-portable.zip).FullName
 ```
 
-Лимит CPU действует на всё дерево компилятора (Windows Job Object). Подробности:
-[docs/RELEASE_BUILD.md](docs/RELEASE_BUILD.md).
-
-Установщик и переносная версия из готовой сборки (нужен .NET SDK):
-
-```powershell
-python scripts/build_installer.py --dist dist_koddi_test/web_host.dist --out dist_release
-python scripts/smoke_installer.py dist_release/Dokky-1.0.1-Windows-x64-Setup.exe
-```
-
-Получатся `Dokky-1.0.1-Windows-x64-Setup.exe` и `Dokky-1.0.1-Windows-x64-portable.zip`.
-Внутри обоих одна и та же раскладка: маленький `Dokky.exe`, который запускает текущую версию
-из папки `app-1.0.1`, - так приложение потом сможет обновляться без прав администратора.
+Оба пакета содержат `Dokky.exe`, который запускает окно и сервер из папки `app-<версия>`. Это позволяет обновлять приложение в каталоге пользователя без прав администратора.
 
 macOS:
 
 ```bash
 python -m playwright install chromium-headless-shell
-scripts/build_macos.sh dist_macos
+PYTHON="$(command -v python)" bash scripts/build_macos.sh dist_macos
+python scripts/smoke_tauri_upgrade.py "dist_macos/Докки.app"
 ```
 
-Получится `dist_macos/Докки.app` (Nuitka). Без `SIGN_IDENTITY` подпись ad-hoc, и скачанное
+Получится `dist_macos/Докки.app` с оболочкой Tauri и сервером Nuitka. Если нет настроенного сертификата, подпись ad-hoc и скачанное
 приложение придётся разрешать вручную в настройках macOS. Для нормальной раздачи нужен
 Developer ID и нотаризация, подробности в [docs/MACOS_DISTRIBUTION.md](docs/MACOS_DISTRIBUTION.md).
 
@@ -121,7 +141,7 @@ DMG из готового `.app`:
 python3 -m venv build_dmg_tools/venv
 build_dmg_tools/venv/bin/python -m pip install -r requirements-dmg.txt
 build_dmg_tools/venv/bin/python scripts/build_macos_dmg.py \
-  'dist_macos/Докки.app' --output dist_dmg/Dokky-1.0.1-macOS-arm64.dmg
+  'dist_macos/Докки.app' --output dist_dmg/Dokky-1.3.0-macOS-arm64.dmg
 ```
 
 Макет и перерисовка фона - в [assets/dmg](assets/dmg/README.md). Приложение в образ кладётся
@@ -129,14 +149,15 @@ build_dmg_tools/venv/bin/python scripts/build_macos_dmg.py \
 
 ## Релиз
 
-Версия задаётся в одном месте - `pyproject.toml`. Чтобы выпустить релиз, поднимите её,
-допишите [CHANGELOG.md](CHANGELOG.md), дождитесь зелёных «Проверок» на main и соберите файлы:
-локально по разделу выше или руками из Actions («Release Windows» и «Release macOS»).
-Сам тег сборку не запускает.
+Перед сборкой согласуйте версии в `pyproject.toml`, `backend/koddi/__init__.py`, `src-tauri/Cargo.toml` и записи `dokky` в Cargo.lock. Обновите [CHANGELOG.md](CHANGELOG.md).
+
+В GitHub Actions откройте «Сборка Докки», нажмите **Run workflow** и выберите `all`, `windows` или `macos`. Сборка выполняет проверки и прикрепляет к запуску установщик, переносной архив, файлы обновления Windows и образы macOS для Apple Silicon и Intel. Скачайте нужные артефакты и проверьте их перед публикацией. Сценарий не создаёт тег или релиз.
+
+Для отдельной публикации доступны «Release Windows» и «Release macOS». По умолчанию они также только собирают файлы. Параметр `publish` включает публикацию, `draft` оставляет новый релиз черновиком. Для готового релиза проверьте совпадение версии, тега и коммита. Отправка тега сама по себе сборку не запускает.
 
 ```bash
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 Файлы релиза называются строго `Dokky-<версия>-macOS-arm64.dmg`, `Dokky-<версия>-Windows-x64-Setup.exe`

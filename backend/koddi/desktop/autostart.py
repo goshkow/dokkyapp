@@ -20,6 +20,9 @@ def _executable() -> Path | None:
     launcher = launcher_path()
     if launcher is not None:
         return launcher
+    if Path(sys.executable).name.lower() == "dokky-backend.exe":
+        host = Path(sys.executable).with_name("DokkyApp.exe")
+        return host if host.is_file() else None
     candidate = Path(sys.argv[0] if sys.argv and sys.argv[0] else sys.executable)
     if candidate.suffix.lower() != ".exe" or candidate.stem.lower().startswith(("python", "pythonw")):
         return None

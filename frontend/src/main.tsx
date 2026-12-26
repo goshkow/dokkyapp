@@ -36,6 +36,9 @@ import './styles/surface.css';
 import './styles/dokkyView.css';
 
 import { role } from './lib/mirror';
+import { renderMode } from './lib/platform';
+
+if (!window.koddiDesktopLink && renderMode() !== 'gpu') document.documentElement.classList.add('software-rendering');
 
 // главный вид - всё приложение; вид плитки (sidebar) - только зеркало левого меню внутри нативного стекла
 if (role === 'main') void import('./bootMain');

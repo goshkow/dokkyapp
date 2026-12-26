@@ -955,10 +955,16 @@ def restart_elevated() -> None:
     import ctypes
 
     end_sessions()
-    code = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, "--after-elevation", None, 1)
+    sidecar = Path(sys.executable).name.lower() == "dokky-backend.exe"
+    target = str(Path(sys.executable).with_name("DokkyApp.exe")) if sidecar else sys.executable
+    arguments = f"--after-elevation {os.getppid()}" if sidecar else "--after-elevation"
+    code = ctypes.windll.shell32.ShellExecuteW(None, "runas", target, arguments, None, 1)
     if code <= 32:
         raise ValueError("Запрос прав администратора отклонён")
     # новая копия ждёт, пока эта закроется; закрываем окно штатно
+    if sidecar:
+        (data_dir() / "dokky-quit.signal").touch()
+        return
     try:
         from PySide6.QtCore import QMetaObject, Qt
         from PySide6.QtWidgets import QApplication

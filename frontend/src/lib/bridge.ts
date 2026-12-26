@@ -1,3 +1,4 @@
+import { desktopLink } from './desktopLink';
 /** Мост окна Qt. Его создаёт desktop-window.js, внедрённый хостом; в браузере моста нет. */
 interface WindowBridge {
   adjustWidth(side: string, delta: number, ms: number, callback: (result: string) => void): void;
@@ -49,7 +50,7 @@ export function announceProduct(scope: string): void {
   if (!window.koddiDesktop || announced === scope) return;
   announced = scope;
   // одинаковый адрес подряд Chromium может не передать хосту: добавляем счётчик
-  window.location.href = `koddi://product?mode=${scope}&n=${++announcements}`;
+  desktopLink(`koddi://product?mode=${scope}&n=${++announcements}`);
 }
 
 /** Просит окно вырасти у нужного края (при нехватке места - у противоположного) плавно, с той же кривой, что и панель. */

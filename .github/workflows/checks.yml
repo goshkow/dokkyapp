@@ -2,6 +2,12 @@ name: Проверки
 
 on:
   workflow_dispatch:
+    inputs:
+      check_packages:
+        description: "Собрать и проверить локальные пакеты Tauri для обеих ОС без публикации"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,13 +21,63 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: python -m pip install -e ".[dev,tauri-windows]"
+      - run: npm ci --prefix frontend
+      - run: npm run build --prefix frontend
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - run: cargo build --manifest-path src-tauri/Cargo.toml --locked
+      - run: python -m pytest -q tests/test_tauri_sidecar.py
+      - run: python scripts/smoke_tauri_native.py src-tauri/target/debug/dokky${{ runner.os == 'Windows' && '.exe' || '' }}
+      - run: python -m playwright install webkit
+      - run: python scripts/smoke_tauri_webkit.py
+      - if: runner.os == 'Windows'
+        run: python scripts/smoke_tauri.py src-tauri/target/debug/dokky.exe --bench
+      - if: runner.os == 'Windows'
+        run: python scripts/smoke_tauri.py src-tauri/target/debug/dokky.exe --flows
+      - if: inputs.check_packages
+        run: python -m playwright install chromium-headless-shell
+      - if: inputs.check_packages && runner.os == 'macOS'
+        name: Проверка собранного приложения macOS
+        shell: bash
+        run: |
+          PYTHON="$(command -v python)" DOKKY_SHELL=tauri bash scripts/build_macos.sh dist_macos_tauri
+          python scripts/smoke_tauri_upgrade.py "dist_macos_tauri/Докки.app"
+      - if: inputs.check_packages && runner.os == 'Windows'
+        name: Проверка переносной версии Windows
+        shell: pwsh
+        run: |
+          python scripts/build_tauri_windows.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = Get-Item dist_tauri/*/Dokky/DokkyApp.exe
+          python scripts/smoke_tauri.py $app.FullName --flows
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/build_installer.py --dist $app.DirectoryName --out dist_tauri/package
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $portable = Get-Item dist_tauri/package/*-portable.zip
+          python scripts/smoke_tauri_upgrade.py $portable.FullName
   tests:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -43,7 +99,7 @@ jobs:
       - name: Проверка JavaScript
         shell: pwsh
         run: |
-          Get-ChildItem backend/koddi/desktop/web -Filter *.js | ForEach-Object {
+          Get-ChildItem src-tauri/src,frontend/public -Filter *.js | ForEach-Object {
             node --check $_.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

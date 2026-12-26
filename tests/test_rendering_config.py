@@ -1,4 +1,5 @@
 import os
+import sys
 
 import pytest
 
@@ -124,13 +125,13 @@ def test_crash_before_window_falls_back_step_by_step(data_dir, monkeypatch):
     assert desktop._launch_mode("gpu") == "safe"
 
 
-def test_loaded_window_keeps_mode(data_dir, monkeypatch):
+def test_clean_exit_keeps_mode(data_dir, monkeypatch):
     from koddi import desktop
 
     monkeypatch.setattr(desktop, "d3d11_hardware_ok", lambda: True)
     for _ in range(3):
         assert desktop._launch_mode("gpu") == "gpu"
-        desktop.startup_succeeded()
+        desktop.clear_render_mark()
     assert desktop.auto_render_mode() == ""
 
 
@@ -139,7 +140,7 @@ def test_no_direct3d11_starts_without_gpu(data_dir, monkeypatch):
 
     monkeypatch.setattr(desktop, "d3d11_hardware_ok", lambda: False)
     assert desktop._launch_mode("gpu") == "software"
-    desktop.startup_succeeded()
+    desktop.clear_render_mark()
     assert desktop._launch_mode("gpu") == "software"
 
 
@@ -171,7 +172,7 @@ def test_second_instance_does_not_count_as_crash(data_dir, monkeypatch):
     assert desktop._launch_mode("gpu") == "gpu"
     assert desktop.auto_render_mode() == ""
     # второй экземпляр выходит и не стирает отметку первого
-    desktop.startup_succeeded()
+    desktop.clear_render_mark()
     assert desktop.startup_mark_file().read_text(encoding="utf-8") == "gpu 4242"
 
 
@@ -180,3 +181,50 @@ def test_fallback_is_retried_after_update(data_dir, monkeypatch):
 
     desktop.auto_mode_file().write_text("software 0.0.1", encoding="utf-8")
     assert desktop.auto_render_mode() == ""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="режимы отрисовки Windows")
+def test_compatibility_shortcut_and_user_choice(data_dir, monkeypatch):
+    from koddi import desktop
+
+    monkeypatch.setattr(sys, "argv", ["dokky", "--prefer-software"])
+    monkeypatch.setattr(desktop, "_ENV_BEFORE", dict.fromkeys(desktop._RENDER_KEYS))
+    monkeypatch.setattr(desktop, "d3d11_hardware_ok", lambda: pytest.fail("не нужно обращаться к видеокарте"))
+    assert desktop.prepare_window_rendering() == "software"
+    assert "--use-angle=d3d11-warp" in flags()
+    assert not desktop.render_mode_file().exists()
+    desktop.render_mode_file().write_bytes(b"\xff")
+    assert desktop.saved_render_mode() == "software"
+    desktop.clear_render_mark()
+    desktop.save_render_mode("safe")
+    assert desktop.prepare_window_rendering() == "safe"
+    assert "--disable-gpu" in flags()
+    desktop.clear_render_mark()
+    desktop.save_render_mode("gpu")
+    assert desktop.selected_render_mode() == "gpu"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="режимы отрисовки Windows")
+def test_renderer_crash_survives_clean_host_exit_and_does_not_skip_a_mode(data_dir, monkeypatch):
+    from koddi import desktop
+
+    monkeypatch.setattr(desktop, "d3d11_hardware_ok", lambda: True)
+    assert desktop._launch_mode("gpu") == "gpu"
+    desktop.renderer_failed()
+    desktop.renderer_failed()
+    desktop.clear_render_mark()
+    assert desktop._launch_mode("gpu") == "software"
+    desktop.renderer_failed()
+    assert desktop.selected_render_mode() == "safe"
+    desktop.save_render_mode("gpu")
+    desktop.renderer_failed()
+    assert desktop.selected_render_mode() == "gpu"
+
+
+def test_corrupt_mark_does_not_prevent_launch(data_dir, monkeypatch):
+    from koddi import desktop
+
+    monkeypatch.setattr(desktop, "d3d11_hardware_ok", lambda: True)
+    desktop.startup_mark_file().write_bytes(b"gpu \xff")
+    desktop.auto_mode_file().write_bytes(b"\xff")
+    assert desktop._launch_mode("gpu") == "gpu"

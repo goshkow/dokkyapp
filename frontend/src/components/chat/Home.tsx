@@ -8,6 +8,7 @@ import { kickGlass } from '../../lib/glass';
 import { MARK } from '../../lib/assets';
 import { revealFeed } from '../../lib/feedReveal';
 import { EASE, reducedMotion } from '../../lib/motion';
+import { renderMode } from '../../lib/platform';
 import type { Chat } from '../../lib/types';
 import { useDeveloperAccess } from '../../state/access';
 import { createProject, openFolder } from '../../state/actions';
@@ -46,6 +47,7 @@ const GLOW_RESTART_MS = 700;
 function playGlow(light: HTMLElement, main: HTMLElement, stage: HTMLElement, brand: HTMLElement): () => void {
   const bear = createHomeLight(stage, {
     surface: main,
+    software: renderMode() !== 'gpu',
     place(w, h) {
       if (w <= 899 && w <= h) {
         const logo = brand.getBoundingClientRect();
@@ -70,8 +72,11 @@ function playGlow(light: HTMLElement, main: HTMLElement, stage: HTMLElement, bra
     void current.finished.then(done, done);
   };
   const start = () => {
-    if (reducedMotion() || !stage.isConnected) return;
-    if (bear.play(failed => { if (failed && !reducedMotion()) fallback(); })) {
+    if (reducedMotion() || !stage.isConnected || document.hidden) return;
+    if (!window.koddiDesktopLink && renderMode() !== 'gpu') {
+      resized.disconnect();
+      fallback();
+    } else if (bear.play(failed => { if (failed && !reducedMotion()) fallback(); })) {
       // дальше движок сам учитывает размеры панели на каждом кадре
       resized.disconnect();
     } else fallback();

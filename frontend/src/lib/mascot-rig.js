@@ -1076,7 +1076,10 @@
     function calm(){
       if(clip||fade<1||blinkT>=0||(pointer&&time<pointerUntil)||mouse)return false;
       if(Math.abs(gx-gaze.x)>.002||Math.abs(gy-gaze.y)>.002||Math.abs(tu)>.002||Math.abs(no)>.002)return false;
-      return['L','R','f'].every(k=>Math.abs(sp[k].v)<.05&&Math.abs(sp[k].p)<.05);
+      // Само дыхание качает уши на ~0.08° со скоростью до 0.15°/с.
+      // Не принимаем это за движение после клипа, иначе покой почти не наступает.
+      const settled=(o,position,velocity)=>Math.abs(o.p)<position&&Math.abs(o.v)<velocity;
+      return settled(sp.L,.12,.25)&&settled(sp.R,.12,.25)&&settled(sp.f,.05,.05);
     }
     function frame(now){
       raf=0;

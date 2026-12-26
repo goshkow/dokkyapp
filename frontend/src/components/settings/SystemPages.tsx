@@ -1,5 +1,5 @@
 import { Download, Eraser, RefreshCw, RotateCcw } from 'lucide-react';
-import { isMac, isWindows } from '../../lib/platform';
+import { isMac, isWindows, renderMode } from '../../lib/platform';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
 import { cacheClear } from '../../lib/cache';
@@ -26,9 +26,14 @@ export function SystemPage({ say }: { say: Say }) {
   const build = useBuild();
   // ускорение видеокартой настраивается только в Windows
   const windows = isWindows();
-  const acceleration = navigator.userAgent.includes('KoddiRender/software') === (settings.render_mode === 'software')
-    ? 'Включено по умолчанию: страницы и окно рисует видеокарта. Выключите, если видеокарта или её оверлей мешают: тогда всё считает процессор (многопоточно, без драйвера видеокарты), чаты прокручиваются так же плавно, но процессор занят больше. Выбор действует со следующего запуска.'
-    : 'Изменение вступит в силу после перезапуска приложения.';
+  const renderer = settings.render_mode ?? 'gpu';
+  const acceleration = renderMode() !== renderer
+    ? 'Изменение вступит в силу после полного выхода из Докки и повторного запуска.'
+    : {
+        gpu: 'Окно и страницы рисует видеокарта. При зависаниях выберите процессор (WARP) и перезапустите Докки.',
+        software: 'Окно и страницы рисует процессор через Direct3D. Это увеличивает нагрузку на процессор. При повторных сбоях попробуйте режим без Direct3D.',
+        safe: 'Аварийный режим. Прокрутка может замедлиться, а некоторые веб-эффекты будут недоступны.',
+      }[renderer];
   return (
     <>
       <Section title="Запуск">
@@ -41,7 +46,7 @@ export function SystemPage({ say }: { say: Say }) {
         />
       </Section>
       {windows && <Section title="Отрисовка">
-        <Pick title="Аппаратное ускорение" detail={acceleration} options={[['gpu', 'Включено'], ['software', 'Выключено']]} value={settings.render_mode ?? 'gpu'} save={saveKey('render_mode')} say={say} />
+        <Pick title="Аппаратное ускорение" detail={acceleration} options={[['gpu', 'Видеокарта'], ['software', 'Процессор (WARP)'], ['safe', 'Без Direct3D']]} value={renderer} save={saveKey('render_mode')} say={say} />
       </Section>}
       <Section title="Данные на этом компьютере">
         <Action

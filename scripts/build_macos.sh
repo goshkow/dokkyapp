@@ -41,9 +41,24 @@ else
   iconutil -c icns "$ICONSET" -o "$ICNS"
 fi
 
-# русские системные пункты меню (Скрыть, Завершить, Службы) берутся из словаря Qt
-QT_RU="$("$PYTHON" -c "from PySide6.QtCore import QLibraryInfo as L; print(L.path(L.LibraryPath.TranslationsPath))")/qtbase_ru.qm"
-[ -f "$QT_RU" ] || { echo "Не найден qtbase_ru.qm" >&2; exit 1; }
+ENTRY=backend/koddi/desktop/web_host.py
+DOKKY_SHELL="${DOKKY_SHELL:-tauri}"
+if [ "$DOKKY_SHELL" = tauri ]; then
+  ENTRY=backend/koddi/desktop/sidecar.py
+  EXTRA=(--nofollow-import-to=PySide6)
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/src-tauri/target}"
+  cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features custom-protocol
+else
+  QT_RU="$("$PYTHON" -c "from PySide6.QtCore import QLibraryInfo as L; print(L.path(L.LibraryPath.TranslationsPath))")/qtbase_ru.qm"
+  [ -f "$QT_RU" ] || { echo "Не найден qtbase_ru.qm" >&2; exit 1; }
+  EXTRA=(--enable-plugin=pyside6 --include-data-files="$QT_RU=qt_translations/qtbase_ru.qm")
+fi
+
+# Preserve the build interpreter's optional SSL distrust list alongside ssl.py.
+SSL_DATA="$("$PYTHON" -c 'import ssl, pathlib; print(pathlib.Path(ssl.__file__).with_name("codex-rejected-cas.pem"))')"
+if [ -f "$SSL_DATA" ]; then
+  EXTRA+=(--include-data-files="$SSL_DATA=codex-rejected-cas.pem")
+fi
 
 rm -rf "$OUT/DokkyApp.app" "$OUT/Докки.app" "$OUT/web_host.app" "$OUT/web_host.dist"
 
@@ -62,7 +77,7 @@ rm -rf "$OUT/DokkyApp.app" "$OUT/Докки.app" "$OUT/web_host.app" "$OUT/web_h
   --macos-app-protected-resource="NSMicrophoneUsageDescription:Голосовой ввод в чате" \
   --macos-app-protected-resource="NSCameraUsageDescription:Фото с камеры в чате и в «Еде»" \
   --assume-yes-for-downloads \
-  --enable-plugin=pyside6 \
+  "${EXTRA[@]}" \
   --jobs="$JOBS" \
   --output-dir="$OUT" \
   --output-filename=DokkyApp \
@@ -76,7 +91,6 @@ rm -rf "$OUT/DokkyApp.app" "$OUT/Докки.app" "$OUT/web_host.app" "$OUT/web_h
   --include-module=_ssl \
   --include-module=select \
   --include-module=unicodedata \
-  --include-data-files="$QT_RU=qt_translations/qtbase_ru.qm" \
   --include-data-dir=backend/koddi/computer_use/native=koddi/computer_use/native \
   --include-data-dir=backend/koddi/codeintel/native=koddi/codeintel/native \
   --include-data-dir=backend/koddi/licenses=koddi/licenses \
@@ -84,7 +98,7 @@ rm -rf "$OUT/DokkyApp.app" "$OUT/Докки.app" "$OUT/web_host.app" "$OUT/web_h
   --include-data-dir=locales=locales \
   --include-data-dir=backend/koddi/desktop/web-next=koddi/desktop/web-next \
   --include-data-dir=backend/koddi/storage/migrations=koddi/storage/migrations \
-  backend/koddi/desktop/web_host.py
+  "$ENTRY"
 
 # Nuitka называет бандл по главному файлу (web_host.app), приводим к DokkyApp.app
 BUILT="$(find "$OUT" -maxdepth 1 -name '*.app' -print -quit)"
@@ -92,6 +106,12 @@ BUILT="$(find "$OUT" -maxdepth 1 -name '*.app' -print -quit)"
 # папка называется по-русски: Dock и Finder берут имя из неё
 APP="$OUT/Докки.app"
 [ "$BUILT" = "$APP" ] || mv "$BUILT" "$APP"
+if [ "$DOKKY_SHELL" = tauri ]; then
+  # Сохраняем идентификатор приложения, обработчик koddi:// и подпись всей поставки.
+  BIN="$APP/Contents/MacOS"
+  mv "$BIN/DokkyApp" "$BIN/dokky-backend"
+  cp "$CARGO_TARGET_DIR/release/dokky" "$BIN/DokkyApp"
+fi
 
 # Nuitka не переносит исполняемые файлы из data-dir: кладём agent-desktop сами
 mkdir -p "$APP/Contents/MacOS/koddi/computer_use/native"

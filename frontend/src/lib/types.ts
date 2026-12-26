@@ -82,7 +82,7 @@ export interface AppSettings {
   text_size: number;
   ui_surface: 'one-color' | 'chat-dark' | 'side-dark';
   /** Отрисовка окна: программная нужна, когда оверлей видеокарты принимает приложение за игру. */
-  render_mode: 'gpu' | 'software';
+  render_mode: 'gpu' | 'software' | 'safe';
   code_font: string;
   /** Шрифт интерфейса: Inter из приложения или системный. */
   ui_font: 'inter' | 'system';

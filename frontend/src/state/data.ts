@@ -1,3 +1,4 @@
+import { desktopLink } from '../lib/desktopLink';
 import { api, cloudPath, post, put, setUnauthorizedHandler } from '../lib/api';
 import { cacheClear, cacheGet, cacheSet, setCacheOwner } from '../lib/cache';
 import { readJson, readText, writeJson, writeText } from '../lib/storage';
@@ -242,7 +243,7 @@ export async function login(): Promise<void> {
     return;
   }
   if (attempt !== loginAttempt) return;
-  if (window.koddiDesktop) window.location.href = `koddi://open-url?url=${encodeURIComponent(flow.authorize_url)}`;
+  if (window.koddiDesktop) desktopLink(`koddi://open-url?url=${encodeURIComponent(flow.authorize_url)}`);
   else window.open(flow.authorize_url, '_blank', 'noopener,noreferrer');
   // запас в несколько секунд: решает приложение по ответу сервера, таймер - только страховка
   const deadline = Date.now() + (flow.expires_in || LOGIN_SECONDS) * 1000 + 5000;

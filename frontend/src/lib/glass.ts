@@ -146,13 +146,15 @@ function collect(): Region[] {
   const regions: Region[] = [];
   const seen = new Set<string>();
   const animated = animatedTargets();
-  document.querySelectorAll<HTMLElement>('[data-glass]').forEach((node, index) => {
+  const singleView = window.koddiDesktopLink && !window.koddiTiles;
+  const selector = singleView ? '[data-glass], .sidebar-panel, .composer-field[data-field="live"]' : '[data-glass]';
+  document.querySelectorAll<HTMLElement>(selector).forEach((node, index) => {
     if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return;
     const id = node.dataset.glass || String(index);
     const box = rectOf(node);
     if (box.w < 2 || box.h < 2) return;
     const radius = Math.min(parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0, box.h / 2, box.w / 2);
-    const shift = !animated || animated.size ? pendingShift(node, animated) : null;
+    const shift = !singleView && (!animated || animated.size) ? pendingShift(node, animated) : null;
     const flight = flights.get(id);
     if (shift) {
       const to = { x: box.x - shift.dx, y: box.y - shift.dy, w: box.w, h: box.h };

@@ -755,6 +755,50 @@ def scenario_cloud():
         check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
+def scenario_cached_history():
+    """When fresh history replaces IndexedDB, follow only if the reader was at the end."""
+    api = cloud_api()
+    path = "/api/dokky/cloud/chats/chat_1/messages"
+    seed = api.extra[path](None, None, None, None)["items"]
+    items = [
+        {**seed[i % 2], "id": f"msg_{i + 1}", "content": f"Строка {i + 1}. " * 24,
+         "artifacts": [], "activity": [], "citations": []}
+        for i in range(72)
+    ]
+    api.extra[path] = lambda *_: {"items": items[:24], "next_cursor": None}
+    with browser_page(api) as page:
+        def enter(count):
+            page.wait_for_selector("#main[data-home] .home-word")
+            page.wait_for_timeout(600)
+            page.locator('.chat-item[title="Машины Атом"]').click()
+            page.wait_for_function("n => document.querySelectorAll('article.message').length === n", arg=count, timeout=6000)
+            page.wait_for_timeout(450)
+
+        enter(24)
+        for count, read in ((24, False), (48, True)):
+            pending = []
+            pattern = f"**{path}*"
+            page.route(pattern, lambda route: pending.append(route))
+            page.reload()
+            enter(count)
+            check(len(pending) == 1, "ожидался один запрос за новой историей")
+            if read:
+                page.locator("#feed").evaluate("""feed => {
+                    feed.dispatchEvent(new WheelEvent('wheel', {deltaY:-150}));
+                    feed.scrollTop = 320;
+                }""")
+                page.wait_for_timeout(80)
+            pending[0].fulfill(json={"items": items[:count + 24], "next_cursor": None})
+            page.unroute(pattern)
+            page.wait_for_function("n => document.querySelectorAll('article.message').length === n", arg=count + 24)
+            page.wait_for_timeout(450)
+            top, gap = page.locator("#feed").evaluate("f => [f.scrollTop, f.scrollHeight-f.clientHeight-f.scrollTop]")
+            if read:
+                check(abs(top - 320) < 2, f"обновление чата сдвинуло читаемый текст на {top - 320}px")
+            else:
+                check(abs(gap) < 2, f"после обновления чата до последнего сообщения ещё {gap}px")
+
+
 def scenario_history_anchor():
     api = cloud_api()
 
@@ -926,6 +970,7 @@ STREAM_SCRIPT = """
           await new Promise((resolve) => setTimeout(resolve, 25));
         }
         window.__streamDone = true;
+        document.documentElement.dataset.testStreamDone = 'true';
         send(controller, 'turn.completed', {turn_id: 9}, id);
         controller.close();
       },
@@ -1002,7 +1047,7 @@ def scenario_live_stream():
         # как на сайте: кнопка показывается, когда до конца больше трёх экранов
         far = page.evaluate("(() => { const f = document.querySelector('#feed'); return f.scrollHeight - f.scrollTop - f.clientHeight >= f.clientHeight * 3; })()")
         check((page.locator("#jump-bottom[data-shown]").count() == 1) == far, "кнопка «К последнему сообщению» показывается не по правилу сайта")
-        page.wait_for_function("window.__streamDone === true", timeout=20000)
+        page.locator('html[data-test-stream-done="true"]').wait_for(state="attached", timeout=20000)
         page.wait_for_timeout(4500)
         check(page.locator("article.message.assistant").count() == 1, "ровно один ответ")
         check(page.evaluate("document.querySelector('article.message.assistant .message-body').__mark") == "same", "узел ответа не пересоздавался")
@@ -2647,7 +2692,7 @@ def scenario_home_light():
                 || !document.querySelector('.home-glow').hidden;
         }""")
         check(page.locator(".home-stage :is(.home-light,.home-glow):visible").count() == 1, "два слоя света")
-        page.wait_for_function("!document.querySelector('.home-light,.home-glow:not([hidden])')", timeout=5300)
+        page.locator(".home-light,.home-glow:not([hidden])").wait_for(state="detached", timeout=5300)
         open_chat(page)
         check(page.locator(".home-light").count() == 0 and not page.errors, f"выход из нового чата: {page.errors}")
 
@@ -2665,6 +2710,51 @@ def scenario_home_light():
         page.wait_for_selector(".home-brand")
         page.wait_for_timeout(900)
         check(page.locator(".home-light,.home-glow:visible").count() == 0, "анимация при уменьшенном движении")
+
+
+def scenario_software_rendering():
+    """Программный режим оставляет рабочими ввод и полосы прокрутки без WebGL на стартовом экране."""
+    init = WINDOWS_INIT + """
+        Object.defineProperty(navigator, 'userAgent', {value: navigator.userAgent + ' KoddiRender/software'});
+        window.glAttempts = 0;
+        const get = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function(kind, ...args) {
+            if (kind.startsWith('webgl')) window.glAttempts++;
+            return get.call(this, kind, ...args);
+        };
+    """
+    with browser_page(development_api(), init_script=init) as page:
+        page.wait_for_selector(".home-glow:visible")
+        check(page.evaluate("window.glAttempts") == 0, "фоновая подсветка запустила WebGL на процессоре")
+        check(page.locator(".composer-field").first.evaluate("n => getComputedStyle(n).backdropFilter === 'none'"),
+              "программный режим размывает ленту под полем")
+        open_chat(page)
+        # Область добавлена после старта. Переполнение возникает при изменении текста без смены узла.
+        thumbs = page.locator(".overlay-thumb").count()
+        page.evaluate("""() => {
+            const box = document.createElement('div');
+            box.id = 'scroll-test';
+            box.dataset.overlayScroll = '';
+            box.style.cssText = 'position:fixed;top:0;width:120px;height:80px;overflow:auto';
+            box.innerHTML = '<div class="table-scroll" style="overflow:auto;white-space:pre">1</div>';
+            document.body.append(box);
+            box.firstChild.style.height = '240px';
+        }""")
+        page.wait_for_function("n => document.querySelectorAll('.overlay-thumb').length === n + 1", arg=thumbs)
+        page.evaluate("""() => {
+            const box = document.querySelector('#scroll-test');
+            box.firstChild.firstChild.data = 'wide '.repeat(60);
+            box.scrollTop = 42;
+        }""")
+        page.wait_for_selector("#scroll-test [data-edge-fade]")
+        page.wait_for_function("!!document.querySelector('.overlay-thumb.visible:not(.feed-thumb):not(.inspector-thumb)')")
+        page.evaluate("document.querySelector('#scroll-test').remove()")
+        page.wait_for_function("n => document.querySelectorAll('.overlay-thumb').length === n", arg=thumbs)
+        page.fill("#prompt", "строка 1\nстрока 2")
+        page.wait_for_selector('.composer-field[data-multiline="true"]')
+        page.fill("#prompt", "короткая строка")
+        page.wait_for_function("!document.querySelector('.composer-field[data-multiline=true]')")
+        check(not page.errors, f"ошибки страницы: {page.errors}")
 
 
 def scenario_large_text_controls():
@@ -2802,9 +2892,10 @@ def scenario_island_menu_and_panels():
 
 
 SCENARIOS = [
+    scenario_cached_history,
     scenario_task_and_review_layout, scenario_browser_comparison, scenario_settings_project_retry,
     scenario_turn_result,
-    scenario_home_light,
+    scenario_home_light, scenario_software_rendering,
     scenario_windows_island, scenario_selected_controls, scenario_large_text_controls,
     scenario_island_menu_and_panels,
     scenario_choose_existing_folder,

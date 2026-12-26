@@ -72,6 +72,15 @@ export function App() {
   const [released, setReleased] = useState(false);
   const holding = ready && booted && signedIn && siteLoading && !waited && !released;
   useEffect(() => {
+    if (!window.koddiDesktopLink || !booted || failed || holding) return;
+    // Both the signed-out screen and a usable workspace count as a successful boot.
+    // A failed startup or an error boundary must leave the updater free to roll back.
+    const frame = requestAnimationFrame(() => {
+      if (document.querySelector('#shell, #auth-login')) window.dispatchEvent(new Event('koddi:app-ready'));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [booted, failed, holding, ready]);
+  useEffect(() => {
     if (!signedIn) setReleased(false);
     else if (ready && booted && !holding) setReleased(true);
   }, [signedIn, ready, booted, holding]);

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { observeContentSize } from '../../lib/observeContentSize';
 import { ChatTitle } from '../ui/ChatTitle';
 import { switchScope } from '../../state/actions';
 import { followFeed, isFollowing, useChat } from '../../state/chatCore';
@@ -30,8 +31,8 @@ function useChatInsets() {
       if (!main.classList.contains('chat-page')) return;
       const headerHeight = header.getBoundingClientRect().height;
       const composerHeight = composer.getBoundingClientRect().height;
-      // при ресайзе блок может на кадр схлопнуться до нуля: такие замеры не принимаем, иначе затухание пропадает
-      if (headerHeight < 1 || composerHeight < 1) return schedule();
+      // Когда скрытое поле вернётся, ResizeObserver сам назначит замер.
+      if (headerHeight < 1 || composerHeight < 1) return;
       const top = Math.ceil(headerHeight) + 8;
       const bottom = Math.ceil(composerHeight) + 20;
       const before = parseFloat(getComputedStyle(feed).paddingTop) || 0;
@@ -53,15 +54,7 @@ function useChatInsets() {
     };
     feed.addEventListener('scroll', edges, { passive: true });
     // лента меняется не только прокруткой: пришли сообщения, дописался ответ, раскрылся блок
-    const content = new ResizeObserver(edges);
-    const watch = () => {
-      content.disconnect();
-      content.observe(feed);
-      for (const child of feed.children) content.observe(child);
-    };
-    const mutations = new MutationObserver(() => { watch(); edges(); });
-    mutations.observe(feed, { childList: true });
-    watch();
+    const stopWatching = observeContentSize(feed, edges);
     edges();
     const classes = new MutationObserver(schedule);
     classes.observe(main, { attributes: true, attributeFilter: ['class'] });
@@ -71,8 +64,7 @@ function useChatInsets() {
     return () => {
       resize.disconnect();
       classes.disconnect();
-      content.disconnect();
-      mutations.disconnect();
+      stopWatching();
       feed.removeEventListener('scroll', edges);
       window.visualViewport?.removeEventListener('resize', schedule);
       window.removeEventListener('resize', schedule);

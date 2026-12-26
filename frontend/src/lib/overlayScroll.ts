@@ -1,5 +1,6 @@
 /* Своя полоса прокрутки поверх содержимого: не занимает места, не накрывается затемнением краёв ленты,
    появляется при прокрутке и наведении. Элементу достаточно атрибута data-overlay-scroll. */
+import { observeContentSize } from './observeContentSize';
 
 interface Instance {
   element: HTMLElement;
@@ -18,7 +19,8 @@ function track(element: HTMLElement): { top: number; bottom: number; right: numb
   let bottom = box.bottom;
   if (element.dataset.overlayScroll === 'feed') {
     const main = element.closest('main');
-    const read = (name: string) => parseFloat(getComputedStyle(main ?? element).getPropertyValue(name)) || 0;
+    const style = getComputedStyle(main ?? element);
+    const read = (name: string) => parseFloat(style.getPropertyValue(name)) || 0;
     top += Math.max(0, read('--feed-top') - 20);
     bottom -= Math.max(0, read('--feed-bottom') - 20);
   }
@@ -36,9 +38,11 @@ function attach(element: HTMLElement): Instance {
   let hideTimer = 0;
   let dragging = false;
   let hover = false;
+  let right = 0;
+  let top = 0;
 
   const show = () => {
-    thumb.classList.add('visible');
+    if (!thumb.classList.contains('visible')) thumb.classList.add('visible');
     clearTimeout(hideTimer);
     if (!dragging && !hover) hideTimer = window.setTimeout(() => thumb.classList.remove('visible'), 1000);
   };
@@ -46,6 +50,8 @@ function attach(element: HTMLElement): Instance {
   const update = () => {
     const overflow = element.scrollHeight - element.clientHeight;
     const area = track(element);
+    right = area.right;
+    top = area.top;
     const length = area.bottom - area.top;
     if (element.dataset.overlayScroll === 'inspector') thumb.classList.toggle('inspector-thumb', overflow > 1 && length > 24 && element.offsetParent !== null);
     if (overflow <= 1 || length <= 24 || !element.isConnected || element.offsetParent === null) {
@@ -64,14 +70,14 @@ function attach(element: HTMLElement): Instance {
     update();
     show();
   };
-  const onEnter = () => show();
+  const onEnter = () => { update(); show(); };
   const onLeave = () => {
+    clearTimeout(hideTimer);
     if (!dragging) hideTimer = window.setTimeout(() => thumb.classList.remove('visible'), 600);
   };
-  // у правого края ползунок показывается и без прокрутки
+  // Положение уже известно после замера. Движение мыши не требует чтения стилей ленты.
   const onMove = (event: PointerEvent) => {
-    const edge = track(element).right;
-    if (edge - event.clientX < 22 && event.clientY > element.getBoundingClientRect().top) show();
+    if (right && right - event.clientX < 22 && event.clientY > top) show();
   };
   element.addEventListener('scroll', onScroll, { passive: true });
   element.addEventListener('pointerenter', onEnter);
@@ -105,15 +111,7 @@ function attach(element: HTMLElement): Instance {
     thumb.addEventListener('pointercancel', up);
   });
 
-  const resize = new ResizeObserver(update);
-  resize.observe(element);
-  for (const child of element.children) resize.observe(child);
-  const children = new MutationObserver(() => {
-    for (const child of element.children) resize.observe(child);
-    update();
-  });
-  children.observe(element, { childList: true });
-  update();
+  const stopWatching = observeContentSize(element, update);
   return {
     element,
     thumb,
@@ -123,8 +121,7 @@ function attach(element: HTMLElement): Instance {
       element.removeEventListener('pointerenter', onEnter);
       element.removeEventListener('pointerleave', onLeave);
       moveTarget.removeEventListener('pointermove', onMove as EventListener);
-      resize.disconnect();
-      children.disconnect();
+      stopWatching();
       clearTimeout(hideTimer);
       thumb.remove();
     },
@@ -146,7 +143,23 @@ function sync(): void {
 
 export function initOverlayScroll(): void {
   const schedule = () => { if (!scheduled) scheduled = requestAnimationFrame(sync); };
-  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-overlay-scroll', 'class', 'hidden'] });
+  // Изменение текста, классов сообщений или самого ползунка не меняет список областей прокрутки.
+  const containsScroll = (node: Node) => node instanceof Element
+    && (node.hasAttribute('data-overlay-scroll') || node.querySelector('[data-overlay-scroll]'));
+  new MutationObserver((records) => {
+    if (scheduled) return;
+    for (const record of records) {
+      if (record.type === 'attributes') {
+        if (record.attributeName === 'data-overlay-scroll') return schedule();
+        for (const element of instances.keys()) if (record.target.contains(element)) return schedule();
+      } else {
+        if (record.removedNodes.length) {
+          for (const element of instances.keys()) if (!element.isConnected) return schedule();
+        }
+        for (const node of record.addedNodes) if (containsScroll(node)) return schedule();
+      }
+    }
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-overlay-scroll', 'class', 'hidden'] });
   window.addEventListener('resize', schedule, { passive: true });
   schedule();
 }

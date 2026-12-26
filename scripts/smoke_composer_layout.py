@@ -1,5 +1,7 @@
 """Геометрия настоящего поля ввода при вложениях, переносах и смене масштаба."""
 from io import BytesIO
+from pathlib import Path
+from tempfile import gettempdir
 
 from PIL import Image
 
@@ -50,7 +52,7 @@ def scenario_composer_alignment_and_attachment_font():
                 check(boxes['button']['b'] <= boxes['card']['b'] and boxes['button']['right'] <= boxes['card']['right'], 'кнопка обрезана карточкой')
         page.evaluate("document.documentElement.dataset.theme='dark';document.documentElement.style.setProperty('--base','14px');dispatchEvent(new Event('resize'))")
         page.wait_for_timeout(200)
-        page.screenshot(path='/tmp/dokky-composer-aligned.png')
+        page.screenshot(path=Path(gettempdir()) / 'dokky-composer-aligned.png')
         check(not page.errors, str(page.errors))
 
 

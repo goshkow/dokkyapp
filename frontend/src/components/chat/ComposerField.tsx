@@ -1,5 +1,5 @@
 import { ArrowUp, ListPlus, Maximize2, Mic, Plus, Search, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { announceComposerFocus } from '../../lib/bridge';
 import { isMirror } from '../../lib/mirror';
 import { reducedMotion } from '../../lib/motion';
@@ -85,47 +85,56 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
   }, [mirrored, cleared]);
 
   // высота поля растёт вместе с текстом, но не больше 180 px; главный вид получает нужную высоту подложки
-  useLayoutEffect(() => {
+  const measuredWidth = useRef(-1);
+  const lastReport = useRef<{ height: number; expanded: boolean } | null>(null);
+  const measure = useCallback(() => {
     const node = prompt.current;
     if (!node) return;
     const field = node.parentElement!;
+    const style = getComputedStyle(node);
+    const single = parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    // сброс нужен только для сжатия выросшего поля. на одной строке он удваивает число раскладок
+    if (parseFloat(node.style.height) > single + 1) node.style.height = 'auto';
+    const natural = node.value ? Math.max(single, node.scrollHeight) : single;
+    const height = Math.min(180, natural);
+    const expanded = !recording && natural > single + 1;
+    // Читаем размеры до записи высоты, чтобы не вызывать ещё одну раскладку.
+    measuredWidth.current = node.getBoundingClientRect().width;
+    const narrow = node.clientWidth > 0 && node.clientWidth < 27 * parseFloat(style.fontSize);
+    const surface = getComputedStyle(field);
+    const insets = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+      .reduce((sum, key) => sum + (parseFloat(surface[key as keyof CSSStyleDeclaration] as string) || 0), 0);
+    const controls = [...field.children].filter((child) => child !== node)
+      .map((child) => child.getBoundingClientRect().height);
+    const outerHeight = Math.ceil(Math.max(54, Math.max(recording ? 0 : height, ...controls) + insets));
+    node.style.height = `${height}px`;
+    if (!node.value) { node.scrollTop = 0; node.scrollLeft = 0; }
+    setMultiline(expanded);
+    setTall(!recording && natural > 100);
+    setNarrow(narrow);
+    onExpanded?.(expanded);
+    if (lastReport.current?.height !== outerHeight || lastReport.current.expanded !== expanded) {
+      lastReport.current = { height: outerHeight, expanded };
+      void fieldActions.report(outerHeight, expanded);
+    }
+  }, [recording, onExpanded]);
+
+  useLayoutEffect(measure, [measure, text, scope, baseSize, uiFont, multiline]);
+  useLayoutEffect(() => {
+    const node = prompt.current;
+    if (!node) return;
     let frame = 0;
-    let width = -1;
-    const measure = () => {
-      const style = getComputedStyle(node);
-      const single = parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-      // сброс нужен только для сжатия выросшего поля. на одной строке он удваивает число раскладок
-      if (parseFloat(node.style.height) > single + 1) node.style.height = 'auto';
-      const natural = node.value ? Math.max(single, node.scrollHeight) : single;
-      const height = Math.min(180, natural);
-      node.style.height = `${height}px`;
-      if (!node.value) { node.scrollTop = 0; node.scrollLeft = 0; }
-      const expanded = !recording && natural > single + 1;
-      setMultiline(expanded);
-      setTall(!recording && natural > 100);
-      // длинная подсказка занимает около 26 кеглей: в поле уже она обрывалась бы на полуслове
-      width = node.getBoundingClientRect().width;
-      setNarrow(node.clientWidth > 0 && node.clientWidth < 27 * parseFloat(style.fontSize));
-      onExpanded?.(expanded);
-      const surface = getComputedStyle(field);
-      const insets = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
-        .reduce((sum, key) => sum + (parseFloat(surface[key as keyof CSSStyleDeclaration] as string) || 0), 0);
-      const controls = [...field.children].filter((child) => child !== node && getComputedStyle(child).display !== 'none')
-        .map((child) => child.getBoundingClientRect().height);
-      void fieldActions.report(Math.ceil(Math.max(54, (recording ? 0 : height) + insets, ...controls.map((value) => value + insets))), expanded);
-    };
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
-    measure();
     // переносы меняются и без ввода: при ресайзе окна, плитки, панелей и загрузке шрифта
     const resize = new ResizeObserver(() => {
       const next = node.getBoundingClientRect().width;
-      if (Math.abs(next - width) > 0.5) { width = next; schedule(); }
+      if (Math.abs(next - measuredWidth.current) > 0.5) schedule();
     });
     resize.observe(node);
     window.addEventListener('resize', schedule);
     document.fonts?.addEventListener('loadingdone', schedule);
     return () => { resize.disconnect(); cancelAnimationFrame(frame); window.removeEventListener('resize', schedule); document.fonts?.removeEventListener('loadingdone', schedule); };
-  }, [text, scope, recording, baseSize, uiFont, multiline, onExpanded]);
+  }, [measure]);
 
   useEffect(() => {
     if (!focus) return;

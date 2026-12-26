@@ -58,7 +58,8 @@ from PySide6.QtWidgets import (
 )
 
 from koddi.desktop import (
-    auto_render_mode, closing, notices, prune_webengine_caches, software_rendering, webengine_cache_path,
+    clear_render_mark, closing, current_render_mode, notices, prune_webengine_caches,
+    renderer_failed, webengine_cache_path,
 )
 
 
@@ -122,6 +123,8 @@ class DesktopBackend:
         return DesktopApiServer(uvicorn.Config(
             desktop_server.app, host="127.0.0.1", port=self.port,
             log_level="warning", access_log=False, lifespan="on",
+            # В запуске через pythonw нет stdout, автоматическая проверка isatty() падает.
+            use_colors=False,
             # открытый SSE не должен бесконечно откладывать остановку очереди
             timeout_graceful_shutdown=5,
         ))
@@ -754,6 +757,8 @@ class WebHost(QMainWindow):
         self.setMinimumSize(960, 640)
         self._load_attempts = 0
         self._ui_loaded = False
+        self._render_failures = 0
+        self._retry_blocked = False
 
         root = QWidget(self)
         root.setObjectName("windowRoot")
@@ -835,13 +840,16 @@ class WebHost(QMainWindow):
         self.web_profile.setCachePath(str(cache))
         self.web_profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies)
         self.view.setPage(KoddiPage(self.web_profile, self))
+        if sys.platform == "win32":
+            self.view.page().renderProcessTerminated.connect(self._renderer_terminated)
         profile = self.view.page().profile()
         self.interceptor = DesktopRequestInterceptor(self)
         profile.setUrlRequestInterceptor(self.interceptor)
         if "KoddiDesktop/" not in profile.httpUserAgent():
             agent = profile.httpUserAgent() + " KoddiDesktop/0.2"
-            if software_rendering() or auto_render_mode():
-                agent += " KoddiRender/software"
+            mode = current_render_mode()
+            if mode != "gpu":
+                agent += f" KoddiRender/{mode}"
             profile.setHttpUserAgent(agent)
         self.view.page().profile().downloadRequested.connect(self._save_download)
         self.window_bridge, self.channel = self._install_page(self.view, "main")
@@ -1038,7 +1046,7 @@ class WebHost(QMainWindow):
 
     def _ensure_popup(self) -> None:
         """Окно меню готовится заранее: на первое открытие страница успевает загрузиться."""
-        if self.popup is None:
+        if self.popup is None and not self._quitting:
             from koddi.desktop import popup_window
 
             self.popup = popup_window.create(self)
@@ -1464,7 +1472,6 @@ class WebHost(QMainWindow):
         super().show()
         # Cocoa может обработать zero-timer внутри show_sys; менять styleMask там нельзя
         self._initial_show_done = True
-        QTimer.singleShot(600, self._ensure_popup)
         self._enable_native_frame()
         if self.glass is not None and self._startup_look["glass"]:
             # вид окна как в прошлый раз: скругление, стекло и подложка готовы до загрузки страницы
@@ -1489,13 +1496,36 @@ class WebHost(QMainWindow):
             LOGGER.exception("Не удалось создать боковые плитки стекла")
         self.view.load(QUrl(f"{self.api_base}/ui/"))
 
+    def _renderer_terminated(self, status, code: int) -> None:
+        if self._quitting or status == QWebEnginePage.RenderProcessTerminationStatus.NormalTerminationStatus:
+            return
+        LOGGER.warning("Процесс интерфейса завершился: %s (%s)", status, code)
+        renderer_failed()
+        self._render_failures += 1
+        self._ui_loaded = False
+        self._retry_blocked = True
+        self.startup_label.show()
+        self._fit_startup_overlay()
+        if self._render_failures > 1:
+            self.startup_label.setText("Интерфейс повторно завершился с ошибкой. Перезапустите Докки.")
+            return
+        self.startup_label.setText("Восстанавливаем интерфейс…")
+
+        # Один раз загружаем локальную страницу заново. Сервер и выполняющиеся задачи живут отдельно.
+        def recover():
+            if not self._quitting and self._render_failures == 1:
+                self._retry_blocked = False
+                self._retry_initial_load()
+
+        QTimer.singleShot(500, recover)
+
     def _on_load_finished(self, ok: bool) -> None:
+        if self._retry_blocked:
+            return
         if ok:
             if not self._ui_loaded:
-                from koddi.desktop import startup_succeeded
-
-                # падение при первых кадрах после загрузки тоже считается падением запуска
-                QTimer.singleShot(4000, startup_succeeded)
+                # У меню тот же сервер. При холодном старте таймер мог открыть его ещё до запуска API.
+                QTimer.singleShot(0, self._ensure_popup)
             self._ui_loaded = True
             self.startup_label.stop()
             self.apply_lights(self.view)
@@ -1511,7 +1541,7 @@ class WebHost(QMainWindow):
             QTimer.singleShot(min(2000, 300 * self._load_attempts), self._retry_initial_load)
 
     def _retry_initial_load(self) -> None:
-        if self._ui_loaded:
+        if self._ui_loaded or self._retry_blocked:
             return
         if self.backend is not None and self.backend.failed.is_set():
             self.startup_label.setText("Не удалось запустить локальный сервер. Перезапустите Докки.")
@@ -1944,12 +1974,10 @@ def _api_port() -> int:
 def main() -> None:
     try:
         _main()
-    except BaseException:
-        from koddi.desktop import startup_succeeded
-
-        # ошибка Python при запуске - не сбой видеокарты: откат отрисовки из-за неё не нужен
-        startup_succeeded()
-        raise
+    finally:
+        # Выход из Python (включая ошибки запуска сервера) не требует смены отрисовки.
+        if sys.platform == "win32":
+            clear_render_mark()
 
 
 def _main() -> None:
@@ -1967,10 +1995,8 @@ def _main() -> None:
     prepare_window_rendering()
     app = QApplication(sys.argv)
     app.setApplicationName("Докки")
-    from koddi.desktop import startup_succeeded
-
-    # обычный выход (второй запуск, закрытие до загрузки) - не падение: откат нужен только после краша
-    app.aboutToQuit.connect(startup_succeeded)
+    if sys.platform == "win32":
+        app.aboutToQuit.connect(clear_render_mark)
     if IS_MAC:
         macos_menu.install_qt_translations([app_dir() / "qt_translations"])
     url_handler = UrlHandler()
@@ -1978,7 +2004,6 @@ def _main() -> None:
         QDesktopServices.setUrlHandler("koddi", url_handler, "handle")
     broker = activation_server()
     if broker is None:
-        startup_succeeded()
         return
     from koddi.updates.service import newer_version_seen
 
@@ -1995,7 +2020,6 @@ def _main() -> None:
             f"Откройте актуальную Докки (обычно она в папке «Программы»). Эта копия закрывается, чтобы не повредить "
             f"ваши чаты и настройки.\n\nПуть этой копии: {Path(sys.executable).resolve()}",
         )
-        startup_succeeded()
         return
     try:
         register_protocol()

@@ -1,3 +1,4 @@
+import { desktopLink } from '../../lib/desktopLink';
 import { cancelLogin, login, useData } from '../../state/data';
 import { guarded } from '../../state/overlay';
 
@@ -36,7 +37,7 @@ export function AuthScreen({ pending, onRetry }: { pending: boolean; onRetry: ()
                 className="auth-link"
                 type="button"
                 onClick={() => {
-                  if (window.koddiDesktop) window.location.href = `koddi://open-url?url=${encodeURIComponent(REGISTER_URL)}`;
+                  if (window.koddiDesktop) desktopLink(`koddi://open-url?url=${encodeURIComponent(REGISTER_URL)}`);
                   else window.open(REGISTER_URL, '_blank', 'noopener,noreferrer');
                 }}
               >

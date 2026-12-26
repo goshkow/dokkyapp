@@ -1,3 +1,4 @@
+import { desktopLink } from '../lib/desktopLink';
 import { cloudPath, del, patch, post } from '../lib/api';
 import type { Account, Chat, Project } from '../lib/types';
 import { data, isReady, lastProject, loadCloud, loadLocal, setProjectOpen, setScope } from './data';
@@ -102,7 +103,7 @@ export async function createProject(): Promise<Project | null> {
 
 export async function openFolder(): Promise<void> {
   if (window.koddiDesktop || navigator.userAgent.includes('QtWebEngine')) {
-    window.location.href = 'koddi://open-folder';
+    desktopLink('koddi://open-folder');
     return;
   }
   const value = await inputDialog('Открыть проект', [{ name: 'path', label: 'Путь к папке', placeholder: 'C:\\Projects\\MyProject', required: true }], 'Открыть');
@@ -121,7 +122,7 @@ export async function selectWorkspaceFolder(): Promise<Project | null> {
     const request = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       folderSelections.set(request, { resolve, reject });
-      window.location.href = `koddi://open-folder?select=${request}`;
+      desktopLink(`koddi://open-folder?select=${request}`);
     });
   }
   const value = await inputDialog('Открыть проект', [{ name: 'path', label: 'Путь к папке', required: true }], 'Открыть');
@@ -134,7 +135,7 @@ export async function selectWorkspaceFolder(): Promise<Project | null> {
 /** Папку проекта перенесли или переименовали: чаты остаются у проекта. */
 export async function relocateProject(project: Project): Promise<void> {
   if (window.koddiDesktop || navigator.userAgent.includes('QtWebEngine')) {
-    window.location.href = `koddi://open-folder?relocate=${project.id}`;
+    desktopLink(`koddi://open-folder?relocate=${project.id}`);
     return;
   }
   const value = await inputDialog(`Где теперь папка «${project.name}»?`, [{ name: 'path', label: 'Путь к папке' }]);

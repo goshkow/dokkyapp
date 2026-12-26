@@ -225,6 +225,16 @@ namespace DokkySetup
             return target;
         }
 
+        // The Chromium resources can cross MAX_PATH under the extra .setup directory.
+        // Only use the extended form for disk I/O, after canonicalization and validation.
+        static string FileSystemPath(string absolute)
+        {
+            if (absolute.StartsWith(@"\\?\", StringComparison.Ordinal)) return absolute;
+            return absolute.StartsWith(@"\\", StringComparison.Ordinal)
+                ? @"\\?\UNC\" + absolute.Substring(2)
+                : @"\\?\" + absolute;
+        }
+
         static void Extract(Payload payload, string staging, Report report, CancellationToken cancel)
         {
             var root = System.IO.Path.GetFullPath(staging).TrimEnd('\\') + "\\";
@@ -243,12 +253,12 @@ namespace DokkySetup
                         throw new InvalidDataException("Установщик повреждён: путь вне папки программы.");
                     if (entry.FullName.EndsWith("/"))
                     {
-                        Directory.CreateDirectory(destination);
+                        Directory.CreateDirectory(FileSystemPath(destination));
                         continue;
                     }
-                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(destination));
+                    Directory.CreateDirectory(FileSystemPath(System.IO.Path.GetDirectoryName(destination)));
                     using (var input = entry.Open())
-                    using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
+                    using (var output = new FileStream(FileSystemPath(destination), FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
                     {
                         int read;
                         while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
@@ -443,6 +453,7 @@ namespace DokkySetup
         static void DeleteDir(string dir)
         {
             if (!Directory.Exists(dir)) return;
+            dir = FileSystemPath(System.IO.Path.GetFullPath(dir));
             for (int attempt = 0; attempt < 10; attempt++)
             {
                 try

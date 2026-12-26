@@ -42,12 +42,24 @@ def test_window_waits_for_backend_before_loading_page(monkeypatch):
     assert "локальный сервер" in errors[0]
 
 
+def test_desktop_server_can_start_without_a_console(tmp_path):
+    env = dict(os.environ, KODDI_DATA_DIR=str(tmp_path))
+    result = subprocess.run(
+        [sys.executable, "-c", (
+            "import sys; sys.stdout = sys.stderr = None; "
+            "from koddi.desktop.web_host import DesktopBackend; "
+            "assert DesktopBackend(12345).server.config.use_colors is False"
+        )], env=env, timeout=40, capture_output=True,
+    )
+    assert result.returncode == 0
+
+
 def test_window_keeps_splash_and_retries_until_page_loads(monkeypatch):
     callbacks, retried, errors = [], [], []
     backend = SimpleNamespace(started=True, failed=threading.Event())
     page = SimpleNamespace(requestedUrl=lambda: web_host.QUrl("http://127.0.0.1:12345/ui/"))
     host = SimpleNamespace(
-        backend=backend, _ui_loaded=False, _load_attempts=0, api_base="http://127.0.0.1:12345",
+        backend=backend, _ui_loaded=False, _retry_blocked=False, _load_attempts=0, api_base="http://127.0.0.1:12345",
         view=SimpleNamespace(page=lambda: page), startup_label=SimpleNamespace(setText=errors.append),
         _load_ui=lambda: retried.append(1),
     )
@@ -63,6 +75,50 @@ def test_window_keeps_splash_and_retries_until_page_loads(monkeypatch):
     backend.failed.set()
     callbacks[-1][1]()
     assert retried == [1] and "локальный сервер" in errors[0]
+
+
+def test_renderer_reloads_only_once_without_restarting_backend(monkeypatch):
+    callbacks, retried, messages = [], [], []
+    status = web_host.QWebEnginePage.RenderProcessTerminationStatus
+    host = SimpleNamespace(
+        _quitting=False, _render_failures=0, _ui_loaded=True, _retry_blocked=False, backend=None,
+        startup_label=SimpleNamespace(show=lambda: None, setText=messages.append),
+        _fit_startup_overlay=lambda: None, _load_ui=lambda: retried.append(1),
+    )
+    host._retry_initial_load = lambda: web_host.WebHost._retry_initial_load(host)
+    monkeypatch.setattr(web_host, "renderer_failed", lambda: None)
+    monkeypatch.setattr(web_host.QTimer, "singleShot", lambda ms, fn: callbacks.append(fn))
+    terminated = web_host.WebHost._renderer_terminated
+    terminated(host, status.NormalTerminationStatus, 0)
+    assert not callbacks and not messages
+    terminated(host, status.CrashedTerminationStatus, 1)
+    host._retry_initial_load()
+    assert not retried
+    callbacks.pop()()
+    assert retried == [1]
+    terminated(host, status.AbnormalTerminationStatus, 2)
+    host._retry_initial_load()
+    assert not callbacks and retried == [1] and "Перезапустите" in messages[-1]
+
+
+def test_loaded_window_defers_popup_and_keeps_render_mark(tmp_path, monkeypatch):
+    from koddi import desktop
+
+    monkeypatch.setenv("KODDI_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(desktop, "d3d11_hardware_ok", lambda: True)
+    callbacks = []
+    monkeypatch.setattr(web_host.QTimer, "singleShot", lambda ms, fn: callbacks.append(fn))
+    host = SimpleNamespace(
+        _ui_loaded=False, _retry_blocked=False, startup_label=SimpleNamespace(stop=lambda: None),
+        view=None, apply_lights=lambda _: None, _ensure_popup=lambda: None,
+    )
+    desktop._launch_mode("gpu")
+    web_host.WebHost._on_load_finished(host, True)
+    web_host.WebHost._on_load_finished(host, True)
+    assert host._ui_loaded and callbacks == [host._ensure_popup]
+    assert desktop.startup_mark_file().is_file()
+    # Имитируем обрыв процесса после загрузки без штатного выхода.
+    assert desktop._launch_mode("gpu") == "software"
 
 
 @pytest.mark.parametrize("case", ["normal", "early", "stream", "write", "bind_failure"])

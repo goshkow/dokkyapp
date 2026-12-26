@@ -49,7 +49,8 @@ html.glass .home-glow { opacity: .7; }
 /* маскот: те же классы и цвета, что на сайте. Дырки лица закрашены цветом фона, под стеклом это его тон */
 .welcome-mascot { position: relative; flex: none; width: 76px; height: 68px; display: grid; place-items: start center; translate: 0 9px; }
 .home-brand .welcome-mark { position: absolute; z-index: 1; top: 4px; left: 16px; display: block; width: 44px; height: 44px; object-fit: contain; opacity: .92; }
-.welcome-rig { position: absolute; z-index: 1; top: 4px; left: 16px; width: 44px; height: 44px; transform-origin: 50% 70%; --mascot-ink: var(--bg); }
+/* Изолируем перерисовку движущегося SVG от фона. Уши и реквизит выступают за границы блока. */
+.welcome-rig { position: absolute; z-index: 1; top: 4px; left: 16px; width: 44px; height: 44px; transform-origin: 50% 70%; will-change: transform; --mascot-ink: var(--bg); }
 html.glass .welcome-rig { --mascot-ink: var(--glass-base, var(--bg)); }
 .dokky-mascot { position: absolute; left: -56.25%; top: -81.25%; display: block; width: 212.5%; height: 212.5%; overflow: visible; color: #fff; pointer-events: none; }
 [data-theme="light"] .dokky-mascot { color: #121212; }

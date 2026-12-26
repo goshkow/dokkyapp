@@ -424,11 +424,71 @@ async def test_failed_credential_write_never_keeps_mixed_account_state():
     await client.begin("http://127.0.0.1:12345/api/dokky/auth/callback")
     with pytest.raises(DokkyError, match="сохранить вход"):
         await client.callback(code="code", state=client.pending["state"], issuer=ORIGIN)
+    assert client.login_status()["status"] == "error"
     assert not store.load()
     assert storage.get_setting("dokky_user") == {}
 
 
 REDIRECT = "http://127.0.0.1:8878/api/dokky/auth/callback"
+
+
+@pytest.mark.asyncio
+async def test_https_initialization_failure_can_retry(monkeypatch):
+    def broken(**kwargs):
+        raise FileNotFoundError("missing private path")
+
+    monkeypatch.setattr("koddi.dokky.client.ingress_transport", broken)
+    client = DokkyClient(store=MemoryStore())
+    with pytest.raises(DokkyError) as err:
+        await client.begin(REDIRECT)
+    assert err.value.code == "https_setup_failed"
+    assert client.login_status()["status"] == "error"
+    assert "private path" not in str(err.value)
+    client.transport = with_par(None)
+    await client.begin(REDIRECT)
+    assert client.login_status()["pending"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["par", "token", "bootstrap"])
+async def test_cancel_during_login_discards_late_response(stage):
+    async def server(request):
+        if request.url.path.endswith("/" + stage):
+            client.cancel_login()
+        if request.url.path == "/oauth/par":
+            return httpx.Response(201, json={"request_uri": "urn:fixture"})
+        if request.url.path == "/oauth/token":
+            return httpx.Response(200, json={"access_token": "a", "refresh_token": "r", "expires_in": 900, "token_type": "Bearer"})
+        return httpx.Response(200, json={"user": {"id": "cancelled"}, "models": []})
+
+    client = DokkyClient(transport=httpx.MockTransport(server), store=MemoryStore())
+    with pytest.raises(DokkyError) as err:
+        await client.begin(REDIRECT)
+        await client.callback(code="code", state=client.pending["state"], issuer=ORIGIN)
+    assert err.value.code == "login_cancelled"
+    assert not client.store.load() and not storage.get_setting("dokky_user")
+    assert client.login_status() == {"status": "idle", "message": "", "pending": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", "html", "bad_user", "bad_token"])
+async def test_callback_failure_stops_polling(failure):
+    def server(request):
+        if request.url.path == "/oauth/token":
+            return httpx.Response(200, json={"access_token": "a", "refresh_token": "r", "expires_in": 900,
+                                             "token_type": None if failure == "bad_token" else "Bearer"})
+        if failure == "timeout":
+            raise httpx.ReadTimeout("timeout")
+        if failure == "html":
+            return httpx.Response(200, text="<html>")
+        return httpx.Response(200, json={"user": None})
+
+    client = DokkyClient(transport=with_par(server), store=MemoryStore())
+    await client.begin(REDIRECT)
+    with pytest.raises(DokkyError) as err:
+        await client.callback(code="code", state=client.pending["state"], issuer=ORIGIN)
+    assert client.login_status() == {"status": "error", "message": str(err.value), "pending": False}
+    assert not client.store.load()
 
 
 @pytest.mark.asyncio

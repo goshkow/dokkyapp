@@ -1,3 +1,4 @@
+import { desktopLink } from './desktopLink';
 /* Разметка ответов Докки: то, что сайт показывает в чате (картинки, видео, файлы, таблицы,
    цитаты и спойлеры), приведено к тому же виду. Правила разбора перенесены из md() сайта
    (mini_app/assets/app.js), показ картинок идёт через вложения API и защищённый прокси. */
@@ -157,7 +158,7 @@ function openExternal(link: HTMLAnchorElement): void {
   if (!window.koddiDesktop) return;
   link.onclick = (event) => {
     event.preventDefault();
-    window.location.href = `koddi://open-url?url=${encodeURIComponent(link.href)}`;
+    desktopLink(`koddi://open-url?url=${encodeURIComponent(link.href)}`);
   };
 }
 

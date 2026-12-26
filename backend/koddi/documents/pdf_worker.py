@@ -103,6 +103,8 @@ def _command() -> tuple[list[str], dict[str, str]]:
     # работнику не нужны ни токены, ни настройки из окружения приложения
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP", "TMPDIR") if key in os.environ}
     env["PYTHONIOENCODING"] = "utf-8"
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--read-pdf"], env
     if "__compiled__" in globals():
         # собранное приложение запускает само себя: см. pdf_entry
         for start in (sys.argv[0] if sys.argv else "", sys.executable):

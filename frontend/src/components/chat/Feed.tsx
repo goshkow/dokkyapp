@@ -5,7 +5,7 @@ import { reducedMotion } from '../../lib/motion';
 import { revealFeed } from '../../lib/feedReveal';
 import { createFollower, type Follower } from '../../lib/streamFollow';
 import { reloadChat, loadOlder } from '../../state/chat';
-import { chat, pinFeed, registerFeed, useChat } from '../../state/chatCore';
+import { chat, followFeed, isFollowing, pinFeed, registerFeed, useChat } from '../../state/chatCore';
 import { useProgress } from '../../state/cloudProgress';
 import { feedUi } from '../../state/feedUi';
 import { leftShown, ui, useUi } from '../../state/ui';
@@ -87,24 +87,36 @@ function useFeedScroll(node: React.RefObject<HTMLElement | null>) {
       frame = requestAnimationFrame(tick);
     };
     // окно меняет ширину колонки: удерживаем блок у верхнего края ленты, чтобы чат не уезжал вверх и вниз
-    let held: { node: Element; offset: number } | null = null;
+    let held: { node: Element; offset: number; scroll: number } | null = null;
     let width = feed.clientWidth;
     const remember = () => {
+      if (instance.enabled() || feed.scrollTop <= 2) {
+        held = null;
+        return;
+      }
       const box = feed.getBoundingClientRect();
       const inset = Math.max(0, (parseFloat(getComputedStyle(main ?? feed).getPropertyValue('--feed-top')) || 58) - 20);
       const node = blockAt(box.left + box.width / 2, box.top + inset + 6);
-      held = node ? { node, offset: node.getBoundingClientRect().top - box.top } : null;
+      held = node ? { node, offset: node.getBoundingClientRect().top - box.top, scroll: feed.scrollTop } : null;
     };
-    let rememberFrame = 0;
-    const later = () => { if (!rememberFrame) rememberFrame = requestAnimationFrame(() => { rememberFrame = 0; remember(); }); };
+    // Поиск абзаца через elementFromPoint нужен при смене ширины. Делаем его после прокрутки.
+    let rememberTimer = 0;
+    const later = () => {
+      clearTimeout(rememberTimer);
+      rememberTimer = window.setTimeout(remember, 80);
+    };
     const widthWatch = new ResizeObserver(() => {
       const next = feed.clientWidth;
       if (next === width) return later();
       width = next;
       if (instance.enabled()) return instance.update();
-      if (feed.scrollTop <= 2 || !held?.node.isConnected) return;
+      // Во время прокрутки не возвращаем читателя к предыдущему абзацу.
+      if (!held?.node.isConnected || Math.abs(held.scroll - feed.scrollTop) > 1) return later();
       const delta = held.node.getBoundingClientRect().top - feed.getBoundingClientRect().top - held.offset;
-      if (Math.abs(delta) > 0.5) feed.scrollTop += delta;
+      if (Math.abs(delta) > 0.5) {
+        feed.scrollTop += delta;
+        held.scroll = feed.scrollTop;
+      }
     });
     widthWatch.observe(feed);
     feed.addEventListener('scroll', later, { passive: true });
@@ -125,7 +137,7 @@ function useFeedScroll(node: React.RefObject<HTMLElement | null>) {
       follower.current = null;
       document.removeEventListener('wheel', edge, true);
       cancelAnimationFrame(frame);
-      cancelAnimationFrame(rememberFrame);
+      clearTimeout(rememberTimer);
       widthWatch.disconnect();
       feed.removeEventListener('scroll', later);
       off();
@@ -203,10 +215,15 @@ function ChatItems(): ReactNode {
     // временная строка «Загружаю» исчезает вместе с отметкой подгрузки
     if (olderBusy) return;
     const before = height.current;
+    const next = feed.scrollHeight;
     if (before.first && first !== before.first && !chat.get().running && items.some((item) => item.key === before.first)) {
-      feed.scrollTop += feed.scrollHeight - before.height;
+      feed.scrollTop += next - before.height;
+    } else if (before.first && next !== before.height && load === 'ready' && !chat.get().running && isFollowing()) {
+      // Свежая история может заменить уже показанный кэш. В applyMessages DOM
+      // ещё старый, а после отрисовки нужно сохранить следование без сброса ручной прокрутки.
+      followFeed();
     }
-    height.current = { first, height: feed.scrollHeight };
+    height.current = { first, height: next };
   });
 
   // с какого момента виден экран загрузки: показанная заглушка уже была появлением чата

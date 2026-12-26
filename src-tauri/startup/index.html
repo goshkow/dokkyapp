@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Докки</title>
+  <style>
+    :root { background:var(--bg,#141414); color-scheme:dark; }
+    :root[data-theme="light"] { --text:#171717; --hover:#e5e5e5; color-scheme:light; }
+    body { margin:0; height:100vh; display:grid; place-items:center; user-select:none; }
+    img { width:64px; height:64px; animation:breathe 1.4s ease-in-out infinite; }
+    @keyframes breathe { 0%,100% {opacity:.5} 50% {opacity:1} }
+    @media (prefers-reduced-motion: reduce) { img { animation:none } }
+  </style>
+</head>
+<body><img alt="Докки" draggable="false" src="/mark.png"></body>
+</html>

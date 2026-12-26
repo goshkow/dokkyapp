@@ -298,6 +298,11 @@ async def test_user_question_waits_and_resumes(chat, tmp_path):
 
 @pytest.mark.asyncio
 async def test_loop_does_not_stop_after_small_step_limit(chat, tmp_path):
+    # Keep directory.list independent of SQLite WAL files and their changing
+    # sizes. This mock handles steps, not a separate history summary request.
+    workspace = tmp_path / "empty"
+    workspace.mkdir()
+
     class Client:
         count = 0
 
@@ -322,7 +327,7 @@ async def test_loop_does_not_stop_after_small_step_limit(chat, tmp_path):
         async for e in AgentOrchestrator(client).run(
             chat_id=chat,
             project_id=None,
-            workspace=tmp_path,
+            workspace=workspace,
             user_message="Изучи проект",
             model="test",
         )

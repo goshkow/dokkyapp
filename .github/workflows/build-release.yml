@@ -1,0 +1,25 @@
+name: Сборка Докки
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Платформы для сборки без публикации"
+        required: true
+        type: choice
+        options: [all, windows, macos]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: inputs.platform != 'macos'
+    uses: ./.github/workflows/release-windows.yml
+    secrets:
+      WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
+      WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+  macos:
+    if: inputs.platform != 'windows'
+    uses: ./.github/workflows/release-macos.yml

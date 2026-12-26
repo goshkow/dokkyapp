@@ -1,3 +1,4 @@
+import { desktopLink } from '../../lib/desktopLink';
 import { Clock, Search, Square, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -32,7 +33,7 @@ function ResultCard({ source, index }: { source: SearchSource; index: number }) 
   const open = (event: React.MouseEvent) => {
     if (!window.koddiDesktop) return;
     event.preventDefault();
-    window.location.href = `koddi://open-url?url=${encodeURIComponent(safe.href)}`;
+    desktopLink(`koddi://open-url?url=${encodeURIComponent(safe.href)}`);
   };
   return (
     <article className="ai-search-result" style={{ animationDelay: `${Math.min(index, 9) * 35}ms` }} onAnimationEnd={(event) => { event.currentTarget.style.animation = 'none'; }}>

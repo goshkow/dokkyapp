@@ -66,7 +66,10 @@ const PATHS=[
   (p,turn,side)=>{const a=Math.PI/2+side*1.35*Math.cos(p*8.5);return [Math.cos(a),Math.sin(a)*.95];}, // от уха к уху и обратно
 ];
 // host - слой на всю панель, place - где стоит голова: {x,y,size,rise,roam} в пикселях слоя, size - половина её ширины, rise - насколько ниже она появляется, roam - свет каждый раз идёт своим путём
-export function createHomeLight(host,{place,surface=host}){
+export function createHomeLight(host,{place,surface=host,software=false}){
+  // На WARP сразу берём бюджет уменьшенного буфера, не дожидаясь пропущенных кадров.
+  // Меняется только разрешение размытого света. Геометрия, текст и SVG остаются в CSS-пикселях.
+  const pixels=software?600000:2400000;
   let canvas=null,render=null,broken=false,frame=0,born=0,last=0,done=null,x=0,y=0,tx=0,ty=0,vx=0,vy=0,turn=0,mouse=0,path=-1,begin=0,side=1;
   const seed=Math.random()*4e4;
   let started=0,slowFrames=0,resolution=1;
@@ -100,7 +103,7 @@ export function createHomeLight(host,{place,surface=host}){
     if(!mouse||now-mouse>3200){turn+=dt*.5;tx=Math.cos(turn)*.9;ty=.35+Math.sin(turn)*.75;}
     const pull=mouse&&now-mouse<3200?5.2:1.5;for(let i=0;i<3;i++){const q=dt/3;vx+=((tx-x)*pull*pull-2*pull*vx)*q;vy+=((ty-y)*pull*pull-2*pull*vy)*q;x+=vx*q;y+=vy*q;}
     if(w&&h){
-      const scale=Math.min(devicePixelRatio||1,1.25,Math.sqrt(2400000/(w*h)))*resolution,spot=place(w,h),size=spot.size*scale,roam=spot.roam&&!mouse;
+      const scale=Math.min(devicePixelRatio||1,1.25,Math.sqrt(pixels/(w*h)))*resolution,spot=place(w,h),size=spot.size*scale,roam=spot.roam&&!mouse;
       if(roam){const [px,py]=PATHS[path](age/LIFE,begin,side);x=(px*spot.size+spot.x-w/2)/(w/2);y=(py*spot.size+h/2-spot.y)/(h/2);vx=vy=0;}
       const climb=1-Math.min(1,age/RISE),low=(spot.rise||0)*climb*climb*climb*climb;
       const power=age<IN?ease(age/IN):age>IN+HOLD?1-ease((age-IN-HOLD)/OUT):1;

@@ -6,8 +6,10 @@ import json
 import ntpath
 import os
 import posixpath
+import threading
 import time
 import unicodedata
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -488,6 +490,55 @@ def test_watcher_filters_events_and_debounces(project, monkeypatch):
     time.sleep(0.3)
     assert submitted == [project_id]
     watcher.stop()
+
+
+def test_watcher_burst_uses_one_worker_and_stop_cancels_it(project, monkeypatch):
+    project_id, root = project
+    monkeypatch.setattr(service, "DEBOUNCE_SECONDS", 30)
+    monkeypatch.setattr(service, "_background", True)
+    submitted = []
+    monkeypatch.setattr(service, "_submit", lambda pid, path: submitted.append(pid))
+    watcher = service._Watch(project_id, root)
+    path = str(root / "app/api.py")
+    try:
+        watcher.changed([path])
+        first = watcher._pending
+        deadline = watcher._deadline
+        assert first is not None
+        for _ in range(1000):
+            watcher.changed([path])
+            assert watcher._pending is first
+        assert watcher._deadline > deadline
+    finally:
+        watcher.stop()
+    first.join(timeout=2)
+    watcher.changed([path])
+    assert not first.is_alive() and watcher._pending is None
+    assert not submitted
+
+
+@pytest.mark.parametrize("stop_before_completion", [False, True])
+def test_watcher_schedules_last_edit_after_scan(project, monkeypatch, stop_before_completion):
+    project_id, root = project
+    running = Future()
+    monkeypatch.setitem(service._futures, service._k(project_id), running)
+    monkeypatch.setattr(service, "DEBOUNCE_SECONDS", 0)
+    monkeypatch.setattr(service, "_background", True)
+    submitted = threading.Event()
+    monkeypatch.setattr(service, "_submit", lambda pid, path: submitted.set())
+    watcher = service._Watch(project_id, root)
+    try:
+        with service._lock:
+            watcher.changed([str(root / "app/api.py")])
+            pending = watcher._pending
+        pending.join(timeout=2)
+        assert not pending.is_alive() and not submitted.is_set()
+        if stop_before_completion:
+            watcher.stop()
+        running.set_result({})
+        assert submitted.is_set() == (not stop_before_completion)
+    finally:
+        watcher.stop()
 
 
 def test_live_watcher_updates_map_after_file_change(project):

@@ -1,4 +1,4 @@
-"""Замер собранного Докки в Windows на тестовых данных. Окно должно оставаться видимым."""
+"""Замер Докки в Windows на тестовых данных. Окно должно оставаться видимым."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import math
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -146,6 +147,9 @@ def scenario(page, cdp, mode, output, rate):
         results["open"] = measure(cdp, mode + ".open", enter)
         target = page
     page.wait_for_timeout(1600)
+    if not site:
+        gap = page.locator("#feed").evaluate("f => f.scrollHeight - f.scrollTop - f.clientHeight")
+        assert abs(gap) <= 2, f"{mode}: last message is {gap}px below the viewport"
     page.screenshot(path=str(output / (mode + ".png")))
     cdp.send("Emulation.setCPUThrottlingRate", {"rate": rate})
     for action in (["site"] if site else ["scroll", "typing"]):
@@ -159,21 +163,31 @@ def scenario(page, cdp, mode, output, rate):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("exe", type=Path)
+    parser.add_argument("exe", type=Path, nargs="?", help="DokkyApp.exe (без пути запускается код из репозитория)")
     parser.add_argument("--rate", type=int, choices=range(1, 9), default=1, help="замедление CPU в Chromium для прокрутки и ввода")
-    parser.add_argument("--software", action="store_true", help="программный Direct3D 11 (WARP)")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--software", action="store_true", help="программный Direct3D 11 (WARP)")
+    modes.add_argument("--safe", action="store_true", help="без аппаратного ускорения и Direct3D")
     args = parser.parse_args()
-    exe = args.exe.resolve()
-    if os.name != "nt" or not exe.is_file():
-        parser.error("Нужна сборка DokkyApp.exe под Windows")
+    if os.name != "nt" or (args.exe and not args.exe.is_file()):
+        parser.error("Нужна Windows и корректный путь к сборке, если он задан")
+    root = Path(__file__).resolve().parents[1]
+    command = [args.exe.resolve()] if args.exe else [sys.executable, "-m", "koddi.desktop.web_host"]
     output = Path(tempfile.mkdtemp(prefix="dokky-ui-bench-"))
     print(output, flush=True)
     port, debug = free_port(), free_port()
     env = isolated_env(output, "profile", port, debug)
+    if not args.exe:
+        env["PYTHONPATH"] = str(root / "backend")
     if args.software:
-        env["KODDI_WEBENGINE_GPU"] = "0"
+        if args.exe:
+            env["KODDI_WEBENGINE_GPU"] = "0"
+        else:
+            command.append("--prefer-software")
+    if args.safe:
+        env["KODDI_RENDERER"] = "safe"
     with (output / "window.log").open("wb") as log:
-        proc = subprocess.Popen([exe], cwd=exe.parent, env=env, stdout=log, stderr=log)
+        proc = subprocess.Popen(command, cwd=args.exe.resolve().parent if args.exe else root, env=env, stdout=log, stderr=log)
         try:
             wait_api(proc, f"http://127.0.0.1:{port}", output)
             with sync_playwright() as pw:
@@ -194,6 +208,9 @@ def main():
                     "renderer": gpu["auxAttributes"].get("glRenderer"), "compositing": gpu["featureStatus"].get("gpu_compositing"),
                 }
                 print(report, flush=True)
+                if not args.exe and (args.software or args.safe):
+                    assert page.evaluate("document.documentElement.classList.contains('software-rendering')")
+                    assert page.locator("#composer .composer-field").first.evaluate("n => getComputedStyle(n).backdropFilter === 'none'")
                 for mode in ("chat", "development", "site"):
                     report[mode] = scenario(page, cdp, mode, output, args.rate)
                 assert not errors, errors

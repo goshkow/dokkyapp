@@ -63,6 +63,13 @@ READY_SECONDS = 120
 CHUNK = 1024 * 1024
 
 
+def desktop_pid() -> int:
+    """Помощник обновления ждёт выхода окна, включая завершение его API."""
+    if Path(sys.executable).stem.lower() == "dokky-backend" and is_packaged_build():
+        return os.getppid()
+    return os.getpid()
+
+
 def parse_version(value: str) -> tuple[int, int, int, int] | None:
     """Бета меньше релиза той же версии: 0.3.0-beta.2 < 0.3.0."""
     match = VERSION_RE.fullmatch(value or "")
@@ -239,10 +246,16 @@ class Updater:
         )
 
     # жизненный цикл
-    async def start(self) -> None:
+    async def start(self, *, check_updates: bool = True) -> None:
         # сначала отметка готовности: помощник обновления ждёт её, чтобы не откатывать новую версию
         self.mark_ready()
-        self.cleanup()
+        try:
+            await asyncio.to_thread(self.cleanup)
+        except OSError:
+            # A locked download must not bring down a running desktop session.
+            pass
+        if not check_updates:
+            return
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._loop(), name="dokky-updates")
 
@@ -273,7 +286,10 @@ class Updater:
         if not is_packaged_build():
             return
         try:
-            _ready_file().write_text(json.dumps({"version": __version__, "pid": os.getpid(), "at": time.time()}), encoding="utf-8")
+            ready = _ready_file()
+            staging = ready.with_suffix(".tmp")
+            staging.write_text(json.dumps({"version": __version__, "pid": desktop_pid(), "at": time.time()}), encoding="utf-8")
+            staging.replace(ready)
         except OSError:
             pass
         try:
@@ -772,7 +788,7 @@ def _macos_script(stage: Path, version: str, log: Path, *, pid: int | None = Non
     assert bundle is not None
     previous = bundle.parent / f".Dokky-previous-{secrets.token_hex(4)}.app"
     values = {
-        "PID": str(pid or os.getpid()), "OPEN": opener, "APP": str(bundle), "STAGE": str(stage), "OLD": str(previous),
+        "PID": str(pid or desktop_pid()), "OPEN": opener, "APP": str(bundle), "STAGE": str(stage), "OLD": str(previous),
         "VERSION": version, "READY": str(_ready_file()), "FAILED": str(_failed_file()), "LOG": str(log),
         "LIMIT": str(limit),
     }
@@ -829,7 +845,7 @@ def _windows_portable_script(stage: Path, version: str, log: Path) -> str:
     (root / "current.json.update").write_text(payload + "\n", encoding="utf-8")
     return (
         "@echo off\n"
-        + _windows_wait(os.getpid())
+        + _windows_wait(desktop_pid())
         + f"move /Y {_cmd_quote(str(root / 'current.json.update'))} {_cmd_quote(str(root / 'current.json'))} >>{_cmd_quote(str(log))} 2>&1\n"
         + f"start \"\" {_cmd_quote(str(root / 'Dokky.exe'))}\n"
     )
@@ -838,7 +854,7 @@ def _windows_portable_script(stage: Path, version: str, log: Path) -> str:
 def _windows_setup_script(setup: Path, version: str, log: Path, *, silent: bool) -> str:
     root = _windows_root()
     launcher = root / "Dokky.exe" if root else None
-    lines = ["@echo off", _windows_wait(os.getpid()).rstrip("\n")]
+    lines = ["@echo off", _windows_wait(desktop_pid()).rstrip("\n")]
     if silent:
         lines.append(f"{_cmd_quote(str(setup))} --silent --log {_cmd_quote(str(log))}")
         lines.append(f"if errorlevel 1 (echo {{\"version\": \"{version}\"}}>{_cmd_quote(str(_failed_file()))})")

@@ -25,18 +25,43 @@ function update(node: HTMLElement): void {
 
 export function initEdgeFade(): void {
   let frame = 0;
-  const scan = () => {
+  const pending = new Set<HTMLElement>();
+  const flush = () => {
     frame = 0;
-    document.querySelectorAll<HTMLElement>(SELECTOR).forEach(update);
+    for (const node of pending) {
+      if (node.isConnected) update(node);
+      else resize.unobserve(node);
+    }
+    pending.clear();
   };
-  const schedule = () => { if (!frame) frame = requestAnimationFrame(scan); };
+  const schedule = (node: HTMLElement) => {
+    pending.add(node);
+    if (!frame) frame = requestAnimationFrame(flush);
+  };
+  const resize = new ResizeObserver((entries) => {
+    for (const entry of entries) schedule(entry.target as HTMLElement);
+  });
+  const watch = (node: HTMLElement) => {
+    resize.observe(node);
+    schedule(node);
+  };
+  // При потоковом ответе и вводе текста не обходим заново код и таблицы всей переписки.
+  new MutationObserver((records) => {
+    for (const record of records) {
+      const target = record.target instanceof Element ? record.target : record.target.parentElement;
+      const block = target?.closest<HTMLElement>(SELECTOR);
+      if (block) schedule(block);
+      for (const node of record.addedNodes) {
+        if (!(node instanceof HTMLElement)) continue;
+        if (node.matches(SELECTOR)) watch(node);
+        if (node.childElementCount) node.querySelectorAll<HTMLElement>(SELECTOR).forEach(watch);
+      }
+    }
+  }).observe(document.body, { childList: true, subtree: true, characterData: true });
   // scroll не всплывает, но ловится на стадии перехвата
   document.addEventListener('scroll', (event) => {
     const node = event.target;
     if (node instanceof HTMLElement && node.matches(SELECTOR)) update(node);
   }, { capture: true, passive: true });
-  window.addEventListener('resize', schedule);
-  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
-  new ResizeObserver(schedule).observe(document.body);
-  schedule();
+  document.querySelectorAll<HTMLElement>(SELECTOR).forEach(watch);
 }

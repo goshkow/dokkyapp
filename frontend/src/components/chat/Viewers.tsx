@@ -1,3 +1,4 @@
+import { desktopLink } from '../../lib/desktopLink';
 import { X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { safeSource, sourceDomain, sourceLetter } from '../../lib/cloud';
@@ -44,7 +45,7 @@ export function SourcePopover() {
               onClick={(event) => {
                 if (!window.koddiDesktop) return;
                 event.preventDefault();
-                window.location.href = `koddi://open-url?url=${encodeURIComponent(safe.href)}`;
+                desktopLink(`koddi://open-url?url=${encodeURIComponent(safe.href)}`);
               }}
             >
               <span className="ai-source-icon" aria-hidden="true">{sourceLetter(source)}</span>

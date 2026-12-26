@@ -1,3 +1,4 @@
+import { desktopLink } from '../../lib/desktopLink';
 import hljs from 'highlight.js/lib/common';
 import { Check, Copy, Download, ExternalLink, FileText, Heart, Pencil, Presentation, Sheet, FileArchive, SendHorizontal, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -204,7 +205,7 @@ export function MediaViewer() {
             onClick={(event) => {
               if (!window.koddiDesktop) return;
               event.preventDefault();
-              window.location.href = `koddi://open-url?url=${encodeURIComponent(external.href)}`;
+              desktopLink(`koddi://open-url?url=${encodeURIComponent(external.href)}`);
             }}
           ><ExternalLink aria-hidden="true" /><span>Источник</span></a>
         )}

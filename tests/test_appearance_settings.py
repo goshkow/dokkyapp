@@ -25,6 +25,16 @@ def test_appearance_preferences_persist(client):
     assert all(restored[key] == value for key, value in preferences.items())
 
 
+@pytest.mark.parametrize("mode", ["safe", "software", "gpu"])
+def test_renderer_preferences_persist(client, tmp_path, monkeypatch, mode):
+    from koddi import desktop
+
+    monkeypatch.setenv("KODDI_DATA_DIR", str(tmp_path))
+    assert client.put("/api/settings", json={"render_mode": mode}).status_code == 200
+    assert client.get("/api/settings").json()["render_mode"] == mode
+    assert desktop.saved_render_mode() == mode
+
+
 @pytest.mark.parametrize(
     "preferences",
     [
@@ -32,6 +42,7 @@ def test_appearance_preferences_persist(client):
         {"text_size": True},
         {"text_size": "18"},
         {"ui_motion": "broken"},
+        {"render_mode": "unknown"},
         {"chat_width": []},
         {"code_font": "url(evil)"},
         {"enter_sends": "false"},

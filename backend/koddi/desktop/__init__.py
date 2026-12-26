@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 _SOFTWARE = {"0", "false", "no", "off", "software"}
+RENDER_MODES = frozenset({"gpu", "software", "safe"})
 
 
 def webengine_cache_path(storage: Path, version: str) -> Path:
@@ -35,19 +37,21 @@ def render_mode_file() -> Path:
 
 
 def saved_render_mode() -> str:
-    """Выбор пользователя из настроек: ``gpu`` (по умолчанию, аппаратное ускорение) или ``software``.
+    """Выбор пользователя из настроек. У отдельного ярлыка может быть свой начальный режим.
 
     Хранится в отдельном файле: окно читает его до запуска WebEngine, когда база настроек ещё не открыта.
     """
     try:
         value = render_mode_file().read_text(encoding="utf-8").strip().lower()
-    except OSError:
-        return "gpu"
-    return "software" if value == "software" else "gpu"
+    except (OSError, UnicodeError):
+        value = ""
+    if value in RENDER_MODES:
+        return value
+    return "software" if os.name == "nt" and "--prefer-software" in sys.argv else "gpu"
 
 
 def save_render_mode(mode: str) -> None:
-    if mode not in {"gpu", "software"}:
+    if mode not in RENDER_MODES:
         raise ValueError("Недопустимый режим отрисовки")
     render_mode_file().write_text(mode, encoding="utf-8")
     # явный выбор пользователя сильнее автоматического отката после падения
@@ -86,7 +90,7 @@ def auto_render_mode() -> str:
 
     try:
         value, _, version = auto_mode_file().read_text(encoding="utf-8").strip().lower().partition(" ")
-    except OSError:
+    except (OSError, UnicodeError):
         return ""
     return value if value in {"software", "safe"} and version == __version__ else ""
 
@@ -94,7 +98,11 @@ def auto_render_mode() -> str:
 def _remember_auto(mode: str) -> None:
     from koddi import __version__
 
-    auto_mode_file().write_text(f"{mode} {__version__}", encoding="utf-8")
+    try:
+        auto_mode_file().write_text(f"{mode} {__version__}", encoding="utf-8")
+    except OSError:
+        # Даже если запомнить режим нельзя, применяем его в этом запуске.
+        pass
 
 
 def _process_alive(pid: int) -> bool:
@@ -126,9 +134,11 @@ def _process_alive(pid: int) -> bool:
 def _read_mark() -> tuple[str, int]:
     try:
         mode, _, pid = startup_mark_file().read_text(encoding="utf-8").strip().lower().partition(" ")
-    except OSError:
+    except (OSError, UnicodeError):
         return "", 0
-    return mode, int(pid) if pid.isdigit() else 0
+    if not pid.isascii() or not pid.isdecimal() or len(pid) > 10:
+        return "", 0
+    return mode, int(pid)
 
 
 def d3d11_hardware_ok() -> bool:
@@ -154,13 +164,13 @@ def d3d11_hardware_ok() -> bool:
 
 
 def _launch_mode(chosen: str) -> str:
-    """Режим этого запуска с учётом прошлых падений. Отметка снимается, когда окно загрузилось (``startup_succeeded``)."""
+    """Отметка живёт до штатного выхода, включая работу в трее и долгие сеансы."""
     mode = auto_render_mode() or chosen
     crashed, pid = _read_mark()
     # отметка живого процесса - не падение: это первый экземпляр ещё грузится, а мы второй запуск
     if pid and pid != os.getpid() and _process_alive(pid):
         return mode
-    # прошлый запуск в этом режиме не дошёл до окна: следующий режим и запоминаем его
+    # Прошлый процесс завершился аварийно. Смену режима в настройках уважаем.
     if crashed == mode and mode in _FALLBACK:
         mode = _FALLBACK[mode]
         _remember_auto(mode)
@@ -174,19 +184,36 @@ def _launch_mode(chosen: str) -> str:
     return mode
 
 
-def startup_succeeded() -> None:
-    """Окно загрузилось или процесс вышел сам: режим отрисовки не виноват. Чужую отметку не трогаем."""
+def clear_render_mark() -> None:
+    """Штатный выход. Второй экземпляр не должен стереть отметку работающего окна."""
     _mode, pid = _read_mark()
-    if pid in (0, os.getpid()):
+    if pid == os.getpid():
         _forget(startup_mark_file())
 
 
-def software_rendering() -> bool:
-    """Переменная окружения сильнее настройки: ею пользуются при диагностике."""
+def renderer_failed() -> None:
+    """Процесс страницы может упасть отдельно от окна. Запоминаем один шаг для перезапуска."""
+    mode, pid = _read_mark()
+    if pid != os.getpid() or mode not in _FALLBACK or mode != selected_render_mode():
+        return
+    _remember_auto(_FALLBACK[mode])
+
+
+def selected_render_mode() -> str:
+    return (auto_render_mode() if os.name == "nt" else "") or saved_render_mode()
+
+
+def current_render_mode() -> str:
+    """Диагностические переменные имеют приоритет над сохранённым режимом."""
+    renderer = os.getenv("KODDI_RENDERER", "").strip().lower()
+    if renderer == "safe":
+        return "safe"
     forced = os.getenv("KODDI_WEBENGINE_GPU", "").strip().lower()
     if forced:
-        return forced in _SOFTWARE
-    return saved_render_mode() == "software" or (os.name == "nt" and auto_render_mode() == "software")
+        return "software" if forced in _SOFTWARE else "gpu"
+    if renderer in {"opengl", "d3d11"}:
+        return "gpu"
+    return selected_render_mode()
 
 
 def _add_flags(*wanted: str) -> None:
@@ -209,18 +236,14 @@ def configure_webengine_rendering(mode: str = "") -> None:
     Режим safe обходится без Direct3D. Для диагностики остаётся KODDI_RENDERER=opengl.
     """
     renderer = os.getenv("KODDI_RENDERER", "").strip().lower()
-    software = software_rendering()
-    if mode == "safe":
-        renderer = "safe"
-    elif mode == "software":
-        software = True
-    if renderer == "safe" or (os.name != "nt" and software):
+    mode = mode or current_render_mode()
+    if mode == "safe" or (os.name != "nt" and mode == "software"):
         os.environ.setdefault("QT_QUICK_BACKEND", "software")
         _add_flags("--disable-gpu", "--disable-gpu-compositing", "--disable-features=Vulkan")
         return
     if os.name != "nt":
         return
-    if software:
+    if mode == "software":
         os.environ.setdefault("QSG_RHI_BACKEND", "d3d11")
         os.environ.setdefault("QSG_RHI_PREFER_SOFTWARE_RENDERER", "1")
         angle = ("--use-angle=d3d11-warp",)
@@ -248,9 +271,8 @@ def prepare_window_rendering() -> str:
     """
     if os.name != "nt" or os.getenv("KODDI_RENDERER") or os.getenv("KODDI_WEBENGINE_GPU"):
         return ""
-    chosen = "software" if saved_render_mode() == "software" else "gpu"
     try:
-        mode = _launch_mode(chosen)
+        mode = _launch_mode(saved_render_mode())
     except OSError:
         return ""
     for key, value in _ENV_BEFORE.items():

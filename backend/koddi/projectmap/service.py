@@ -557,7 +557,8 @@ class _Watch:
     def __init__(self, project_id: int, root: Path):
         self.project_id = project_id
         self.root = root
-        self.timer: threading.Timer | None = None
+        self._deadline = 0.0
+        self._pending: threading.Thread | None = None
         self.observer = None
         self.poller: threading.Thread | None = None
         self.stopped = threading.Event()
@@ -594,16 +595,36 @@ class _Watch:
         if not any((key := relative_key(str(self.root), path)) is not None and relevant(key) for path in paths):
             return
         with _lock:
+            if self.stopped.is_set():
+                return
             _dirty.add(_k(self.project_id))
-            if self.timer:
-                self.timer.cancel()
-            self.timer = threading.Timer(DEBOUNCE_SECONDS, self._fire)
-            self.timer.daemon = True
-            self.timer.start()
+            # При массовой записи файлов двигаем срок, не создавая поток на каждое событие.
+            self._deadline = time.monotonic() + DEBOUNCE_SECONDS
+            if self._pending is None:
+                self._pending = threading.Thread(target=self._fire, name="project-map-debounce", daemon=True)
+                self._pending.start()
 
     def _fire(self) -> None:
-        if not self.stopped.is_set() and _background:
-            _submit(self.project_id, self.root)
+        while True:
+            with _lock:
+                remaining = self._deadline - time.monotonic()
+                if self.stopped.is_set() or remaining <= 0:
+                    self._pending = None
+                    break
+            self.stopped.wait(remaining)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        # Если правка пришла во время обхода, текущая задача могла уже пройти этот файл.
+        with _lock:
+            key = _k(self.project_id)
+            if self.stopped.is_set() or not _background or self._pending is not None or key not in _dirty:
+                return
+            running = _futures.get(key)
+            if running and not running.done():
+                running.add_done_callback(lambda _: self._refresh())
+            else:
+                _submit(self.project_id, self.root)
 
     def _poll(self) -> None:
         while not self.stopped.wait(POLL_SECONDS):
@@ -613,10 +634,8 @@ class _Watch:
                 _submit(self.project_id, self.root)
 
     def stop(self) -> None:
-        self.stopped.set()
         with _lock:
-            if self.timer:
-                self.timer.cancel()
+            self.stopped.set()
         if self.observer is not None:
             try:
                 self.observer.stop()

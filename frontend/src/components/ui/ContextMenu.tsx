@@ -1,3 +1,4 @@
+import { desktopLink } from '../../lib/desktopLink';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { copyText } from '../../lib/clipboard';
 import { Popover } from './Popover';
@@ -44,7 +45,7 @@ const selectedText = (editable: HTMLElement | null): string => {
 };
 
 const openLink = (href: string): void => {
-  if (window.koddiDesktop) window.location.href = `koddi://open-url?url=${encodeURIComponent(href)}`;
+  if (window.koddiDesktop) desktopLink(`koddi://open-url?url=${encodeURIComponent(href)}`);
   else window.open(href, '_blank', 'noopener,noreferrer');
 };
 

@@ -19,7 +19,12 @@ class FileReadCache:
 
     @staticmethod
     def version(stat):
-        return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        # Windows Python 3.12 can report creation time in stat().st_ctime
+        # and change time in fstat().st_ctime for the very same file.
+        stamp = stat.st_ctime_ns
+        if os.name == "nt":
+            stamp = getattr(stat, "st_birthtime_ns", stamp)
+        return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stamp, stat.st_size)
 
     def read(self, path: Path, offset: int, size: int) -> tuple[bytes, str]:
         version = self.version(path.stat())
@@ -36,13 +41,14 @@ class FileReadCache:
                 return data, digest
             self.misses += 1
         with path.open("rb") as handle:
-            opened = self.version(os.fstat(handle.fileno()))
+            opened = os.fstat(handle.fileno())
             handle.seek(offset)
             data = handle.read(size)
-            after = self.version(os.fstat(handle.fileno()))
+            after = os.fstat(handle.fileno())
         digest = hashlib.sha256(data).hexdigest()
         # изменившийся во время чтения файл не становится долгоживущим снимком
-        stable = version == opened == after == self.version(path.stat())
+        stable = (opened.st_ctime_ns == after.st_ctime_ns
+                  and version == self.version(opened) == self.version(after) == self.version(path.stat()))
         if stable and len(data) <= self.max_bytes:
             with self.lock:
                 if key not in self.entries:

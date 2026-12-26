@@ -345,13 +345,6 @@ def _saved_surface() -> str:
     return "side-dark" if value == "classic" else value
 
 
-def _saved_render_mode() -> str:
-    from koddi.desktop import auto_render_mode, saved_render_mode
-
-    # после падения при запуске Докки сама перешла на отрисовку без видеокарты: так и показываем
-    return "software" if auto_render_mode() else saved_render_mode()
-
-
 class UiStaticFiles(StaticFiles):
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
@@ -380,7 +373,10 @@ def create_app() -> FastAPI:
         await remote_control.start()
         from koddi.updates import updater
 
-        await updater.start()
+        # A Tauri update is committed only after the new window can render
+        # and call its native bridge. The API can serve the page before that.
+        if not getattr(app.state, "wait_for_window", False):
+            await updater.start()
         loop = asyncio.get_running_loop()
         from koddi.browser import set_notifier
 
@@ -525,6 +521,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/settings")
     def settings_get(project_id: int | None = None) -> dict[str, Any]:
+        from koddi.desktop import selected_render_mode
         from koddi.policy.grants import permission_profile, private_network_allowed
         from koddi.policy.preferences import reasoning_mode
 
@@ -543,7 +540,7 @@ def create_app() -> FastAPI:
             "chat_width": get_setting("chat_width", "standard"),
             "text_size": get_setting("text_size", 14),
             "ui_surface": _saved_surface(),
-            "render_mode": _saved_render_mode(),
+            "render_mode": selected_render_mode(),
             "code_font": get_setting("code_font", "system"),
             "ui_font": get_setting("ui_font", "inter"),
             "dev_instructions": get_setting("dev_instructions", ""),
@@ -558,6 +555,8 @@ def create_app() -> FastAPI:
 
     @app.put("/api/settings")
     def settings_put(payload: dict[str, Any]) -> dict[str, Any]:
+        from koddi.desktop import RENDER_MODES, save_render_mode
+
         project_id = payload.get("project_id")
         if project_id is not None and (type(project_id) is not int or not get_project(project_id)):
             raise HTTPException(422, "Выберите существующий проект")
@@ -576,7 +575,7 @@ def create_app() -> FastAPI:
             "ui_motion": {"system", "full", "reduced"},
             "chat_width": {"compact", "standard", "wide"},
             "ui_surface": {"one-color", "chat-dark", "side-dark"},
-            "render_mode": {"gpu", "software"},
+            "render_mode": RENDER_MODES,
             "ui_font": {"inter", "system"},
             "theme": {"dark", "light", "system"},
             "coding_reasoning_mode": {"light", "pro", "max", "expert"},
@@ -602,8 +601,6 @@ def create_app() -> FastAPI:
         scoped = {"permission_profile", "private_network", "coding_keepalive", "coding_runtime_extensions", "coding_reasoning_mode"}
         owner = local_owner() if scoped.intersection(payload) else None
         if "render_mode" in payload:
-            from koddi.desktop import save_render_mode
-
             save_render_mode(payload["render_mode"])
         if "launch_at_login" in payload:
             from koddi.desktop import autostart

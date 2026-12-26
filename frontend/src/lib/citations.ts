@@ -1,3 +1,4 @@
+import { desktopLink } from './desktopLink';
 /* Ссылки на источники прямо в тексте ответа Докки: после утверждения ставится чип с сайтом источника. */
 import type { Message } from './journal';
 import { renderMarkdown } from './markdown';
@@ -26,7 +27,7 @@ function link(source: CloudSource, className: string): HTMLAnchorElement | null 
   if (window.koddiDesktop) {
     node.onclick = (event) => {
       event.preventDefault();
-      window.location.href = `koddi://open-url?url=${encodeURIComponent(safe.href)}`;
+      desktopLink(`koddi://open-url?url=${encodeURIComponent(safe.href)}`);
     };
   }
   return node;

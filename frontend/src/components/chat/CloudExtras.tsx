@@ -1,3 +1,4 @@
+import { desktopLink } from '../../lib/desktopLink';
 import { ArrowDown, FileText } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cloudFileUrl, isImageFile, safeSource, shownInline, sourceDomain, sourceLetter, type CloudFile, type CloudSource } from '../../lib/cloud';
@@ -42,7 +43,7 @@ export function CloudSources({ citations }: { citations: unknown[] | undefined }
             onClick={(event) => {
               if (!window.koddiDesktop) return;
               event.preventDefault();
-              window.location.href = `koddi://open-url?url=${encodeURIComponent(href)}`;
+              desktopLink(`koddi://open-url?url=${encodeURIComponent(href)}`);
             }}
           >
             <div className="ai-source-card-copy">

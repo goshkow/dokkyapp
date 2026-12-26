@@ -58,6 +58,9 @@ def main():
     if not any(path.name.startswith("chromium_headless_shell-") for path in include):
         raise RuntimeError("Не найден установленный headless Chromium для текущего Playwright")
     target = release / "playwright" / "driver" / "package" / ".local-browsers"
+    if os.name == "nt" and not str(target).startswith("\\\\?\\"):
+        # Nested Chromium resources can exceed MAX_PATH in a OneDrive checkout.
+        target = Path("\\\\?\\UNC\\" + str(target)[2:] if str(target).startswith("\\\\") else "\\\\?\\" + str(target))
     for path in include:
         shutil.copytree(
             path,

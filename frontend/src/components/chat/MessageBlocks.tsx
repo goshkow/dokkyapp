@@ -1,3 +1,4 @@
+import { desktopLink } from '../../lib/desktopLink';
 import { ExternalLink, MapPin } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { openExternal } from '../../lib/external';
@@ -18,7 +19,7 @@ export type Block =
 const open = (url: string | undefined) => {
   const safe = safeSource({ url });
   if (!safe) return;
-  if (window.koddiDesktop) window.location.href = `koddi://open-url?url=${encodeURIComponent(safe.href)}`;
+  if (window.koddiDesktop) desktopLink(`koddi://open-url?url=${encodeURIComponent(safe.href)}`);
   else window.open(safe.href, '_blank', 'noopener,noreferrer');
 };
 

@@ -218,7 +218,9 @@ class Api:
 
 
 @contextmanager
-def browser_page(api: Api, *, viewport=(1280, 860), legacy=False, init_script: str | None = None, args: list[str] | None = None, clock: bool = False, setup=None, device_scale_factor: float = 1):
+def browser_page(api: Api, *, viewport=(1280, 860), legacy=False, init_script: str | None = None,
+                 args: list[str] | None = None, clock: bool = False, setup=None,
+                 device_scale_factor: float = 1, webkit: bool = False):
     """Открывает собранный интерфейс на подставном API и возвращает страницу."""
     handler = type("Handler", (_Handler,), {"base": WEB_LEGACY if legacy else WEB_NEXT})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -226,7 +228,8 @@ def browser_page(api: Api, *, viewport=(1280, 860), legacy=False, init_script: s
     errors: list[str] = []
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, args=args or [])
+            engine = playwright.webkit if webkit else playwright.chromium
+            browser = engine.launch(headless=True, args=args or [])
             page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]}, bypass_csp=True, device_scale_factor=device_scale_factor)
             page.errors = errors  # type: ignore[attr-defined]
             page.on("pageerror", lambda error: errors.append(str(error)))

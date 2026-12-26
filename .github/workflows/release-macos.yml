@@ -1,11 +1,16 @@
 name: Release macOS
 
-# только вручную (релиз собирается локально, тег при публикации CI не запускает): Actions -> Release macOS -> Run workflow
+# В общем сценарии создаются только артефакты. Публикация доступна при отдельном запуске.
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
+      publish:
+        description: "Создать или дополнить GitHub Release после сборки"
+        type: boolean
+        default: false
       tag:
-        description: "Тег релиза; пусто - v<версия из pyproject.toml>"
+        description: "Тег релиза (по умолчанию v<версия из pyproject.toml>)"
         required: false
         default: ""
       draft:
@@ -33,16 +38,16 @@ jobs:
         include:
           - runner: macos-latest
             arch: arm64
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             arch: x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
           cache-dependency-path: |
             pyproject.toml
@@ -54,7 +59,27 @@ jobs:
           version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
-      # тесты здесь не гоняем: их прогоняют «Проверки» на каждый пуш, тег ставится на зелёный коммит
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target/release
+          key: dokky-rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
+
+      - name: Проверка и сборка интерфейса
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          npm test -- --maxWorkers=3
+
       - name: Установка
         run: |
           python -m pip install --upgrade pip
@@ -62,11 +87,13 @@ jobs:
           python -m pip install -r requirements-dmg.txt
           # браузер агента вкладывается в .app при финальной сборке
           python -m playwright install chromium-headless-shell
-          python -m ruff check .
-          brew install ccache
+          python -m ruff check backend tests scripts
+          python -m pytest -q tests/test_dokky_client.py tests/test_tauri_sidecar.py tests/test_ingress.py
+          cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+          command -v ccache || brew install ccache
 
       # кэш компилятора (ccache через Nuitka): повторная сборка пересобирает только изменившиеся модули
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/nuitka-cache
           key: nuitka-macos-${{ matrix.arch }}-${{ hashFiles('pyproject.toml') }}-${{ github.sha }}
@@ -74,12 +101,14 @@ jobs:
             nuitka-macos-${{ matrix.arch }}-${{ hashFiles('pyproject.toml') }}-
             nuitka-macos-${{ matrix.arch }}-
 
-      - name: Сборка Докки.app через Nuitka
+      - name: Сборка Докки.app с Tauri и Nuitka
         env:
           NUITKA_CACHE_DIR: ${{ runner.temp }}/nuitka-cache
           CCACHE_DIR: ${{ runner.temp }}/nuitka-cache/ccache
-          PYTHON: python
-        run: JOBS="$(sysctl -n hw.ncpu)" bash scripts/build_macos.sh dist_macos
+          DOKKY_SHELL: tauri
+        run: |
+          PYTHON="$(command -v python)" JOBS="$(sysctl -n hw.ncpu)" bash scripts/build_macos.sh dist_macos
+          python scripts/smoke_tauri_upgrade.py "dist_macos/Докки.app"
 
       - name: DMG
         run: |
@@ -87,22 +116,26 @@ jobs:
           python scripts/build_macos_dmg.py dist_macos/Докки.app \
             --output "release/Dokky-${{ steps.version.outputs.value }}-macOS-${{ matrix.arch }}.dmg"
 
-      - uses: actions/upload-artifact@v6
+          cd release
+          shasum -a 256 *.dmg > SHA256SUMS-macos-${{ matrix.arch }}.txt
+
+      - uses: actions/upload-artifact@v7
         with:
           name: dokky-dmg-${{ matrix.arch }}
           path: release/*
           if-no-files-found: error
 
   publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           pattern: dokky-dmg-*
           path: release
@@ -118,13 +151,9 @@ jobs:
           version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           tag="${TAG_INPUT:-v$version}"
           # тег должен совпадать с версией, иначе в приложении и в релизе будут разные номера
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "Тег $GITHUB_REF_NAME не совпадает с версией $version в pyproject.toml" >&2
+          if [ "$tag" != "v$version" ]; then
+            echo "Тег $tag не совпадает с версией $version" >&2
             exit 1
-          fi
-          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            DRAFT=false
-            PRERELEASE=true
           fi
           cd release
           shasum -a 256 *.dmg > SHA256SUMS-macos.txt

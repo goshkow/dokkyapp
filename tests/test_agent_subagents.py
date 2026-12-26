@@ -561,7 +561,9 @@ def test_expert_file_reservations_cover_the_whole_patch(project):
                  ("view", {"title": "Отображение"})])
     runner = ToolRunner(root, project_id)
     runner.reserve_edits = lambda paths: team.reserve("view", paths)
-    failed = runner._commit_files({"new.py": (None, "x"), "app/main.py": ("print('ok')\n", "changed")}, "Пакет")
+    # The editor compares the original text byte-for-byte, including Windows CRLF.
+    before = (root / "app/main.py").read_bytes().decode("utf-8")
+    failed = runner._commit_files({"new.py": (None, "x"), "app/main.py": (before, "changed")}, "Пакет")
     assert failed["error_code"] == "team_conflict" and not (root / "new.py").exists()
     assert team.snapshot("view")["self"]["reserved"] == []
     assert (root / "app/main.py").read_text() == "print('ok')\n"

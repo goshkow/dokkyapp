@@ -1,3 +1,4 @@
+import { desktopLink } from './desktopLink';
 import { fillCard, isFileTarget } from './answerTargets';
 import DOMPurify from 'dompurify';
 import { codeLanguage, highlightCode } from './codeLang';
@@ -132,7 +133,7 @@ export function renderMarkdown(target: HTMLElement, source: string, highlight = 
         event.preventDefault();
         // в режиме кода ссылка открывается во вкладке браузера рабочей области, с ⌘/Ctrl - в системном браузере
         if (!(event.metaKey || event.ctrlKey) && markdownHooks.openLink?.(href)) return;
-        window.location.href = `koddi://open-url?url=${encodeURIComponent(href)}`;
+        desktopLink(`koddi://open-url?url=${encodeURIComponent(href)}`);
       };
     }
     link.target = '_blank';

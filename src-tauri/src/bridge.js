@@ -1,0 +1,136 @@
+// Document-start script, injected only into the local, top-level application page.
+(() => {
+  const { origin, platform, role, render, glass, off, theme, color } = __DOKKY_CONFIG__;
+  const splash = location.href.startsWith('http://tauri.localhost/') || location.href.startsWith('tauri://localhost/');
+  if (self !== top || (!splash && (location.origin !== origin || location.pathname !== '/ui/'))) return;
+  window.koddiDesktop = true;
+  const invoke = (action, data = null) =>
+    window.__TAURI_INTERNALS__.invoke('desktop', { action, data });
+  const send = (action, data) => void invoke(action, data).catch(() => {
+    console.warn('Докки: команда окна не выполнена', action);
+  });
+  const payload = (action) => (text) => send(action, JSON.parse(text));
+
+  const trusted = e => e instanceof MouseEvent && e.isTrusted && e.type === 'click';
+  window.koddiClipboardWrite = async (text, event) =>
+    trusted(event) && invoke('copyText', text).catch(() => false);
+  window.koddiCopyImage = async (base64, event) => {
+    if (!trusted(event) || base64.length > 48 * 1024 * 1024) return false;
+    try {
+      const png = new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], {type:'image/png'});
+      await navigator.clipboard.write([new ClipboardItem({'image/png': png})]);
+      return true;
+    } catch { return false; }
+  };
+
+  window.koddiDesktopLink = async url => {
+    const link = new URL(url);
+    if (link.protocol !== 'koddi:') return;
+    const params = link.searchParams;
+    switch (link.hostname) {
+      case 'product': send('product', params.get('mode')); break;
+      case 'open-url': send('external', params.get('url')); break;
+      case 'open-privacy-settings': send('privacy', params.get('pane')); break;
+      case 'open-folder': {
+        const select = params.get('select');
+        const relocate = params.get('relocate');
+        if (relocate && !/^[0-9]+$/.test(relocate)) return;
+        let result = null, error = null;
+        try {
+          const path = await invoke('folder', !!relocate);
+          if (!path) return;
+          const response = await fetch('/api/projects' + (relocate ? '/' + relocate + '/relocate' : ''), {
+            method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({path})
+          });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          result = await response.json();
+        } catch (e) { error = String(e); }
+        finally {
+          if (select) window.koddiProjectSelected?.(select, result, error);
+          else if (error) window.koddiProjectOpenFailed?.(error);
+          else if (result) window.koddiProjectOpened?.(result);
+        }
+      }
+    }
+  };
+
+  let frameChanged;
+  const bridge = {
+    command: command => send('command', command),
+    frameChanged: { connect: callback => { frameChanged = callback; } },
+    requestState: () => invoke('frame').then(state => frameChanged?.(state)),
+    adjustWidth: (side, delta, ms, cb) => invoke('adjustWidth', {side, delta, ms})
+      .then(result => cb(JSON.stringify(result))).catch(() => cb('{}')),
+    appearance: payload('appearance'), tray: payload('tray'), agentNotice: payload('notice'),
+    relay: text => send('relay', text),
+    popupOpen: payload('popupOpen'), popupResize: payload('popupResize'), popupClose: payload('popupClose'),
+    focusView: role => send('focus', role),
+  };
+  if (glass) {
+    if (typeof off === 'boolean') window.koddiGlassPreferred = !off;
+    let surface;
+    bridge.setGlass = text => { surface=JSON.parse(text); send('glass',surface); };
+    window.koddiRefreshGlass = () => { if(surface) send('glass',surface); };
+  }
+  // Reuse the exact caption buttons and hit regions used by the existing desktop UI.
+  window.qt = { webChannelTransport: {} };
+  window.QWebChannel = class {
+    constructor(_transport, ready) { ready({ objects: {koddiWindow: bridge} }); }
+  };
+  function install() {
+    const root = document.documentElement;
+    if (!root || !document.head) return false;
+    root.classList.add('desktop-window', 'platform-' + platform, 'role-' + role);
+    if (splash) {
+      root.dataset.theme = theme === 'light' ? 'light' : 'dark';
+      if (Array.isArray(color) && color.length === 3 && color.every(Number.isFinite)) {
+        root.style.setProperty('--bg', 'rgb(' + color.map(c => Math.round(c * 255)).join(',') + ')');
+      }
+    }
+    if (glass) root.classList.add('glass-capable');
+    root.dataset.renderer = render;
+    if (platform === 'win') {
+      // Tools that keep a debugging connection open may force the DOM to stay
+      // visible even after WebView2 has stopped presenting the window.
+      window.koddiPageVisible = visible => root.toggleAttribute('data-native-hidden', !visible);
+      const idle = document.createElement('style');
+      idle.textContent = 'html[data-native-hidden] *, html[data-native-hidden] *::before, html[data-native-hidden] *::after { animation-play-state: paused !important }';
+      document.head.append(idle);
+    }
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = splash ? '/desktop-window.css' : '/ui/desktop-window.css';
+    document.head.append(link);
+    return true;
+  }
+  if (!install()) {
+    const observer = new MutationObserver(() => { if (install()) observer.disconnect(); });
+    observer.observe(document, { childList: true, subtree: true });
+  }
+  const firstScreen = !splash && role === 'main'
+    ? new Promise(resolve => addEventListener('koddi:app-ready', resolve, {once:true}))
+    : null;
+  document.addEventListener('DOMContentLoaded', () => {
+    const script = document.createElement('script');
+    script.src = splash ? '/desktop-window.js' : '/ui/desktop-window.js';
+    if (!splash) script.onload = async () => {
+      if (!window.koddiWindowBridge) return;
+      try {
+        await invoke('ready');
+        if (firstScreen) {
+          await firstScreen;
+          await invoke('interactive');
+        }
+      } catch { console.warn('Докки: не удалось подтвердить запуск окна'); }
+    };
+    document.head.append(script);
+  }, { once: true });
+  document.addEventListener('click', event => {
+    const anchor = event.target.closest?.('a[href]');
+    if (!event.isTrusted || !anchor || event.defaultPrevented || anchor.hasAttribute('download')) return;
+    const target = new URL(anchor.href, location.href);
+    if (target.origin === origin || !['https:', 'http:'].includes(target.protocol)) return;
+    event.preventDefault();
+    send('external', target.href);
+  });
+})();

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import secrets
+import ssl
 import sys
 import time
 from urllib.parse import urlencode, urlsplit
@@ -190,6 +191,7 @@ class DokkyClient:
         self.transport = transport
         self.store = store or CredentialStore()
         self.pending: dict | None = None
+        self._login_attempt = 0
         self.result: dict = {"status": "idle", "message": ""}
         self.lock = asyncio.Lock()
         self._pool: httpx.AsyncClient | None = None
@@ -204,12 +206,19 @@ class DokkyClient:
         loop = asyncio.get_running_loop()
         if self._pool is None or self._pool_loop is not loop:
             limits = httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=60)
-            self._pool = httpx.AsyncClient(
-                timeout=httpx.Timeout(30, read=120),
-                follow_redirects=False,
-                transport=ingress_transport(limits=limits),
-                limits=limits,
-            )
+            try:
+                self._pool = httpx.AsyncClient(
+                    timeout=httpx.Timeout(30, read=120),
+                    follow_redirects=False,
+                    transport=ingress_transport(limits=limits),
+                    limits=limits,
+                )
+            except (OSError, ValueError, ImportError) as exc:
+                # SSL/proxy setup happens before the first HTTP request.
+                raise DokkyError(
+                    "Не удалось настроить HTTPS. Проверьте сертификаты и настройки прокси.",
+                    503, "https_setup_failed",
+                ) from exc
             self._pool_loop = loop
         return _PooledClient(self._pool)
 
@@ -232,6 +241,22 @@ class DokkyClient:
     def _login_result(self, status: str, message: str = "") -> None:
         self.result = {"status": status, "message": message, "at": time.time()}
 
+    def _check_attempt(self, attempt: int) -> None:
+        if attempt != self._login_attempt:
+            raise DokkyError("Эта попытка входа отменена", 409, "login_cancelled")
+
+    @staticmethod
+    def _connection_error(exc: httpx.HTTPError) -> DokkyError:
+        if isinstance(exc, httpx.TimeoutException):
+            message = "Докки не ответил вовремя. Проверьте подключение и VPN, затем повторите вход."
+        elif isinstance(exc, httpx.ProxyError):
+            message = "Не удалось подключиться к Докки через прокси. Проверьте его настройки."
+        elif isinstance(exc.__cause__, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            message = "Не удалось проверить сертификат Докки. Проверьте дату и время на компьютере."
+        else:
+            message = "Не удалось связаться с Докки. Проверьте подключение к интернету"
+        return DokkyError(message, 503, "upstream_unavailable", details={"retryable": True})
+
     async def begin(self, redirect_uri: str) -> dict:
         """Начинает попытку входа: PAR (короткая ссылка вместо длинного адреса), одна попытка - один state."""
         redirect = urlsplit(redirect_uri)
@@ -247,7 +272,10 @@ class DokkyClient:
         ):
             raise DokkyError("Недопустимый адрес возврата", 400, "invalid_redirect_uri")
         # новая попытка закрывает прежнюю: старый state больше не принимается
+        self._login_attempt += 1
+        attempt = self._login_attempt
         self.pending = None
+        self._login_result("pending")
         verifier = secrets.token_urlsafe(48)
         state = secrets.token_urlsafe(32)
         challenge = (
@@ -267,21 +295,26 @@ class DokkyClient:
         }
         try:
             async with self.http() as client:
-                response = await client.post(ORIGIN + "/oauth/par", data=form)
-        except httpx.TransportError as exc:
-            self._login_result("error", "Не удалось связаться с Докки. Проверьте подключение к интернету")
-            raise DokkyError("Не удалось связаться с Докки. Проверьте подключение к интернету") from exc
+                response = await client.post(ORIGIN + "/oauth/par", data=form, timeout=15)
+        except (httpx.HTTPError, DokkyError) as exc:
+            self._check_attempt(attempt)
+            error = exc if isinstance(exc, DokkyError) else self._connection_error(exc)
+            self._login_result("error", str(error))
+            if error is exc:
+                raise
+            raise error from exc
+        self._check_attempt(attempt)
         if response.status_code != 201:
             message = self._par_message(response)
             self._login_result("error", message)
-            raise DokkyError(message, response.status_code, "par_rejected")
+            raise DokkyError(message, response.status_code if response.is_error else 502, "par_rejected")
         try:
             value = response.json()
             request_uri = value["request_uri"]
             lifetime = int(value.get("expires_in", self.LOGIN_SECONDS))
             if not isinstance(request_uri, str) or not request_uri or lifetime <= 0:
                 raise ValueError("request_uri")
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
             self._login_result("error", "Докки вернул некорректный ответ на вход")
             raise DokkyError("Докки вернул некорректный ответ на вход") from exc
         lifetime = min(lifetime, self.LOGIN_SECONDS)
@@ -326,6 +359,7 @@ class DokkyClient:
         return result
 
     def cancel_login(self) -> None:
+        self._login_attempt += 1
         self.pending = None
         self._login_result("idle")
 
@@ -393,8 +427,8 @@ class DokkyClient:
                 response = await client.post(
                     ORIGIN + "/oauth/token", data={"client_id": client_id, **form}
                 )
-        except httpx.TransportError as exc:
-            raise DokkyError("Не удалось связаться с Докки. Проверьте подключение к интернету", 503, "upstream_unavailable", details={"retryable": True}) from exc
+        except httpx.HTTPError as exc:
+            raise self._connection_error(exc) from exc
         if response.status_code in {400, 401}:
             # страница ошибки прокси - временный сбой: сессию стирает только настоящий отказ сервера авторизации
             if not self._grant_rejected(response):
@@ -406,7 +440,7 @@ class DokkyClient:
         try:
             value = response.json()
             expires = int(value.get("expires_in", 0))
-        except (ValueError, TypeError, AttributeError) as exc:
+        except (ValueError, TypeError, AttributeError, OverflowError) as exc:
             raise DokkyError("Dokky вернул некорректную сессию") from exc
         if (
             expires <= 0
@@ -414,7 +448,8 @@ class DokkyClient:
             or not value["access_token"]
             or not isinstance(value.get("refresh_token"), str)
             or not value["refresh_token"]
-            or value.get("token_type", "").lower() != "bearer"
+            or not isinstance(value.get("token_type"), str)
+            or value["token_type"].lower() != "bearer"
         ):
             raise DokkyError("Dokky вернул некорректную сессию")
         value["expires_at"] = time.time() + expires
@@ -433,11 +468,13 @@ class DokkyClient:
             # слушатель принимает только свою попытку: чужое и повторное получает 404 и ничего не закрывает
             if (
                 not pending
+                or not state.isascii()
                 or not secrets.compare_digest(state, pending["state"])
                 or issuer != ORIGIN
             ):
                 raise DokkyError("Попытка входа недействительна или закончилась", 404, "not_found")
             # одна попытка - один state: после ответа слушатель закрывается сразу
+            attempt = self._login_attempt
             self.pending = None
             if error:
                 self._login_result("denied", "Вход отменён")
@@ -456,20 +493,24 @@ class DokkyClient:
                     persist=False,
                 )
             except DokkyError as exc:
+                self._check_attempt(attempt)
                 if exc.code == "invalid_grant":
                     self._login_result("invalid", "Попытка входа закончилась, войдите снова")
                     raise DokkyError("Попытка входа закончилась, войдите снова", 400, "invalid_grant") from exc
                 self._login_result("error", str(exc))
                 raise
+            self._check_attempt(attempt)
             try:
-                await self.bootstrap(token=staged["access_token"])
+                await self.bootstrap(token=staged["access_token"], attempt=attempt)
             except DokkyError as exc:
+                self._check_attempt(attempt)
                 self._login_result("error", str(exc))
                 raise
             try:
                 self.store.save(staged)
             except Exception as exc:
                 # после ошибки записи нельзя оставлять токен и профиль разных аккаунтов
+                self._login_result("error", "Не удалось сохранить вход. Войдите снова")
                 self.store.clear()
                 from koddi.dokky.monitor import stop_local_runs
 
@@ -484,7 +525,11 @@ class DokkyClient:
                     "Не удалось сохранить вход. Войдите снова", 401, "invalid_token"
                 ) from exc
         self._login_result("done")
-        (data_dir() / "dokky-login.signal").write_text(str(time.time_ns()), encoding="ascii")
+        try:
+            (data_dir() / "dokky-login.signal").write_text(str(time.time_ns()), encoding="ascii")
+        except OSError:
+            # Активация окна необязательна. Интерфейс сам опрашивает /auth/status.
+            pass
 
     async def access_token(self) -> str:
         async with self.lock:
@@ -559,17 +604,26 @@ class DokkyClient:
         paid = path.startswith(("/billing/", "/subscription"))
         return scrub_response(response, PAID_PRICE_KEYS if paid else frozenset())
 
-    async def bootstrap(self, *, token: str | None = None):
-        if token:
-            async with self.http() as client:
-                response = await client.get(
-                    API + "/bootstrap", headers={"Authorization": "Bearer " + token}
-                )
-            self.check(response)
+    async def bootstrap(self, *, token: str | None = None, attempt: int | None = None):
+        try:
+            if token:
+                async with self.http() as client:
+                    response = await client.get(
+                        API + "/bootstrap", headers={"Authorization": "Bearer " + token}
+                    )
+                self.check(response)
+            else:
+                response = await self.request("GET", "/bootstrap")
             value = response.json()
-        else:
-            value = (await self.request("GET", "/bootstrap")).json()
-        if value.get("contract_version") not in {None, "1"}:
+        except httpx.HTTPError as exc:
+            raise self._connection_error(exc) from exc
+        except ValueError as exc:
+            raise DokkyError("Докки вернул некорректные данные аккаунта") from exc
+        if attempt is not None:
+            self._check_attempt(attempt)
+        if not isinstance(value, dict) or not isinstance(value.get("user", {}), dict):
+            raise DokkyError("Докки вернул некорректные данные аккаунта")
+        if value.get("contract_version") not in (None, "1"):
             raise DokkyError("Эта версия API Dokky не поддерживается. Обновите Докки")
         models = value.get("models", [])
         if not isinstance(models, list) or any(
@@ -583,6 +637,8 @@ class DokkyClient:
             from koddi.dokky.monitor import stop_local_runs
 
             await stop_local_runs(notify=False)
+            if attempt is not None:
+                self._check_attempt(attempt)
         set_setting("dokky_models", models)
         set_setting("dokky_user", value.get("user", {}))
         set_setting("dokky_bootstrap", value)
