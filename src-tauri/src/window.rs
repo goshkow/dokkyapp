@@ -310,7 +310,7 @@ struct PageRecovery {
     main: std::sync::Mutex<Recovery>,
     popup: std::sync::Mutex<Recovery>,
     #[cfg(target_os = "macos")]
-    first_screen: AtomicBool,
+    recovery_armed: AtomicBool,
 }
 
 impl PageRecovery {
@@ -328,15 +328,15 @@ fn page_url(origin: &str, role: &str) -> Url {
     format!("{origin}/ui/{query}").parse().unwrap()
 }
 
-// The native controls can connect even if the application has not mounted.
-// Limit recovery to one stalled initial document, never a working session.
+// Bound a stalled navigation that never reaches the native controls.
+// When the bridge connects first it handles a completed but empty page.
 #[cfg(target_os = "macos")]
 fn watch_first_navigation(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(20));
         let pages = app.state::<PageRecovery>();
-        if pages.first_screen.load(Ordering::Acquire)
+        if pages.recovery_armed.swap(true, Ordering::AcqRel)
             || app.state::<Desktop>().closing.load(Ordering::Acquire)
             || pages.main.lock().unwrap().last.is_some()
         {
@@ -492,18 +492,18 @@ async fn desktop(window: WebviewWindow, action: String, data: Value) -> Result<V
     }
     #[cfg(target_os = "macos")]
     if window.label() == "main" {
-        if action == "interactive" {
+        if action == "ready" {
             if let Some(pages) = window.try_state::<PageRecovery>() {
-                pages.first_screen.store(true, Ordering::Release);
+                if !pages.recovery_armed.swap(true, Ordering::AcqRel) {
+                    let _ = window.eval(include_str!("recover-startup.js"));
+                }
             }
         }
         if std::env::var_os("KODDI_INTERNAL_TEST").is_some() {
             if matches!(action.as_str(), "ready" | "interactive") {
                 eprintln!("Dokky startup: main {action}");
-            } else if action == "frame" {
-                if let Some(flags) = data["startupFlags"].as_u64() {
-                    eprintln!("Dokky startup: WebKit state {flags}");
-                }
+            } else if action == "frame" && data["emptyRoot"] == true {
+                eprintln!("Dokky startup: recovering an empty WebKit document");
             }
         }
     }
