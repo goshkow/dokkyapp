@@ -310,7 +310,7 @@ struct PageRecovery {
     main: std::sync::Mutex<Recovery>,
     popup: std::sync::Mutex<Recovery>,
     #[cfg(target_os = "macos")]
-    main_connected: AtomicBool,
+    first_screen: AtomicBool,
 }
 
 impl PageRecovery {
@@ -328,16 +328,15 @@ fn page_url(origin: &str, role: &str) -> Url {
     format!("{origin}/ui/{query}").parse().unwrap()
 }
 
-// On relaunch WebKit can leave the initial navigation pending without a
-// process-termination callback. Recover at most once, before the window
-// controls connect. Never reload an established session or a login in progress.
+// The native controls can connect even if the application has not mounted.
+// Limit recovery to one stalled initial document, never a working session.
 #[cfg(target_os = "macos")]
 fn watch_first_navigation(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
-        thread::sleep(Duration::from_secs(15));
+        thread::sleep(Duration::from_secs(20));
         let pages = app.state::<PageRecovery>();
-        if pages.main_connected.load(Ordering::Acquire)
+        if pages.first_screen.load(Ordering::Acquire)
             || app.state::<Desktop>().closing.load(Ordering::Acquire)
             || pages.main.lock().unwrap().last.is_some()
         {
@@ -349,9 +348,7 @@ fn watch_first_navigation(app: &AppHandle) {
             if startup(&current) {
                 let _ = view.navigate(page_url(&state.origin, "main"));
             } else if trusted(&current, &state.origin) {
-                let _ = view.eval(
-                    "if (!window.koddiWindowBridge && !document.querySelector('#shell,#auth-login,#auth-retry')) location.reload();"
-                );
+                let _ = view.eval(include_str!("recover-startup.js"));
             }
         }
     });
@@ -494,12 +491,20 @@ async fn desktop(window: WebviewWindow, action: String, data: Value) -> Result<V
         return Err("Недоступно в меню".into());
     }
     #[cfg(target_os = "macos")]
-    if window.label() == "main" && matches!(action.as_str(), "ready" | "interactive") {
-        if let Some(pages) = window.try_state::<PageRecovery>() {
-            pages.main_connected.store(true, Ordering::Release);
+    if window.label() == "main" {
+        if action == "interactive" {
+            if let Some(pages) = window.try_state::<PageRecovery>() {
+                pages.first_screen.store(true, Ordering::Release);
+            }
         }
         if std::env::var_os("KODDI_INTERNAL_TEST").is_some() {
-            eprintln!("Dokky startup: main {action}");
+            if matches!(action.as_str(), "ready" | "interactive") {
+                eprintln!("Dokky startup: main {action}");
+            } else if action == "frame" {
+                if let Some(flags) = data["startupFlags"].as_u64() {
+                    eprintln!("Dokky startup: WebKit state {flags}");
+                }
+            }
         }
     }
     shell::dispatch(&window, &state, &action, data).map_err(|e| e.to_string())
