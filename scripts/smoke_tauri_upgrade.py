@@ -114,7 +114,15 @@ def check(package: Path, tmp: Path):
                 pid, wait = windows_window(profile)
             else:
                 pid = proc.pid
-            wait_ready(profile, pid, 45)
+            try:
+                wait_ready(profile, pid, 45 if windows else 75)
+            except AssertionError:
+                ready = profile / "updates/ready.json"
+                saved = profile / "ui-port"
+                same = saved.exists() and saved.read_text().strip() == str(previous_port)
+                print(f"Start {attempt + 1} stalled, exit={proc.poll()}, ready={ready.exists()}, "
+                      f"same_origin={same}, version={(profile / 'newest-version').exists()}", flush=True)
+                raise
             port = int((profile / "ui-port").read_text())
             print(f"Start {attempt + 1} interactive in {time.monotonic() - started:.2f}s", flush=True)
             if attempt:

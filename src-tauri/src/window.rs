@@ -309,6 +309,8 @@ impl Recovery {
 struct PageRecovery {
     main: std::sync::Mutex<Recovery>,
     popup: std::sync::Mutex<Recovery>,
+    #[cfg(target_os = "macos")]
+    main_connected: AtomicBool,
 }
 
 impl PageRecovery {
@@ -324,6 +326,35 @@ impl PageRecovery {
 fn page_url(origin: &str, role: &str) -> Url {
     let query = if role == "popup" { "?role=popup" } else { "" };
     format!("{origin}/ui/{query}").parse().unwrap()
+}
+
+// On relaunch WebKit can leave the initial navigation pending without a
+// process-termination callback. Recover at most once, before the window
+// controls connect. Never reload an established session or a login in progress.
+#[cfg(target_os = "macos")]
+fn watch_first_navigation(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(15));
+        let pages = app.state::<PageRecovery>();
+        if pages.main_connected.load(Ordering::Acquire)
+            || app.state::<Desktop>().closing.load(Ordering::Acquire)
+            || pages.main.lock().unwrap().last.is_some()
+        {
+            return;
+        }
+        if let Some(view) = app.get_webview_window("main") {
+            let Ok(current) = view.url() else { return };
+            let state = app.state::<Desktop>();
+            if startup(&current) {
+                let _ = view.navigate(page_url(&state.origin, "main"));
+            } else if trusted(&current, &state.origin) {
+                let _ = view.eval(
+                    "if (!window.koddiWindowBridge && !document.querySelector('#shell,#auth-login,#auth-retry')) location.reload();"
+                );
+            }
+        }
+    });
 }
 
 pub fn page_terminated(app: &AppHandle, role: &str) {
@@ -389,6 +420,10 @@ fn backend_event(app: &AppHandle, event: Event) {
     match event {
         Event::Ready => {
             app.manage(PageRecovery::default());
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("KODDI_INTERNAL_TEST").is_some() {
+                eprintln!("Dokky startup: API ready");
+            }
             for label in ["main", "popup"] {
                 if let Some(window) = app.get_webview_window(label) {
                     if window.navigate(page_url(&state.origin, label)).is_err() {
@@ -396,6 +431,8 @@ fn backend_event(app: &AppHandle, event: Event) {
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            watch_first_navigation(app);
             return;
         }
         Event::Activate => {
@@ -455,6 +492,15 @@ async fn desktop(window: WebviewWindow, action: String, data: Value) -> Result<V
         )
     {
         return Err("Недоступно в меню".into());
+    }
+    #[cfg(target_os = "macos")]
+    if window.label() == "main" && matches!(action.as_str(), "ready" | "interactive") {
+        if let Some(pages) = window.try_state::<PageRecovery>() {
+            pages.main_connected.store(true, Ordering::Release);
+        }
+        if std::env::var_os("KODDI_INTERNAL_TEST").is_some() {
+            eprintln!("Dokky startup: main {action}");
+        }
     }
     shell::dispatch(&window, &state, &action, data).map_err(|e| e.to_string())
 }

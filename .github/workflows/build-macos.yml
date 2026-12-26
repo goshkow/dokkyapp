@@ -90,12 +90,14 @@ jobs:
         run: cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
       - name: Кэш компилятора
+        if: matrix.arch == 'arm64'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: command -v ccache || brew install --force-bottle ccache || echo "::warning::Нет готового ccache для этой машины"
 
       # кэш компилятора (ccache через Nuitka): повторная сборка пересобирает только изменившиеся модули
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: nuitka
         with:
           path: ${{ runner.temp }}/nuitka-cache
           key: nuitka-macos-${{ matrix.arch }}-${{ hashFiles('pyproject.toml') }}-${{ github.sha }}
@@ -108,9 +110,16 @@ jobs:
           NUITKA_CACHE_DIR: ${{ runner.temp }}/nuitka-cache
           CCACHE_DIR: ${{ runner.temp }}/nuitka-cache/ccache
           DOKKY_SHELL: tauri
-        run: |
-          PYTHON="$(command -v python)" JOBS="$(sysctl -n hw.ncpu)" bash scripts/build_macos.sh dist_macos
-          python scripts/smoke_tauri_upgrade.py "dist_macos/Докки.app"
+        run: PYTHON="$(command -v python)" JOBS="$(sysctl -n hw.ncpu)" bash scripts/build_macos.sh dist_macos
+
+      - uses: actions/cache/save@v6
+        if: steps.nuitka.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/nuitka-cache
+          key: ${{ steps.nuitka.outputs.cache-primary-key }}
+
+      - name: Два запуска и проверка сохранения состояния WebKit
+        run: python scripts/smoke_tauri_upgrade.py "dist_macos/Докки.app"
 
       - name: DMG
         run: |
