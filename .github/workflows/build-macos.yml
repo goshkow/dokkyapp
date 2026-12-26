@@ -2,6 +2,10 @@ name: macOS arm64 и x86_64
 
 on:
   workflow_call:
+    inputs:
+      arch:
+        type: string
+        default: all
 
 permissions:
   contents: read
@@ -16,12 +20,8 @@ jobs:
       # архитектуры собираются независимо: падение одной не отменяет другую
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-latest
-            arch: arm64
-          - runner: macos-26-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ fromJSON(inputs.arch == 'arm64' && '["arm64"]' || inputs.arch == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-latest' || 'macos-26-intel' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
