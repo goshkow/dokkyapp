@@ -11,12 +11,14 @@ export XDG_DATA_HOME="$HOME/.local/share"
 mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
 export LIBGL_ALWAYS_SOFTWARE=1
 if [[ "${1:-}" == wayland ]]; then
-  # Never fall back to XWayland. Test the .deb without the build virtualenv.
-  unset DISPLAY
-  export GDK_BACKEND=wayland XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=dokky-ci
-  weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" --idle-time=0 \
+  # Xvfb gives the compositor a keyboard and pointer. The app only gets the
+  # Wayland socket. No XWayland, DISPLAY or build virtualenv in this test.
+  export WAYLAND_DISPLAY=dokky-ci
+  weston --backend=x11-backend.so --socket="$WAYLAND_DISPLAY" --idle-time=0 \
     --width=1600 --height=1000 --no-config >"$RUNNER_TEMP/weston.log" 2>&1 &
   wm=$!
+  unset DISPLAY
+  export GDK_BACKEND=wayland XDG_SESSION_TYPE=wayland
   trap 'kill "$wm" 2>/dev/null || true' EXIT
   for _ in {1..100}; do
     [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || break

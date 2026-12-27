@@ -223,7 +223,7 @@ fn build_view(
     let builder = builder.data_directory(session.profile.join("WebKitGTK"));
     let view = builder.build()?;
     #[cfg(target_os = "linux")]
-    crate::linux::install(&view, matches!(mode, "software" | "safe"))?;
+    crate::linux::install(&view)?;
     #[cfg(windows)]
     crate::windows::install(&view)?;
     if !popup {

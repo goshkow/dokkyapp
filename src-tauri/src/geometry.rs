@@ -13,7 +13,12 @@ struct Frame {
 }
 
 fn work(view: &WebviewWindow) -> Option<Frame> {
-    let m = view.current_monitor().ok()??;
+    let active = view.current_monitor().ok().flatten();
+    // A hidden Wayland window has no output yet and a compositor does not
+    // have to designate a primary display.
+    #[cfg(target_os = "linux")]
+    let active = active.or_else(|| view.available_monitors().ok()?.into_iter().next());
+    let m = active?;
     let scale = m.scale_factor();
     let pos = m.work_area().position.to_logical::<f64>(scale);
     let size = m.work_area().size.to_logical::<f64>(scale);
@@ -29,6 +34,9 @@ fn work(view: &WebviewWindow) -> Option<Frame> {
 fn frame(view: &WebviewWindow) -> tauri::Result<Frame> {
     let scale = view.scale_factor()?;
     let pos = view.inner_position()?.to_logical::<f64>(scale);
+    #[cfg(target_os = "linux")]
+    let size = crate::linux::content_size(view)?;
+    #[cfg(not(target_os = "linux"))]
     let size = view.inner_size()?.to_logical::<f64>(scale);
     Ok(Frame {
         x: pos.x,

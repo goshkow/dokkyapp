@@ -1,21 +1,49 @@
 use gtk::{gio, prelude::*, ButtonsType, FileChooserAction, MessageType, ResponseType};
 use std::path::PathBuf;
 use tauri::{Manager, WebviewWindow};
-use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+use webkit2gtk::WebViewExt;
 
-pub fn install(view: &WebviewWindow, software: bool) -> tauri::Result<()> {
+static ORIGINAL_GL: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+// Called before GTK and any worker threads start. Keep WebKit compositing
+// enabled and ask Mesa for a software context from the first frame.
+pub fn prepare_renderer() {
+    if std::env::args_os().any(|arg| arg == "--prefer-software") {
+        let _ = ORIGINAL_GL.set(std::env::var_os("LIBGL_ALWAYS_SOFTWARE"));
+        std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "true");
+    }
+}
+
+pub fn restore_child_renderer(command: &mut std::process::Command) {
+    if let Some(value) = ORIGINAL_GL.get() {
+        if let Some(previous) = value {
+            command.env("LIBGL_ALWAYS_SOFTWARE", previous);
+        } else {
+            command.env_remove("LIBGL_ALWAYS_SOFTWARE");
+        }
+    }
+}
+
+pub fn install(view: &WebviewWindow) -> tauri::Result<()> {
     let app = view.app_handle().clone();
     view.with_webview(move |platform| {
         let web = platform.inner();
-        if software {
-            if let Some(settings) = WebViewExt::settings(&web) {
-                settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
-            }
-        }
         web.connect_web_process_terminated(move |_, _| {
             crate::window::page_terminated(&app, "main");
         });
     })
+}
+
+// GTK's resize() takes content units. Tao's configure event can include the
+// client-side Wayland title bar and shadows, growing the window on every start.
+pub fn content_size(view: &WebviewWindow) -> tauri::Result<tauri::LogicalSize<f64>> {
+    let view = view.clone();
+    let fallback = view.inner_size()?.to_logical(view.scale_factor()?);
+    Ok(on_gtk(move || {
+        let (w, h) = view.gtk_window().ok()?.size();
+        (w > 0 && h > 0).then(|| tauri::LogicalSize::new(w as f64, h as f64))
+    })
+    .unwrap_or(fallback))
 }
 
 // An AppIndicator can be created even without a panel (e.g. stock GNOME).

@@ -76,6 +76,8 @@ fn command() -> io::Result<Command> {
 impl Backend {
     pub fn start() -> io::Result<Option<Connection>> {
         let mut cmd = command()?;
+        #[cfg(target_os = "linux")]
+        crate::linux::restore_child_renderer(&mut cmd);
         if std::env::args_os().any(|arg| arg == "--prefer-software") {
             cmd.arg("--prefer-software");
         }

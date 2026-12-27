@@ -114,6 +114,21 @@
     ? new Promise(resolve => addEventListener('koddi:app-ready', resolve, {once:true}))
     : null;
   document.addEventListener('DOMContentLoaded', () => {
+    // On the transition from the splash to loopback, WebKit can load
+    // the guard's text-only denial before it sends the Strict cookie.
+    // Retry once from the same origin. Never treat that reply as ready.
+    if (!splash && platform === 'linux' && document.contentType === 'text/plain' &&
+        !document.querySelector('#root')) {
+      try {
+        const key = 'dokky-loopback-retry';
+        const now = Date.now();
+        if (now - Number(sessionStorage.getItem(key)) > 10000) {
+          sessionStorage.setItem(key, String(now));
+          location.reload();
+          return;
+        }
+      } catch { /* The native watchdog still handles an empty document. */ }
+    }
     const script = document.createElement('script');
     script.src = splash ? '/desktop-window.js' : '/ui/desktop-window.js';
     if (!splash) script.onload = () => {

@@ -115,8 +115,8 @@ jobs:
         run: |
           sha256sum --check SHA256SUMS-linux.txt
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ./Dokky-*-Linux-amd64.deb weston python3-httpx dbus-x11
+          sudo apt-get install -y --no-install-recommends ./Dokky-*-Linux-amd64.deb weston python3-httpx dbus-x11 xvfb xauth
       - name: Проверка установленной Докки в Wayland
         run: |
-          dbus-run-session -- bash scripts/test_tauri_linux.sh wayland
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1700x1100x24' bash scripts/test_tauri_linux.sh wayland
           sudo apt-get remove -y dokky

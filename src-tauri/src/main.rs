@@ -16,6 +16,8 @@ mod window;
 mod windows;
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    linux::prepare_renderer();
     #[cfg(windows)]
     windows::wait_for_elevation();
     if let Err(error) = window::run() {
