@@ -5,39 +5,16 @@ import argparse
 import json
 import os
 import shutil
-import ssl
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "src-tauri" / "Cargo.toml"
+from freeze_sidecar import MANIFEST, ROOT, backend, run
 
 
-def run(*args):
-    subprocess.run(args, cwd=ROOT, check=True)
-
-
-def backend(stage: Path) -> Path:
-    run(sys.executable, "scripts/fetch_agent_desktop.py")
-    # Some Python distributions load a separate distrust list relative to ssl.py
-    # on every SSLContext construction, even when httpx supplies certifi's roots.
-    distrust = Path(ssl.__file__).with_name("codex-rejected-cas.pem")
-    ssl_data = ["--add-data", f"{distrust}:."] if distrust.is_file() else []
-    run(sys.executable, "-m", "PyInstaller", "--onedir", "--contents-directory", ".",
-        "--workpath", stage / "work", "--distpath", stage / "dist", "--specpath", stage,
-        "--name", "dokky-backend", "--paths", ROOT / "backend", "--console",
-        "--exclude-module", "PySide6", "--exclude-module", "pytest",
-        "--exclude-module", "numpy", "--exclude-module", "tkinter",
-        "--collect-submodules", "koddi", "--collect-all", "pi_heif",
-        "--collect-data", "certifi", *ssl_data, "--collect-submodules", "uvicorn",
-        "--collect-all", "playwright", "backend/koddi/desktop/sidecar.py")
-    app = stage / "dist" / "dokky-backend"
-    for folder in ("prompts", "locales", "koddi/computer_use/native", "koddi/codeintel/native",
-                   "koddi/licenses", "koddi/desktop/web-next", "koddi/storage/migrations"):
-        src = ROOT / "backend" / folder if folder.startswith("koddi/") else ROOT / folder
-        shutil.copytree(src, app / folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+def build_windows_backend(stage: Path) -> Path:
+    app = backend(stage)
     fx = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319"
     run(fx / "csc.exe", "/nologo", "/codepage:65001", "/optimize+",
         f"/out:{app / 'koddi/computer_use/native/DokkyWindow.exe'}",
@@ -56,7 +33,7 @@ def main():
     output = ROOT / "dist_tauri"
     output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output, prefix="stage-") as work:
-        app = backend(Path(work))
+        app = build_windows_backend(Path(work))
         run("cargo", "build", "--locked", "--release", "--features", "custom-protocol", "--manifest-path", MANIFEST)
         meta = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps",
                                         "--manifest-path", MANIFEST], cwd=ROOT)

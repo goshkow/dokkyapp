@@ -4,15 +4,28 @@ from koddi.tools.read_tools import RESEARCH_TOOLS
 
 import json
 import os
+import sys
 from collections.abc import Collection
 
 # команда для терминала целиком помещается в подтверждение, в том числе на телефоне (16 КБ на событие)
 COMMAND_BYTES = 8 * 1024
 
 
+if sys.platform == "linux":
+    COMPUTER_STATUS = "Check agent-desktop and AT-SPI availability without capturing the desktop or changing permissions."
+    COMPUTER_SCOPE = (
+        "Linux only supports overview (status, list-apps, list-windows, list-displays, guide) and explicitly approved "
+        "whole-screen work. Background access to a single window is unavailable. Never fill secrets. "
+        "Wayland may limit capture and input. Only the user may answer system permission prompts."
+    )
+else:
+    COMPUTER_STATUS = "Check agent-desktop availability and OS permissions (macOS Accessibility, Screen Recording) without capturing the desktop or requesting permissions. If a permission is missing, ask the user to enable it in System Settings - Privacy and Security."
+    COMPUTER_SCOPE = "Prefer native-windows -> native-view(app, window_id) to request access once per window per turn (includes sharing views with the model, clicks and fills) -> native-click or native-fill (empty plain field only, text up to 120 chars) with app and NEW one-use window_id from view, x/y normalized 0..999 from top left. Verify with a new view using the original window ID. Do not separately ask for each action. Never fill secrets. On macOS native-open(app=bundle id) requests background launch and access if only one window is returned."
+
+
 TOOL_DEFINITIONS: list[dict] = [
-    ("computer.status", "Check agent-desktop availability and OS permissions (macOS Accessibility, Screen Recording) without capturing the desktop or requesting permissions. If a permission is missing, ask the user to enable it in System Settings - Privacy and Security.", {}),
-    ("computer.use", "Prefer native-windows -> native-view(app, window_id) to request access once per window per turn (includes sharing views with the model, clicks and fills) -> native-click or native-fill (empty plain field only, text up to 120 chars) with app and NEW one-use window_id from view, x/y normalized 0..999 from top left. Verify with a new view using the original window ID. Do not separately ask for each action. Never fill secrets. On macOS native-open(app=bundle id) requests background launch and access if only one window is returned. Never switch to the desktop for background work. For explicit whole-screen work only: request native-screen (until end of turn, max 5 min, revoked by native window commands), then screen-view to share the desktop, or use the following adapter. Before first use call command=guide (usage rules for the snapshot/ref loop and this OS). Loop: snapshot app (or window_id from list-windows) -> act on a ref like @abc:e3 -> snapshot again; refs expire when the UI changes. command: guide, status, list-apps, list-windows, list-displays, snapshot, find, get, is, screenshot, list-surfaces, click, double-click, right-click, type, set-value, clear, focus, select, toggle, check, uncheck, expand, collapse, scroll, scroll-to, press, hover, drag, mouse-click, mouse-move, mouse-wheel, launch, close-app, focus-window, resize-window, move-window, minimize, maximize, restore, wait, clipboard-get, clipboard-set, list-notifications, batch. Fields: app, ref, text (type, clipboard-set), value (set-value, select, get/is property), combo (press, e.g. cmd+c), window_id, query/role/name (find), direction/amount (scroll), x/y, to_ref (drag target), headed (physical input), options (extra flags allowed for that command, e.g. max_depth, interactive_only, timeout_ms), items (batch: up to 64 ref actions as {command,ref,...}, no text commands, no nesting). On failure read error_code and hint. Legacy screenshot only saves a private attachment. Never use it to send messages, publish, pay or delete without explicit user authorization.", {"command":"string", "app":"string", "ref":"string", "text":"string", "combo":"string", "window_id":"string", "query":"string", "role":"string", "name":"string", "direction":"string", "amount":"integer", "x":"integer", "y":"integer", "to_ref":"string", "value":"string", "headed":"boolean", "options":"object", "items":"array"}),
+    ("computer.status", COMPUTER_STATUS, {}),
+    ("computer.use", COMPUTER_SCOPE + " Never switch to the desktop for background work. For explicit whole-screen work only: request native-screen (until end of turn, max 5 min, revoked by native window commands), then screen-view to share the desktop, or use the following adapter. Before first use call command=guide (usage rules for the snapshot/ref loop and this OS). Loop: snapshot app (or window_id from list-windows) -> act on a ref like @abc:e3 -> snapshot again; refs expire when the UI changes. command: guide, status, list-apps, list-windows, list-displays, snapshot, find, get, is, screenshot, list-surfaces, click, double-click, right-click, type, set-value, clear, focus, select, toggle, check, uncheck, expand, collapse, scroll, scroll-to, press, hover, drag, mouse-click, mouse-move, mouse-wheel, launch, close-app, focus-window, resize-window, move-window, minimize, maximize, restore, wait, clipboard-get, clipboard-set, list-notifications, batch. Fields: app, ref, text (type, clipboard-set), value (set-value, select, get/is property), combo (press, e.g. cmd+c), window_id, query/role/name (find), direction/amount (scroll), x/y, to_ref (drag target), headed (physical input), options (extra flags allowed for that command, e.g. max_depth, interactive_only, timeout_ms), items (batch: up to 64 ref actions as {command,ref,...}, no text commands, no nesting). On failure read error_code and hint. Legacy screenshot only saves a private attachment. Never use it to send messages, publish, pay or delete without explicit user authorization.", {"command":"string", "app":"string", "ref":"string", "text":"string", "combo":"string", "window_id":"string", "query":"string", "role":"string", "name":"string", "direction":"string", "amount":"integer", "x":"integer", "y":"integer", "to_ref":"string", "value":"string", "headed":"boolean", "options":"object", "items":"array"}),
     (
         "project.map",
         "Read the always-updated project map instead of listing folders or opening many files: folders, files with "
@@ -507,16 +520,19 @@ def _schema(name: str, description: str, params: dict[str, str]) -> dict:
     if name == "attachment.view":
         properties["attachment_ids"] = {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "integer"}}
     if name == "computer.use":
-        from koddi.computer_use.service import COMMAND_NAMES, DIRECTIONS, REF_RE, WINDOW_RE
+        from koddi.computer_use import windows
+        from koddi.computer_use.service import COMMAND_NAMES, DIRECTIONS, REF_RE, WINDOW_ID_LIMIT, WINDOW_RE
 
         optional.update(set(params) - {"command"})
-        properties["command"]["enum"] = list(COMMAND_NAMES)
+        properties["command"]["enum"] = [
+            cmd for cmd in COMMAND_NAMES if sys.platform != "linux" or cmd not in windows.COMMANDS
+        ]
         properties["text"]["maxLength"] = 10000
         for key in ("app", "combo", "query", "role", "name", "value"):
             properties[key]["maxLength"] = 500
         for key in ("ref", "to_ref"):
             properties[key].update(pattern=REF_RE.pattern, maxLength=100)
-        properties["window_id"].update(pattern=WINDOW_RE.pattern, maxLength=64)
+        properties["window_id"].update(pattern=WINDOW_RE.pattern, maxLength=WINDOW_ID_LIMIT)
         properties["direction"]["enum"] = sorted(DIRECTIONS)
         properties["amount"].update(minimum=0, maximum=60000)
         for key in ("x", "y"):

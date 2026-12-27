@@ -9,6 +9,7 @@ import os
 import secrets
 import ssl
 import sys
+import tempfile
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -63,13 +64,26 @@ class DokkyError(RuntimeError):
                 pass
 
 
+def _linux_key(*, create: bool) -> bytes:
+    from koddi.dokky import keychain
+
+    try:
+        return keychain.linux_key(data_dir(), create=create)
+    except keychain.KeychainUnavailable as exc:
+        raise DokkyError(
+            "Включите и разблокируйте хранилище паролей Linux (Secret Service), затем повторите вход",
+            503, "credentials_unavailable",
+        ) from exc
+
+
 def dpapi(value: bytes, *, decrypt: bool = False) -> bytes:
-    """Защита токенов: DPAPI на Windows, ключ в файле 0600 на macOS."""
-    if sys.platform == "darwin":
+    """Защита токенов через DPAPI на Windows или AES-GCM на macOS и Linux."""
+    if sys.platform in {"darwin", "linux"}:
         from koddi.dokky import keychain
 
+        key = _linux_key(create=not decrypt) if sys.platform == "linux" else None
         try:
-            return keychain.unseal(value) if decrypt else keychain.seal(value)
+            return keychain.unseal(value, key=key) if decrypt else keychain.seal(value, key=key)
         except keychain.KeychainUnavailable as exc:
             raise DokkyError(
                 "Нет доступа к ключу сессии. Войдите снова", 503, "credentials_unavailable"
@@ -79,7 +93,7 @@ def dpapi(value: bytes, *, decrypt: bool = False) -> bytes:
                 "Не удалось открыть защищённую сессию. Войдите снова", 401, "invalid_token"
             ) from exc
     if os.name != "nt":
-        raise DokkyError("Защищённое хранилище этой версии требует Windows или macOS", 503)
+        raise DokkyError("Защищённое хранилище недоступно на этой платформе", 503)
 
     class Blob(ctypes.Structure):
         _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
@@ -139,12 +153,18 @@ class CredentialStore:
             return {}
 
     def save(self, value: dict):
-        path = self.path.with_name("session-" + secrets.token_hex(8) + ".tmp")
+        target = self.path
+        encrypted = dpapi(json.dumps(value).encode())
+        fd, path = tempfile.mkstemp(prefix="session-", suffix=".tmp", dir=target.parent)
         try:
-            path.write_bytes(dpapi(json.dumps(value).encode()))
-            path.replace(self.path)
+            with os.fdopen(fd, "wb") as file:
+                file.write(encrypted)
+            os.replace(path, target)
         finally:
-            path.unlink(missing_ok=True)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
 
     def clear(self):
         self.path.unlink(missing_ok=True)
@@ -294,6 +314,10 @@ class DokkyClient:
             "prompt": "select_account",
         }
         try:
+            if sys.platform == "linux" and isinstance(self.store, CredentialStore):
+                # Не открываем браузер и не меняем аккаунт, если вход невозможно сохранить.
+                await asyncio.to_thread(_linux_key, create=True)
+                self._check_attempt(attempt)
             async with self.http() as client:
                 response = await client.post(ORIGIN + "/oauth/par", data=form, timeout=15)
         except (httpx.HTTPError, DokkyError) as exc:

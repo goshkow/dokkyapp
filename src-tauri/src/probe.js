@@ -9,7 +9,7 @@
       await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, {once:true}));
     }
     const root = document.documentElement;
-    const platform = root.classList.contains('platform-mac') ? 'mac' : 'win';
+    const platform = ['mac', 'linux', 'win'].find(os => root.classList.contains('platform-' + os));
     for (let i = 0; i < 250; i++) {
       if (root.dataset.windowControls === 'ready' && window.koddiWindowBridge &&
           (popup ? window.koddiRelayIn : document.querySelector('#composer'))) break;

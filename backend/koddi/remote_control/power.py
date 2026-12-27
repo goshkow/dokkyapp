@@ -3,6 +3,7 @@
 Запрещается только сон по бездействию: экран гаснет, закрытие крышки и ручной сон работают как обычно.
 macOS - дочерний `caffeinate -i -w <pid>` (умирает вместе с приложением, виден в `pmset -g assertions`);
 Windows - `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` из отдельного потока (`powercfg /requests`).
+Linux - блокировка idle в logind, когда её учитывает окружение рабочего стола.
 """
 
 from __future__ import annotations
@@ -24,12 +25,15 @@ class SleepGuard:
     def __init__(self) -> None:
         self._process: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
+        self._idle_lock = None
         self._release = threading.Event()
         self._lock = threading.Lock()
 
     @property
     def active(self) -> bool:
         with self._lock:
+            if self._idle_lock is not None:
+                return True
             if self._process is not None:
                 return self._process.poll() is None
             return self._thread is not None and self._thread.is_alive()
@@ -55,6 +59,14 @@ class SleepGuard:
                 except OSError as exc:
                     self._process = None
                     log_event("WARNING", "remote.power.hold", type(exc).__name__, {})
+            elif sys.platform == "linux":
+                from koddi import linux_desktop
+
+                if self._idle_lock is None:
+                    try:
+                        self._idle_lock = linux_desktop.inhibit_idle()
+                    except OSError as exc:
+                        log_event("WARNING", "remote.power.hold", type(exc).__name__, {})
             elif os.name == "nt":
                 self._release.clear()
                 self._thread = threading.Thread(target=self._windows, name="dokky-keep-awake", daemon=True)
@@ -64,7 +76,10 @@ class SleepGuard:
         with self._lock:
             process, self._process = self._process, None
             thread, self._thread = self._thread, None
+            idle_lock, self._idle_lock = self._idle_lock, None
             self._release.set()
+        if idle_lock is not None:
+            idle_lock.close()
         if process is not None and process.poll() is None:
             process.terminate()
             try:
@@ -104,6 +119,10 @@ def power_source() -> str:
                 value = "ac"
             elif re.search(r"'Battery Power'", output):
                 value = "battery"
+        elif sys.platform == "linux":
+            from koddi import linux_desktop
+
+            value = linux_desktop.power_source()
         elif os.name == "nt":
             import ctypes
 

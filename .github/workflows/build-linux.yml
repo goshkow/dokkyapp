@@ -1,0 +1,100 @@
+name: Linux x86_64
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "thin"
+      PIP_PREFER_BINARY: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/cache/restore@v6
+        id: rust
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target/release
+          key: linux-ubuntu24-${{ hashFiles('src-tauri/Cargo.lock','src-tauri/Cargo.toml') }}
+      - name: Подготовка Ubuntu и WebKitGTK
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev \
+            libgtk-3-dev libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+            desktop-file-utils gnome-keyring dbus-x11 xvfb xauth openbox imagemagick xdg-utils at-spi2-core
+          python -m pip install -e ".[dev,tauri-linux]"
+          python -m playwright install chromium-headless-shell
+      - name: Интерфейс и тесты React
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          npm test -- --maxWorkers=3
+      - name: Проверка Python и системной связки ключей
+        run: |
+          python -m ruff check backend tests scripts
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/test_tauri_linux.sh tests
+      - name: Сборка оболочки и тесты Rust
+        run: |
+          cargo test --release --locked --features custom-protocol --manifest-path src-tauri/Cargo.toml
+          cargo build --release --locked --features custom-protocol --manifest-path src-tauri/Cargo.toml
+      - uses: actions/cache/save@v6
+        if: steps.rust.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target/release
+          key: ${{ steps.rust.outputs.cache-primary-key }}
+      - name: Сборка deb
+        run: python scripts/build_tauri_linux.py
+      - name: Установка в систему и проверка состава
+        working-directory: dist_linux
+        run: |
+          sha256sum --check SHA256SUMS-linux.txt
+          sudo apt-get install -y --no-install-recommends ./Dokky-*-Linux-amd64.deb
+          dpkg-query -W dokky
+          desktop-file-validate /usr/share/applications/com.goshkow.dokky.desktop
+          test "$(readlink -f /usr/bin/dokky)" = /opt/dokky/DokkyApp
+          for file in /opt/dokky/{DokkyApp,dokky-backend,koddi/computer_use/native/agent-desktop/agent-desktop}; do
+            test -x "$file"
+            if ldd "$file" | grep 'not found'; then exit 1; fi
+          done
+      - name: Два запуска установленной Докки и проверка браузера
+        run: |
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/test_tauri_linux.sh installed
+          sudo apt-get remove -y dokky
+          test ! -e /usr/bin/dokky
+          test ! -e /opt/dokky/DokkyApp
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dokky-linux-amd64
+          path: |
+            dist_linux/*.deb
+            dist_linux/SHA256SUMS-linux.txt
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dokky-linux-window
+          path: ${{ runner.temp }}/dokky-linux.png
+          if-no-files-found: error

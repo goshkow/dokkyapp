@@ -905,6 +905,8 @@ def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int |
         if command in READ_COMMANDS:
             return Decision("allow", "computer overview")
         if command == "native-screen" and not screen_requests_enabled():
+            if sys.platform == "linux":
+                return Decision("block", "Запросы на управление экраном выключены в настройках")
             return Decision("block", "Доступно отдельное окно. Запросы на управление экраном выключены в настройках")
         if command == "native-open":
             return Decision("ask", "Запуск приложения и управление его единственным окном до конца хода")
@@ -916,6 +918,9 @@ def decide(tool_name: str, args: dict, workspace: Path | None, project_id: int |
             return Decision("ask", "Управление выбранным окном и передача снимков модели до конца хода")
         if command in {"native-view", "native-click", "native-fill"}:
             return Decision("block", "Окно или кадр устарели. Начните с native-windows")
+        if sys.platform == "linux":
+            return Decision("block", "Для всего экрана нужно отдельное разрешение native-screen. "
+                            "Если запрошена фоновая работа, остановитесь.")
         return Decision("block", "Для всего экрана нужно отдельное разрешение native-screen. "
                         "Для фоновой работы используйте native-windows.")
     if tool_name.startswith("browser."):

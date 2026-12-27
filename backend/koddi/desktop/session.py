@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import sys
 import threading
 import time
@@ -12,13 +13,33 @@ from koddi.config import data_dir, is_packaged_build, launcher_path
 
 
 def activation_name():
-    return "koddi-" + hashlib.sha256(str(data_dir().resolve()).lower().encode()).hexdigest()[:24]
+    profile = str(data_dir().resolve())
+    if sys.platform != "linux":
+        return "koddi-" + hashlib.sha256(profile.lower().encode()).hexdigest()[:24]
+
+    # У Linux регистр в пути важен. Один приватный сокет на профиль.
+    name = "dokky-" + hashlib.sha256(os.fsencode(profile)).hexdigest()[:24]
+    runtime = Path(os.getenv("XDG_RUNTIME_DIR", ""))
+    if runtime.is_absolute() and len(os.fsencode(runtime / name)) < 108 and _private_dir(runtime):
+        return str(runtime / name)
+    runtime = Path("/tmp") / f"dokky-{os.getuid()}"
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    if not _private_dir(runtime):
+        raise PermissionError("Не удалось открыть личную папку для сокета Докки")
+    return str(runtime / name)
+
+
+def _private_dir(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
 
 
 def _activate_or_clean_socket(path: Path) -> bool:
     """Activate a live server. Unlink only this user's abandoned socket."""
     import socket
-    import stat
 
     try:
         before = path.lstat()

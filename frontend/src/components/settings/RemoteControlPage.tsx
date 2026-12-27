@@ -1,6 +1,7 @@
 import { ExternalLink, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { openExternal } from '../../lib/external';
+import { isLinux } from '../../lib/platform';
 import { useData } from '../../state/data';
 import { guarded } from '../../state/overlay';
 import { loadRemote, reconnectRemote, saveRemote, stateText, useRemote, type PreventSleep } from '../../state/remoteControl';
@@ -68,7 +69,9 @@ export function RemoteControlPage({ say }: { say: Say }) {
       <Section title="Сон компьютера">
         <Pick
           title="Не давать компьютеру засыпать"
-          detail={`Пока компьютер спит, телефон его не видит и ход останавливается.${status.prevent_sleep_active ? ' Сейчас компьютер не уснёт.' : ''} Закрытая крышка ноутбука всё равно усыпляет его.`}
+          detail={isLinux()
+            ? `Предотвращение сна при бездействии зависит от systemd и рабочего стола.${status.prevent_sleep_active ? ' Запрос на предотвращение сна активен.' : ''} Закрытие крышки может усыпить ноутбук.`
+            : `Пока компьютер спит, телефон его не видит и ход останавливается.${status.prevent_sleep_active ? ' Сейчас компьютер не уснёт.' : ''} Закрытая крышка ноутбука всё равно усыпляет его.`}
           options={SLEEP}
           value={status.prevent_sleep}
           save={(prevent_sleep) => saveRemote({ prevent_sleep })}

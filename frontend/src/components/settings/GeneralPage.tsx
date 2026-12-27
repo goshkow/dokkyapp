@@ -4,7 +4,7 @@ import hljs from 'highlight.js/lib/common';
 import { Pick, PictureChoice, Row, Section, Segmented, Toggle, type Say } from './parts';
 import { glassActive, glassCapable, setGlassEnabled } from '../../lib/glass';
 import { hasWindowBridge } from '../../lib/bridge';
-import { isMac, osName } from '../../lib/platform';
+import { isLinux, isMac, osName } from '../../lib/platform';
 import { codeFontStack, installedCodeFonts, SYSTEM_CODE_FONT } from '../../lib/codeFonts';
 
 export const saveKey = <K extends keyof AppSettings>(key: K, convert: (value: never) => AppSettings[K] = (value) => value as AppSettings[K]) =>
@@ -91,14 +91,16 @@ export function GeneralPage({ say }: { say: Say }) {
         <Section title="Уведомления">
           <Toggle
             title="Когда агент закончил или спрашивает"
-            detail={isMac() ? 'Уведомление macOS и число на значке в Dock, пока окно Докки в фоне.' : 'Уведомление Windows и мигание на панели задач, пока окно Докки в фоне.'}
+            detail={isLinux() ? 'Системное уведомление, пока окно Докки в фоне.'
+              : isMac() ? 'Уведомление macOS и число на значке в Dock, пока окно Докки в фоне.' : 'Уведомление Windows и мигание на панели задач, пока окно Докки в фоне.'}
             checked={settings.agent_notifications !== false}
             save={saveKey('agent_notifications')}
             say={say}
           />
           <Toggle
             title="Закрывать в трей"
-            detail={isMac() ? 'Закрытие окна прячет Докки в строку меню, агент продолжает работу. Выход - «Завершить Докки» в её меню или ⌘Q.' : 'Закрытие окна прячет Докки в трей, агент продолжает работу. Выход - «Завершить Докки» в меню значка.'}
+            detail={isLinux() ? 'Если рабочий стол поддерживает значки в трее, Докки продолжит работу после закрытия окна. Для выхода выберите «Завершить Докки» в меню значка.'
+              : isMac() ? 'Закрытие окна прячет Докки в строку меню, агент продолжает работу. Выход - «Завершить Докки» в её меню или ⌘Q.' : 'Закрытие окна прячет Докки в трей, агент продолжает работу. Выход - «Завершить Докки» в меню значка.'}
             checked={settings.close_to_tray !== false}
             save={saveKey('close_to_tray')}
             say={say}

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Dokky
+Name[ru]=Докки
+Comment=Chat and software development with Dokky
+Comment[ru]=Чат и разработка с Докки
+Exec=/usr/bin/dokky %u
+TryExec=/usr/bin/dokky
+Icon=com.goshkow.dokky
+Categories=Development;
+MimeType=x-scheme-handler/koddi;
+Terminal=false
+StartupNotify=true

@@ -48,7 +48,9 @@ PROPERTIES = {
 }
 
 REF_RE = re.compile(r"^@([A-Za-z0-9_-]{1,64}):e\d{1,9}$")
-WINDOW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+# AT-SPI включает в идентификатор окна и имя сервиса, и путь к объекту.
+WINDOW_ID_LIMIT = 512 if sys.platform == "linux" else 64
+WINDOW_RE = re.compile(rf"^[A-Za-z0-9][A-Za-z0-9_.:-]{{0,{WINDOW_ID_LIMIT - 1}}}$")
 XY_RE = re.compile(r"^-?\d{1,6},-?\d{1,6}$")
 
 
@@ -304,7 +306,7 @@ def _checked_field(name: str, value):
             raise ValueError(f"{name}: ссылка вида @snapshot:eN из snapshot или find")
         return value
     if name == "window_id":
-        if not isinstance(value, str) or not WINDOW_RE.match(value):
+        if not isinstance(value, str) or not WINDOW_RE.fullmatch(value):
             raise ValueError("window_id: идентификатор из list-windows")
         return value
     if name == "direction":
@@ -489,8 +491,8 @@ def build_invocation(args: dict) -> Invocation:
 
 
 def binary_path() -> Path:
-    if sys.platform not in {"darwin", "win32"}:
-        raise ValueError("Computer Use пока поддерживает macOS и Windows")
+    if sys.platform not in {"darwin", "win32", "linux"}:
+        raise ValueError("Computer Use поддерживает macOS, Windows и Linux")
     name = "agent-desktop.exe" if sys.platform == "win32" else "agent-desktop"
     base = (
         app_dir() / "koddi" / "computer_use" / "native" / "agent-desktop"
@@ -569,6 +571,8 @@ def run_process(
     if len(encoded) > MAX_STDIN_BYTES:
         raise ValueError("Слишком большой текст")
     if native:
+        if sys.platform == "linux":
+            raise ValueError("Управление отдельным окном в Linux недоступно. Если запрошена фоновая работа, остановитесь.")
         base = app_dir() / "koddi" / "computer_use" / "native" if is_packaged_build() else NATIVE
         helper = base / ("DokkyWindow.exe" if sys.platform == "win32" else "DokkyWindow")
         if not helper.is_file() or helper.is_symlink():
@@ -901,7 +905,7 @@ def _is_admin() -> bool | None:
 def status() -> dict:
     result = {
         "enabled": consent_enabled(),
-        "default_scope": "window",
+        "default_scope": "overview" if sys.platform == "linux" else "window",
         "screen_requests": screen_requests_enabled(),
         "platform": sys.platform,
         "vision_transport": "not_confirmed",
@@ -930,10 +934,11 @@ def status() -> dict:
                 accessibility=states.get("accessibility") == "granted",
                 screen_capture=states.get("screen_recording") == "granted",
             )
-            # на Windows системных разрешений нет: годна сама доступность agent-desktop
-            result["ok"] = (
-                sys.platform == "win32" or (result["accessibility"] and result["screen_capture"])
-            )
+            # В Linux проверяется шина AT-SPI. Портал Wayland может отдельно запросить снимок.
+            if sys.platform == "linux":
+                result["ok"] = result["accessibility"]
+            else:
+                result["ok"] = sys.platform == "win32" or (result["accessibility"] and result["screen_capture"])
         elif not reply.get("ok"):
             result["error"] = str((reply.get("error") or {}).get("message", ""))[:300]
     if sys.platform == "darwin":
@@ -1078,6 +1083,8 @@ class ComputerSession:
                     self._close_desktop(chat_id)
                     return windows.execute(self, chat_id, args, approved=approved)
                 if invocation.command not in READ_COMMANDS and not self._has_screen():
+                    if sys.platform == "linux":
+                        raise ValueError("Нужно отдельное разрешение native-screen. Если запрошена фоновая работа, остановитесь.")
                     raise ValueError("Доступно только отдельное окно (native-windows). Для всего экрана нужно отдельное "
                                      "разрешение native-screen. Если запрошена фоновая работа, остановитесь.")
 
@@ -1134,6 +1141,9 @@ class ComputerSession:
             message = str(error.get("message") or "")[:500]
             result = {"ok": False, "command": command, "error_code": code, "error": message}
             hint = ERROR_HINTS.get(code)
+            if sys.platform == "linux" and code in {"PERM_DENIED", "PLATFORM_NOT_SUPPORTED"}:
+                hint = ("Проверьте доступность AT-SPI через status. Ограничения рабочего стола и запросы "
+                        "портала в Linux нельзя обходить. Если нужен ответ пользователя, остановитесь.")
             if sys.platform == "win32" and (
                 ELEVATION_RE.search(message) or ELEVATION_RE.search(str(error.get("suggestion") or ""))
             ):

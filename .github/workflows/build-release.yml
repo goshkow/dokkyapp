@@ -7,7 +7,7 @@ on:
         description: "Платформы для сборки без публикации"
         required: true
         type: choice
-        options: [all, windows, macos, macos-arm64, macos-intel, macos-arm64-15]
+        options: [all, windows, macos, macos-arm64, macos-intel, macos-arm64-15, linux]
         default: all
 
 permissions:
@@ -21,8 +21,11 @@ jobs:
       WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
       WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
   macos:
-    if: inputs.platform != 'windows'
+    if: startsWith(inputs.platform, 'macos') || inputs.platform == 'all'
     uses: ./.github/workflows/build-macos.yml
     with:
       arch: ${{ startsWith(inputs.platform, 'macos-arm64') && 'arm64' || inputs.platform == 'macos-intel' && 'x86_64' || 'all' }}
       sequoia: ${{ inputs.platform == 'macos-arm64-15' }}
+  linux:
+    if: inputs.platform == 'linux' || inputs.platform == 'all'
+    uses: ./.github/workflows/build-linux.yml

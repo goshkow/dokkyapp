@@ -50,6 +50,8 @@ def runs_code(target: Path) -> bool:
     """Всё, что не документ и не обычная папка: программы, скрипты, ярлыки и неизвестные типы."""
     if target.is_dir():
         return target.suffix.lower() == ".app"
+    if sys.platform == "linux" and os.access(target, os.X_OK):
+        return True
     return target.suffix.lower() not in DOCUMENTS
 
 
@@ -91,8 +93,26 @@ def open_target(root: Path | None, path: str, action: str, confirmed: bool = Fal
                 subprocess.Popen(f'"{windows / "explorer.exe"}" /select,"{name}"')
             else:
                 os.startfile(name, cwd=str(target.parent))
+        elif sys.platform == "linux":
+            from koddi import linux_desktop
+
+            if action == "choose":
+                try:
+                    linux_desktop.choose_application(target)
+                except OSError as exc:
+                    raise HTTPException(409, "Не удалось открыть выбор программы. Проверьте xdg-desktop-portal") from exc
+            else:
+                if action == "reveal":
+                    try:
+                        linux_desktop.reveal(target)
+                        return {"ok": True}
+                    except OSError:
+                        # Лёгкие файловые менеджеры могут не предоставлять FileManager1.
+                        name = str(target.parent)
+                subprocess.Popen(["/usr/bin/xdg-open", name], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            raise HTTPException(409, "Открытие доступно на macOS и Windows")
+            raise HTTPException(409, "Открытие недоступно в этой системе")
     except OSError as exc:
         raise HTTPException(409, "Не удалось открыть объект") from exc
     return {"ok": True}

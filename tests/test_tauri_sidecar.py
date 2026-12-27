@@ -162,7 +162,7 @@ def test_sidecar_session_and_parent_disconnect(tmp_path):
         timer.start()
         try:
             msg = json.loads(child.stdout.readline())
-            assert msg["renderer"] == ("software" if os.name == "nt" else "gpu")
+            assert msg["renderer"] == ("software" if sys.platform in {"win32", "linux"} else "gpu")
             assert json.loads(child.stdout.readline()) == {"action": "ready"}
             marker = tmp_path / "render-starting"
             previous = marker.read_bytes() if marker.exists() else None

@@ -474,7 +474,8 @@ class RemoteControl:
         self.power = await asyncio.to_thread(power.power_source)
         busy = bool(agent_runs.active_ids())
         want = self._enabled and mode != "off" and not self.sleeping and (busy or (mode == "on_ac" and self.power == "ac"))
-        held = self.guard.hold(want)
+        # logind в Linux отвечает по D-Bus, вызов не должен задерживать цикл API.
+        held = await asyncio.to_thread(self.guard.hold, want) if sys.platform == "linux" else self.guard.hold(want)
         return {
             "prevent_sleep_enabled": mode != "off",
             "prevent_sleep_active": held,

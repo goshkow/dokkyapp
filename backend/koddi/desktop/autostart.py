@@ -1,4 +1,4 @@
-"""Запуск Докки при входе: значение в HKCU\\...\\Run на Windows, LaunchAgent на macOS; без прав администратора."""
+"""Запуск при входе пользователя через HKCU, LaunchAgent или XDG Autostart."""
 
 from __future__ import annotations
 
@@ -8,11 +8,12 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from koddi.config import launcher_path
+from koddi.config import is_packaged_build, launcher_path, xdg_home
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 VALUE = "DokkyApp"
 LAUNCH_LABEL = "com.goshkow.dokky"
+LINUX_LAUNCHER = Path("/usr/bin/dokky")
 
 
 def _executable() -> Path | None:
@@ -44,13 +45,28 @@ def _launch_agent() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{LAUNCH_LABEL}.plist"
 
 
+def _xdg_entry() -> Path:
+    return xdg_home("XDG_CONFIG_HOME", ".config") / "autostart" / f"{LAUNCH_LABEL}.desktop"
+
+
+def _xdg_content() -> str:
+    return f"[Desktop Entry]\nType=Application\nName=Dokky\nExec={LINUX_LAUNCHER}\nTryExec={LINUX_LAUNCHER}\n"
+
+
 def available() -> bool:
+    if sys.platform == "linux":
+        return is_packaged_build() and LINUX_LAUNCHER.is_file() and os.access(LINUX_LAUNCHER, os.X_OK)
     if sys.platform == "darwin":
         return _mac_bundle() is not None
     return os.name == "nt" and _executable() is not None
 
 
 def enabled() -> bool:
+    if sys.platform == "linux":
+        try:
+            return available() and _xdg_entry().read_text(encoding="utf-8") == _xdg_content()
+        except (OSError, UnicodeError):
+            return False
     if sys.platform == "darwin":
         bundle = _mac_bundle()
         try:
@@ -88,6 +104,18 @@ def repoint(bundle: Path, stale: Callable[[Path], bool]) -> bool:
 
 
 def set_enabled(value: bool) -> bool:
+    if sys.platform == "linux":
+        path = _xdg_entry()
+        if not value:
+            path.unlink(missing_ok=True)
+            return False
+        if not available():
+            raise ValueError("Автозапуск доступен только у установленной программы")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        with path.open("x", encoding="utf-8") as file:
+            file.write(_xdg_content())
+        return True
     if sys.platform == "darwin":
         path = _launch_agent()
         if not value:

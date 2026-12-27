@@ -14,12 +14,21 @@ use tauri_plugin_notification::NotificationExt;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub fn confirm_quit() -> bool {
-    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-    matches!(MessageDialog::new()
-        .set_title("Докки ещё работает")
-        .set_description("Если закрыть приложение сейчас, работа агента остановится. Правки, которые он уже сделал, останутся.")
-        .set_level(MessageLevel::Warning)
-        .set_buttons(MessageButtons::YesNo).show(),MessageDialogResult::Yes)
+    let title = "Докки ещё работает";
+    let message = "Если закрыть приложение сейчас, работа агента остановится. Правки, которые он уже сделал, останутся.";
+    #[cfg(target_os = "linux")]
+    return crate::linux::message(title, message, true);
+    #[cfg(not(target_os = "linux"))]
+    {
+        use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+        MessageDialog::new()
+            .set_title(title)
+            .set_description(message)
+            .set_level(MessageLevel::Warning)
+            .set_buttons(MessageButtons::YesNo)
+            .show()
+            == MessageDialogResult::Yes
+    }
 }
 
 fn menu(app: &AppHandle, info: &Value) -> tauri::Result<Menu<Wry>> {
@@ -134,7 +143,7 @@ pub fn install(app: &AppHandle) -> Result<bool> {
     builder
         .tooltip("Докки")
         .menu(&items)
-        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .show_menu_on_left_click(!cfg!(windows))
         .on_menu_event(|app, event| menu_action(app, event.id().as_ref()))
         .on_tray_icon_event(|icon, event| {
             #[cfg(windows)]
@@ -161,6 +170,8 @@ pub fn install(app: &AppHandle) -> Result<bool> {
             }
         })
         .build(app)?;
+    #[cfg(target_os = "linux")]
+    crate::linux::watch_tray(app);
     Ok(true)
 }
 
@@ -320,10 +331,15 @@ pub fn dispatch(view: &WebviewWindow, state: &Desktop, action: &str, data: Value
             }
         }
         "frame" => {
+            let mode = match std::env::consts::OS {
+                "linux" => "linux-native",
+                "windows" => "windows-caption-glyph",
+                _ => "macos-native",
+            };
             return Ok(json!({
-                "mode":if cfg!(windows) {"windows-caption-glyph"} else {"macos-native"},
+                "mode":mode,
                 "maximized":view.is_maximized()?, "hover":"", "visible":view.is_visible()?
-            }))
+            }));
         }
         "command" => match value {
             "minimize" => view.minimize()?,
@@ -357,16 +373,25 @@ pub fn dispatch(view: &WebviewWindow, state: &Desktop, action: &str, data: Value
             ))?;
         }
         "copyText" if value.len() <= 16 * 1024 * 1024 => {
-            arboard::Clipboard::new()?.set_text(value.to_string())?;
-            return Ok(true.into());
+            #[cfg(target_os = "linux")]
+            return Ok(crate::linux::copy_text(value.to_owned()).into());
+            #[cfg(not(target_os = "linux"))]
+            {
+                arboard::Clipboard::new()?.set_text(value.to_string())?;
+                return Ok(true.into());
+            }
         }
         "folder" => {
-            let dialog = rfd::FileDialog::new().set_title(if data == true {
+            let title = if data == true {
                 "Где теперь папка проекта?"
             } else {
                 "Выберите папку проекта"
-            });
-            return Ok(json!(dialog.pick_folder()));
+            };
+            #[cfg(target_os = "linux")]
+            let folder = crate::linux::choose(title, None);
+            #[cfg(not(target_os = "linux"))]
+            let folder = rfd::FileDialog::new().set_title(title).pick_folder();
+            return Ok(json!(folder));
         }
         "appearance" => save_appearance(state, &data)?,
         "tray" => {
@@ -374,6 +399,10 @@ pub fn dispatch(view: &WebviewWindow, state: &Desktop, action: &str, data: Value
             state.panel.refresh(app, data)?;
             #[cfg(target_os = "macos")]
             crate::macos_tray::update(app, &data)?;
+            #[cfg(target_os = "linux")]
+            if let Some(tray) = app.tray_by_id("dokky") {
+                tray.set_menu(Some(menu(app, &data)?))?;
+            }
         }
         #[cfg(windows)]
         "trayPanel" if view.label() == "popup" => state.panel.action(view, &data)?,

@@ -1,4 +1,4 @@
-"""Exercise two starts of a Windows executable, portable archive or signed macOS app."""
+"""Exercise two starts of a Windows executable, portable archive, macOS app or Linux installation."""
 from __future__ import annotations
 
 import ctypes
@@ -91,6 +91,13 @@ def check(package: Path, tmp: Path):
             assert package.name == "DokkyApp.exe" and package.with_name("dokky-backend.exe").is_file()
             exe = package
             check_worker(exe, tmp, env)
+        elif sys.platform == "linux":
+            exe = package
+            assert exe.name == "DokkyApp" and os.access(exe, os.X_OK)
+            assert (exe.parent / "koddi/desktop/web-next/index.html").is_file()
+            assert not (exe.parent / "PySide6").exists()
+            check_browser(exe.parent)
+            check_pending(exe.with_name("dokky-backend"), tmp, env)
         else:
             assert sys.platform == "darwin" and package.suffix == ".app"
             exe = package / "Contents/MacOS/DokkyApp"
@@ -127,6 +134,13 @@ def check(package: Path, tmp: Path):
             print(f"Start {attempt + 1} interactive in {time.monotonic() - started:.2f}s", flush=True)
             if attempt:
                 assert port == previous_port, "Lost browser storage origin on restart"
+            elif sys.platform == "linux":
+                subprocess.run([exe], cwd=exe.parent, env=env, check=True, timeout=20)
+                assert proc.poll() is None
+                wait_ready(profile, pid)
+                if os.environ.get("DOKKY_TEST_SCREENSHOT"):
+                    subprocess.run(["import", "-window", "root", os.environ["DOKKY_TEST_SCREENSHOT"]],
+                                   timeout=15, check=True)
             previous_port = port
             if windows:
                 assert (profile / "render-starting").read_text().split()[0] == "software"

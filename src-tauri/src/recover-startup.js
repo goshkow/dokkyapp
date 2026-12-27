@@ -1,4 +1,4 @@
-// Injected once per macOS process, only into the local main document.
+// Injected once per WebKit process, only into the local main document.
 (() => {
   const root = document.querySelector('#root');
   const blank = !root?.childElementCount;

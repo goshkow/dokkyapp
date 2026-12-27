@@ -1,5 +1,5 @@
 import { Download, Eraser, RefreshCw, RotateCcw } from 'lucide-react';
-import { isMac, isWindows, renderMode } from '../../lib/platform';
+import { isLinux, isMac, isWindows, renderMode } from '../../lib/platform';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
 import { cacheClear } from '../../lib/cache';
@@ -38,7 +38,7 @@ export function SystemPage({ say }: { say: Say }) {
     <>
       <Section title="Запуск">
         <Toggle
-          title={isMac() ? 'Запускать при входе в macOS' : 'Запускать вместе с Windows'}
+          title={isLinux() ? 'Запускать при входе в Linux' : isMac() ? 'Запускать при входе в macOS' : 'Запускать вместе с Windows'}
           detail="Докки откроется при входе в систему. Доступно у установленной программы."
           checked={settings.launch_at_login === true}
           save={saveKey('launch_at_login')}
@@ -122,13 +122,14 @@ export function OpenSourceLicenses() {
 export function AboutPage() {
   const build = useBuild();
   const update = useUpdates((state) => state);
-  const line = update?.status === 'ready' ? `Версия ${update.available?.version} готова к установке`
+  const line = isLinux() ? 'Ручная установка пакета .deb из GitHub Releases.'
+    : update?.status === 'ready' ? `Версия ${update.available?.version} готова к установке`
     : update && hasUpdate(update) ? `Доступна версия ${update.available?.version}`
     : update?.status === 'up_to_date' ? 'Установлена последняя версия' : 'Проверка, скачивание и установка новых версий.';
   return (
     <>
       <Section title="Докки">
-        <Row title="Приложение для Windows и macOS" detail="Чаты, поиск и разработка с Докки на вашем компьютере.">
+        <Row title="Приложение для Windows, macOS и Linux" detail="Чаты, поиск и разработка с Докки на вашем компьютере.">
           <span className="pref-value">Версия {build || '…'}</span>
         </Row>
         <Action title="Обновления" detail={line} label="Открыть" icon={<RefreshCw aria-hidden="true" />} onClick={() => openSettings('updates')} />

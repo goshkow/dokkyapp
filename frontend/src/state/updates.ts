@@ -4,7 +4,7 @@ import { createStore, useStore } from '../lib/store';
 import { confirmDialog, notify } from './overlay';
 
 export type UpdateStatus = 'disabled' | 'idle' | 'checking' | 'up_to_date' | 'available' | 'skipped' | 'downloading' | 'preparing' | 'ready' | 'installing' | 'error';
-export type UpdateMethod = 'bundle' | 'portable' | 'setup' | 'setup_elevated' | 'manual' | 'move_to_applications' | 'dev' | 'unsupported';
+export type UpdateMethod = 'bundle' | 'portable' | 'setup' | 'setup_elevated' | 'manual' | 'move_to_applications' | 'deb' | 'dev' | 'unsupported';
 
 export interface UpdateState {
   status: UpdateStatus;

@@ -91,8 +91,13 @@ fn build_view(
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .unwrap_or_default();
+    let platform = match std::env::consts::OS {
+        "linux" => "linux",
+        "macos" => "mac",
+        _ => "win",
+    };
     let params = json!({
-        "origin": origin, "platform": if cfg!(target_os="macos") {"mac"} else {"win"},
+        "origin": origin, "platform": platform,
         "role": role, "render": mode, "glass": glass, "off": look["glass_off"],
         "theme":look["theme"], "color":look["color"]
     });
@@ -135,11 +140,15 @@ fn build_view(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("file");
-                let Some(path) = rfd::FileDialog::new()
-                    .set_title("Сохранить файл")
+                let title = "Сохранить файл";
+                #[cfg(target_os = "linux")]
+                let path = crate::linux::choose(title, Some(name));
+                #[cfg(not(target_os = "linux"))]
+                let path = rfd::FileDialog::new()
+                    .set_title(title)
                     .set_file_name(name)
-                    .save_file()
-                else {
+                    .save_file();
+                let Some(path) = path else {
                     return false;
                 };
                 *destination = path;
@@ -201,7 +210,11 @@ fn build_view(
             builder = builder.additional_browser_args(args);
         }
     }
+    #[cfg(target_os = "linux")]
+    let builder = builder.data_directory(session.profile.join("WebKitGTK"));
     let view = builder.build()?;
+    #[cfg(target_os = "linux")]
+    crate::linux::install(&view, matches!(mode, "software" | "safe"))?;
     #[cfg(windows)]
     crate::windows::install(&view)?;
     if !popup {
@@ -256,7 +269,10 @@ pub fn request_close(app: &AppHandle, user: bool) {
     if state.closing.swap(true, Ordering::AcqRel) {
         return;
     }
-    if state.server.request_close(user && state.tray).is_err() {
+    let hide = user && state.tray;
+    #[cfg(target_os = "linux")]
+    let hide = hide && crate::linux::tray_visible(app);
+    if state.server.request_close(hide).is_err() {
         app.exit(1);
     }
 }
@@ -265,6 +281,9 @@ fn failed(app: &AppHandle, message: &str) {
     app.state::<Desktop>()
         .closing
         .store(true, Ordering::Release);
+    #[cfg(target_os = "linux")]
+    crate::linux::message("Докки", message, false);
+    #[cfg(not(target_os = "linux"))]
     rfd::MessageDialog::new()
         .set_title("Докки")
         .set_level(rfd::MessageLevel::Error)
@@ -309,9 +328,9 @@ impl Recovery {
 struct PageRecovery {
     main: std::sync::Mutex<Recovery>,
     popup: std::sync::Mutex<Recovery>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     bridge_started: std::sync::OnceLock<std::sync::mpsc::Sender<()>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     first_screen: AtomicBool,
 }
 
@@ -332,7 +351,7 @@ fn page_url(origin: &str, role: &str) -> Url {
 
 // Check the first document from outside WebKit. It may have window controls
 // but no React root at all, so browser timers cannot drive recovery reliably.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn watch_first_navigation(app: &AppHandle) {
     let (tx, rx) = std::sync::mpsc::channel();
     if app.state::<PageRecovery>().bridge_started.set(tx).is_err() {
@@ -378,16 +397,18 @@ pub fn page_terminated(app: &AppHandle, role: &str) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<Desktop>();
         if retry == Retry::Confirm {
-            use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult, MessageLevel};
-            let retry = AsyncMessageDialog::new()
+            let message = "Страница Докки снова остановилась. Попробовать открыть её ещё раз?";
+            #[cfg(target_os = "linux")]
+            let retry = crate::linux::message("Докки", message, true);
+            #[cfg(not(target_os = "linux"))]
+            let retry = rfd::AsyncMessageDialog::new()
                 .set_title("Докки")
-                .set_level(MessageLevel::Warning)
-                .set_description(
-                    "Страница Докки снова остановилась. Попробовать открыть её ещё раз?",
-                )
-                .set_buttons(MessageButtons::YesNo)
+                .set_level(rfd::MessageLevel::Warning)
+                .set_description(message)
+                .set_buttons(rfd::MessageButtons::YesNo)
                 .show()
-                .await;
+                .await
+                == rfd::MessageDialogResult::Yes;
             let pages = app.state::<PageRecovery>();
             let Some(slot) = pages.slot(&label) else {
                 return;
@@ -396,19 +417,22 @@ pub fn page_terminated(app: &AppHandle, role: &str) {
                 last: Some(Instant::now()),
                 prompting: false,
             };
-            if retry != MessageDialogResult::Yes {
+            if !retry {
                 return;
             }
         }
         if !state.closing.load(Ordering::Acquire) {
             if let Some(view) = app.get_webview_window(&label) {
                 if view.navigate(page_url(&state.origin, &label)).is_err() {
+                    let message =
+                        "Не удалось восстановить страницу Докки. Перезапустите приложение.";
+                    #[cfg(target_os = "linux")]
+                    crate::linux::message("Докки", message, false);
+                    #[cfg(not(target_os = "linux"))]
                     rfd::AsyncMessageDialog::new()
                         .set_title("Докки")
                         .set_level(rfd::MessageLevel::Error)
-                        .set_description(
-                            "Не удалось восстановить страницу Докки. Перезапустите приложение.",
-                        )
+                        .set_description(message)
                         .show()
                         .await;
                 }
@@ -425,9 +449,9 @@ fn backend_event(app: &AppHandle, event: Event) {
     match event {
         Event::Ready => {
             app.manage(PageRecovery::default());
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             watch_first_navigation(app);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if std::env::var_os("KODDI_INTERNAL_TEST").is_some() {
                 eprintln!("Dokky startup: API ready");
             }
@@ -485,7 +509,7 @@ async fn desktop(window: WebviewWindow, action: String, data: Value) -> Result<V
     if action == "probe" && probing(&state.profile) {
         let report = |role: &str| state.profile.join(format!("probe-{role}.json"));
         fs::write(report(window.label()), data.to_string()).map_err(|e| e.to_string())?;
-        if report("main").exists() && report("popup").exists() {
+        if report("main").exists() && (cfg!(target_os = "linux") || report("popup").exists()) {
             request_close(window.app_handle(), false);
         }
         return Ok(Value::Null);
@@ -498,7 +522,7 @@ async fn desktop(window: WebviewWindow, action: String, data: Value) -> Result<V
     {
         return Err("Недоступно в меню".into());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if window.label() == "main" {
         if let Some(pages) = window.try_state::<PageRecovery>() {
             if action == "interactive" {
@@ -533,6 +557,9 @@ fn setup(app: &mut tauri::App, connection: Connection) -> Result<(), Box<dyn Err
     )?;
     #[cfg(target_os = "macos")]
     crate::macos::install(app.handle())?;
+    #[cfg(target_os = "linux")]
+    let tray = shell::install(app.handle()).unwrap_or(false);
+    #[cfg(not(target_os = "linux"))]
     let tray = shell::install(app.handle())?;
     app.manage(Desktop {
         server,
@@ -560,6 +587,7 @@ fn setup(app: &mut tauri::App, connection: Connection) -> Result<(), Box<dyn Err
         tray,
     });
     let main = build_view(app.handle(), &session, "main")?;
+    #[cfg(not(target_os = "linux"))]
     let popup = build_view(app.handle(), &session, "popup")?;
     let handle = app.handle().clone();
     thread::spawn(move || {
@@ -607,7 +635,9 @@ fn setup(app: &mut tauri::App, connection: Connection) -> Result<(), Box<dyn Err
         }
         _ => {}
     });
+    #[cfg(not(target_os = "linux"))]
     let menu = popup.clone();
+    #[cfg(not(target_os = "linux"))]
     popup.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();

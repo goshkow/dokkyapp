@@ -720,7 +720,7 @@ async def test_research_rejects_writes_even_in_pinned_session(context, name):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("consent", [False, True])
-async def test_window_observations_require_one_consent_and_no_review(context, monkeypatch, consent):
+async def test_window_observations_require_one_consent_and_no_review(context, monkeypatch, consent, mock_window_commands):
     import asyncio
     from types import SimpleNamespace
 

@@ -28,3 +28,14 @@ def _home_folder(monkeypatch, tmp_path_factory):
     folder = tmp_path_factory.mktemp("home") / "Documents" / service.HOME_NAME
     monkeypatch.setattr(service, "home_directory", lambda: folder)
     return folder
+
+
+@pytest.fixture
+def mock_window_commands(monkeypatch):
+    """Тесты с подставным DokkyWindow проверяют команды этого помощника даже на Linux."""
+    from koddi.computer_use import service
+    from koddi.tools.schemas import TOOL_SCHEMAS_BY_NAME
+
+    if service.sys.platform == "linux":
+        properties = TOOL_SCHEMAS_BY_NAME["computer.use"]["function"]["parameters"]["properties"]
+        monkeypatch.setitem(properties["command"], "enum", list(service.COMMAND_NAMES))

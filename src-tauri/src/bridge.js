@@ -62,10 +62,13 @@
     adjustWidth: (side, delta, ms, cb) => invoke('adjustWidth', {side, delta, ms})
       .then(result => cb(JSON.stringify(result))).catch(() => cb('{}')),
     appearance: payload('appearance'), tray: payload('tray'), agentNotice: payload('notice'),
-    relay: text => send('relay', text),
-    popupOpen: payload('popupOpen'), popupResize: payload('popupResize'), popupClose: payload('popupClose'),
     focusView: role => send('focus', role),
   };
+  // Wayland compositors own window positioning. Use the existing inline menus.
+  if (platform !== 'linux') Object.assign(bridge, {
+    relay: text => send('relay', text),
+    popupOpen: payload('popupOpen'), popupResize: payload('popupResize'), popupClose: payload('popupClose'),
+  });
   if (glass) {
     if (typeof off === 'boolean') window.koddiGlassPreferred = !off;
     let surface;

@@ -45,7 +45,7 @@ const groups: Array<{ title: string; items: Entry[] }> = [
   {
     title: 'Этот компьютер',
     items: [
-      { id: 'system', title: 'Система', Icon: Monitor, keywords: 'запуск вместе с windows автозапуск аппаратное ускорение видеокарта отрисовка очистить кэш журнал сбросить внешний вид сборка' },
+      { id: 'system', title: 'Система', Icon: Monitor, keywords: 'запуск вместе с windows macos linux автозапуск аппаратное ускорение видеокарта отрисовка очистить кэш журнал сбросить внешний вид сборка' },
       { id: 'updates', title: 'Обновления', Icon: RefreshCw, keywords: 'обновление новая версия проверить обновления скачать установить перезапустить автоматически' },
       { id: 'about', title: 'О приложении', Icon: Info, keywords: 'версия сайт лицензии сторонние компоненты помощь open source licenses' },
     ],

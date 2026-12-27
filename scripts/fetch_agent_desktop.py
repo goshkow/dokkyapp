@@ -26,6 +26,11 @@ MAX_ARCHIVE = 20_000_000
 MAX_MEMBER = 40_000_000
 # цель -> (архив, sha256 из checksums.txt релиза, файлы внутри)
 TARGETS = {
+    "linux-x64": (
+        "agent-desktop-v1.2.0-x86_64-unknown-linux-gnu.tar.gz",
+        "591ae7f4a38479dc045df97e27447c0c8b530441730ab6b990e27c813162af44",
+        ("agent-desktop", "agent-desktop-linux-clipboard-owner"),
+    ),
     "macos-arm64": (
         "agent-desktop-v1.2.0-aarch64-apple-darwin.tar.gz",
         "219813428bb1ad8decae172faed05c5964a2415170df402e2786ccfa6452ba82",
@@ -47,7 +52,7 @@ TARGETS = {
         ("agent-desktop.exe",),
     ),
 }
-EXECUTABLES = {"agent-desktop", "agent-desktop-macos-helper", "agent-desktop.exe"}
+EXECUTABLES = {"agent-desktop", "agent-desktop-macos-helper", "agent-desktop-linux-clipboard-owner", "agent-desktop.exe"}
 
 
 def detect_target() -> str:
@@ -57,7 +62,9 @@ def detect_target() -> str:
         return "macos-arm64" if arm else "macos-x64"
     if sys.platform == "win32":
         return "windows-arm64" if arm else "windows-x64"
-    raise SystemExit("Computer Use поддерживает только macOS и Windows")
+    if sys.platform == "linux" and machine in {"x86_64", "amd64"}:
+        return "linux-x64"
+    raise SystemExit("Для этой платформы нет сборки agent-desktop")
 
 
 def is_current(target: str, destination: Path) -> bool:

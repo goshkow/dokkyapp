@@ -24,6 +24,8 @@ html.glass.desktop-window #shell:not(.right-collapsed) .inspector-heading { min-
     color:HighlightText; background:Highlight;
   }
 }
+/* GTK рисует кнопки за пределами страницы. */
+html.platform-linux { --caption-width: 0px; }
 /* macOS: в верхней строке сайдбара стоят системные кнопки окна и навигация, знак с названием и переключателем
    режима переехали во вторую строку под ними; справа место под кнопки Windows не нужно */
 html.platform-mac {

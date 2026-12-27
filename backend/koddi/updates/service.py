@@ -88,7 +88,7 @@ def platform_id() -> str | None:
     if sys.platform == "darwin":
         # Intel-сборок нет: обновлять нечем
         return "macos-arm64" if platform.machine() == "arm64" else None
-    if os.name == "nt":
+    if sys.platform == "win32":
         return "windows-x86_64"
     return None
 
@@ -128,6 +128,9 @@ def install_kind() -> tuple[str | None, str]:
     """(вид файла на сервере, способ установки) или (None, причина)."""
     if not is_packaged_build():
         return None, "dev"
+    if sys.platform == "linux":
+        # Установкой .deb управляет системный менеджер пакетов.
+        return None, "deb"
     if sys.platform == "darwin":
         bundle = macos_bundle()
         if bundle is None:
@@ -254,7 +257,7 @@ class Updater:
         except OSError:
             # A locked download must not bring down a running desktop session.
             pass
-        if not check_updates:
+        if not check_updates or sys.platform == "linux":
             return
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._loop(), name="dokky-updates")
@@ -366,6 +369,8 @@ class Updater:
         kind, method = install_kind()
         if kind is None:
             if manual:
+                if method == "deb":
+                    raise UpdateError("Скачайте свежий пакет .deb со страницы релизов Докки и установите его через apt", method)
                 raise UpdateError(
                     "Обновления проверяются только у установленной программы" if method == "dev"
                     else "Для этой системы обновлений нет",

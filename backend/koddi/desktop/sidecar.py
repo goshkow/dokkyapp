@@ -134,6 +134,8 @@ def serve(control: BinaryIO, events: BinaryIO) -> None:
         if os.name == "nt":
             import_preferences(profile)
         mode = _launch_mode(saved_render_mode()) if os.name == "nt" else "gpu"
+        if sys.platform == "linux" and "--prefer-software" in sys.argv:
+            mode = "software"
         send(port=port, key=key, profile=str(profile.resolve()), renderer=mode,
              store=webkit_store_id(profile))
         import uvicorn
@@ -229,6 +231,14 @@ def serve(control: BinaryIO, events: BinaryIO) -> None:
 
 
 def main():
+    if sys.platform == "linux" and getattr(sys, "frozen", False):
+        # PyInstaller подменяет поиск библиотек. Для дочерних программ нужен системный путь.
+        original = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+        if original is None:
+            os.environ.pop("LD_LIBRARY_PATH", None)
+        else:
+            os.environ["LD_LIBRARY_PATH"] = original
+
     import koddi.documents.pdf_entry  # noqa: F401 - worker exits before importing the API
 
     # Логи библиотек не должны попадать в управляющий протокол. Секрет не пишется

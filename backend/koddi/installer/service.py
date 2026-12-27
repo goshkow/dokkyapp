@@ -32,6 +32,11 @@ async def diagnostics() -> dict:
     except (OSError, sqlite3.Error, ValueError, TypeError):
         ai_configured = None
         ok = False
+    caption, gates = {
+        "darwin": ("macos-native", ["macos_traffic_lights_and_fullscreen"]),
+        "win32": ("windows-caption-glyph", ["windows_10_11_caption_and_snap"]),
+        "linux": ("linux-native", ["linux_x11_and_wayland"]),
+    }.get(sys.platform, ("unknown", []))
     return {
         "ok": ok,
         "build_number": BUILD_NUMBER,
@@ -44,12 +49,9 @@ async def diagnostics() -> dict:
         "profile": profile,
         'profile_id':hashlib.sha256(os.path.normcase(str(data_dir().absolute())).encode()).hexdigest()[:12] if profile['available'] else None,
         "ai_configured": ai_configured,
-        "caption_rendering": "macos-native" if sys.platform == "darwin" else "windows-caption-glyph",
+        "caption_rendering": caption,
         "native_dwm_caption": False,
-        "external_gates": (
-            ["macos_traffic_lights_and_fullscreen"]
-            if sys.platform == "darwin" else ["windows_10_11_caption_and_snap"]
-        ),
+        "external_gates": gates,
     }
 
 

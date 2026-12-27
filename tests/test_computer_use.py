@@ -652,7 +652,7 @@ def test_launch_of_another_app_does_not_inherit_the_grant():
 
 
 @pytest.mark.parametrize("profile", ["ask", "trusted", "full"])
-def test_native_window_exact_approval_and_single_use(computer, monkeypatch, profile):
+def test_native_window_exact_approval_and_single_use(computer, monkeypatch, profile, mock_window_commands):
     from pathlib import Path
 
     calls = []
@@ -703,7 +703,7 @@ def test_native_window_exact_approval_and_single_use(computer, monkeypatch, prof
 
 
 @pytest.mark.parametrize("failure", ["timeout", "twice", "revoked", "stop", "permission", "windows"])
-def test_only_mac_capture_can_retry_once_with_the_same_grant(computer, monkeypatch, failure):
+def test_only_mac_capture_can_retry_once_with_the_same_grant(computer, monkeypatch, failure, mock_window_commands):
     from pathlib import Path
 
     calls = []
@@ -749,7 +749,7 @@ def test_only_mac_capture_can_retry_once_with_the_same_grant(computer, monkeypat
     assert runner.run("computer.use", click)["blocked"]
 
 
-def test_window_access_is_not_shared_by_app_pid_or_turn(computer, monkeypatch):
+def test_window_access_is_not_shared_by_app_pid_or_turn(computer, monkeypatch, mock_window_commands):
     from pathlib import Path
 
     items = [{"app": "Notes", "window": "47", "pid": 7}, {"app": "Notes", "window": "48", "pid": 7}]
@@ -788,7 +788,7 @@ def test_window_access_is_not_shared_by_app_pid_or_turn(computer, monkeypatch):
 
 
 @pytest.mark.parametrize("count", [1, 2])
-def test_native_open_grants_only_an_unambiguous_window(computer, monkeypatch, count):
+def test_native_open_grants_only_an_unambiguous_window(computer, monkeypatch, count, mock_window_commands):
     from pathlib import Path
 
     app = "com.apple.TextEdit"
@@ -846,7 +846,7 @@ def test_screen_scope_is_explicit_short_lived_and_revocable(computer):
     assert not use(runner, **mouse).get("ok")
 
 
-def test_open_cannot_grant_access_after_revocation(computer, monkeypatch):
+def test_open_cannot_grant_access_after_revocation(computer, monkeypatch, mock_window_commands):
     app = "com.apple.TextEdit"
 
     def native(argv, **kwargs):
@@ -932,6 +932,8 @@ def test_pointer_failure_cannot_prevent_revocation(computer, monkeypatch):
 
 
 def test_pointer_returns_before_fade_and_stops_on_cancel(computer, monkeypatch):
+    if sys.platform == "linux":
+        monkeypatch.setattr(service, "sys", SimpleNamespace(platform="darwin"))
     folder = computer["path"]
     helper = folder / ("DokkyWindow.exe" if sys.platform == "win32" else "DokkyWindow")
     helper.write_text(f'#!{sys.executable}\nimport time\nprint(\'{{"ok":true,"cursor":"point"}}\', flush=True)\ntime.sleep(10)\n')

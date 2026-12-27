@@ -31,6 +31,9 @@ def _file_commands(target: Path, line: int | None) -> list[list[str]]:
         # приложение без командной строки: открываем через систему, в конце - текстовым редактором по умолчанию.
         # просто open запустил бы .app, .command и прочее исполняемое вместо того, чтобы показать
         commands += [["open", "-a", "Visual Studio Code", str(target)], ["open", "-a", "Cursor", str(target)], ["open", "-t", str(target)]]
+    elif sys.platform == "linux":
+        # Открываем исходники именно в редакторе, даже для .desktop и исполняемых файлов.
+        commands += [[editor, str(target)] for editor in ("gnome-text-editor", "gedit", "kate", "mousepad", "xed", "kwrite")]
     elif os.name == "nt":
         commands.append(["notepad", str(target)])
     else:

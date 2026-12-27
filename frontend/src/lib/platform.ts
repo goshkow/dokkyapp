@@ -3,6 +3,7 @@ const root = document.documentElement;
 
 export const isMac = (): boolean => root.classList.contains('platform-mac');
 export const isWindows = (): boolean => root.classList.contains('platform-win');
+export const isLinux = (): boolean => root.classList.contains('platform-linux');
 
 /** Реальный режим процесса, который может отличаться от настройки до перезапуска. */
 export function renderMode(): 'gpu' | 'software' | 'safe' {
@@ -13,7 +14,7 @@ export function renderMode(): 'gpu' | 'software' | 'safe' {
 }
 
 /** Название ОС для подсказок; в браузере без окна Докки - нейтральное «системы». */
-export const osName = (): string => (isMac() ? 'macOS' : isWindows() ? 'Windows' : 'системы');
+export const osName = (): string => (isMac() ? 'macOS' : isWindows() ? 'Windows' : isLinux() ? 'Linux' : 'системы');
 
 /** Главный модификатор в подписях: ⌘ на Mac, Ctrl в остальных. */
 export const mod = (): string => (isMac() ? '⌘' : 'Ctrl+');

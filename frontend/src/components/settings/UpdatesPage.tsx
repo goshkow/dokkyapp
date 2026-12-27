@@ -21,6 +21,7 @@ const checkedText = (state: UpdateState): string => {
 
 /** Что сказать, если поставить обновление само нельзя. */
 const manualText = (state: UpdateState): string => {
+  if (state.method === 'deb') return 'В Linux обновления устанавливаются вручную. Скачайте новый пакет .deb для amd64 с GitHub и установите его поверх текущей версии.';
   if (state.method === 'move_to_applications') return 'Перенесите Докки в папку «Программы», чтобы обновления ставились сами. Пока новую версию можно скачать с сайта.';
   if (state.method === 'manual') return 'У этой копии нет прав на изменение своей папки. Скачайте новую версию с сайта и установите её поверх.';
   if (state.reason === 'dev') return 'Обновления работают в установленной программе. Эта копия запущена из исходников.';
@@ -34,12 +35,17 @@ export function UpdatesPage({ say }: { say: Say }) {
   const available = state.available;
   const busy = ['checking', 'downloading', 'preparing', 'installing'].includes(state.status);
   const automatic = ['bundle', 'portable', 'setup', 'setup_elevated'].includes(state.method);
-  const disabled = state.status === 'disabled';
+  const disabled = state.status === 'disabled' || state.method === 'deb';
   const percent = state.progress ? Math.round((state.progress.done / Math.max(1, state.progress.total)) * 100) : null;
   return (
     <>
       <Section>
         <Row title={`Докки ${state.current}`} detail={disabled ? manualText(state) : state.status === 'checking' ? 'Проверяю…' : state.status === 'up_to_date' ? `Установлена последняя версия. ${checkedText(state)}` : checkedText(state)}>
+          {state.method === 'deb' && (
+            <button type="button" className="pref-button" onClick={() => { if (!openExternal('https://github.com/goshkow/dokkyapp/releases/latest')) say('Не удалось открыть GitHub'); }}>
+              <Download aria-hidden="true" /><span>Открыть GitHub Releases</span>
+            </button>
+          )}
           {!disabled && (
             <button type="button" className="pref-button" disabled={busy} onClick={guarded(async () => { await checkUpdates(); })}>
               <RefreshCw aria-hidden="true" className={state.status === 'checking' ? 'spin' : undefined} /><span>Проверить обновления</span>

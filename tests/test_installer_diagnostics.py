@@ -31,10 +31,14 @@ async def test_diagnostics_reports_profile_mode_without_paths_or_settings(tmp_pa
     assert result["ok"] and result["ai_configured"]
     assert result["profile"] == {"mode": mode, "available": True, "database_present": True}
     assert re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", result["build_number"])
-    mac = sys.platform == "darwin"
-    assert result["caption_rendering"] == ("macos-native" if mac else "windows-caption-glyph")
+    caption, gate = {
+        "darwin": ("macos-native", "macos_traffic_lights_and_fullscreen"),
+        "win32": ("windows-caption-glyph", "windows_10_11_caption_and_snap"),
+        "linux": ("linux-native", "linux_x11_and_wayland"),
+    }[sys.platform]
+    assert result["caption_rendering"] == caption
     assert result["native_dwm_caption"] is False
-    assert ("macos_traffic_lights_and_fullscreen" if mac else "windows_10_11_caption_and_snap") in result["external_gates"]
+    assert gate in result["external_gates"]
     encoded = json.dumps(result)
     for sensitive in (str(profile), "private-user", "password", "private-token", "internal.example", "private-model", "sk-never-expose-this"):
         assert sensitive not in encoded
