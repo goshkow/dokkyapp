@@ -35,6 +35,28 @@ def check_browser(app: Path):
     print("Bundled Chromium and agent driver OK", flush=True)
 
 
+def check_linux_paint(screenshot: Path) -> None:
+    """Wait for actual text and controls inside the fixed Xvfb test window."""
+    from PIL import Image
+
+    start = time.monotonic()
+    while True:
+        subprocess.run(["import", "-window", "root", screenshot], timeout=15, check=True)
+        with Image.open(screenshot) as image:
+            # The 1000x660 fixture starts at (20, 30). Ignore the window
+            # frame, the splash logo, and the cursor in an otherwise blank view.
+            luminance = image.convert("L")
+            assert image.width >= 1020 and image.height >= 710
+            sidebar = luminance.crop((40, 90, 260, 660)).histogram()
+            body = luminance.crop((310, 310, 980, 615)).histogram()
+            if sum(sidebar[110:]) > 120 and sum(body[110:]) > 350:
+                print(f"Painted controls in {time.monotonic() - start:.2f}s after ready", flush=True)
+                return
+        if time.monotonic() - start > 10:
+            raise AssertionError("WebKit signalled ready but the application did not paint")
+        time.sleep(.25)
+
+
 def windows_window(profile: Path):
     from ctypes import wintypes
 
@@ -139,9 +161,9 @@ def check(package: Path, tmp: Path):
                 subprocess.run([exe], cwd=exe.parent, env=env, check=True, timeout=20)
                 assert proc.poll() is None
                 wait_ready(profile, pid)
-                if os.environ.get("DOKKY_TEST_SCREENSHOT"):
-                    subprocess.run(["import", "-window", "root", os.environ["DOKKY_TEST_SCREENSHOT"]],
-                                   timeout=15, check=True)
+            if sys.platform == "linux" and os.environ.get("DOKKY_TEST_SCREENSHOT"):
+                shot = Path(os.environ["DOKKY_TEST_SCREENSHOT"])
+                check_linux_paint(shot if not attempt else shot.with_name("dokky-software.png"))
             previous_port = port
             if windows:
                 assert (profile / "render-starting").read_text().split()[0] == "software"

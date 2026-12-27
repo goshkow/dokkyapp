@@ -3,23 +3,45 @@ use std::path::PathBuf;
 use tauri::{Manager, WebviewWindow};
 use webkit2gtk::WebViewExt;
 
-static ORIGINAL_GL: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+type SavedEnvironment = Vec<(&'static str, Option<std::ffi::OsString>)>;
+static ORIGINAL_GL: std::sync::OnceLock<SavedEnvironment> = std::sync::OnceLock::new();
 
-// Called before GTK and any worker threads start. Keep WebKit compositing
-// enabled and ask Mesa for a software context from the first frame.
+// Choose the rendering path before GTK and any worker threads start.
+// On software-only displays the accelerated compositor may accept frames
+// without presenting them. Changing WebKit policy on a live view also
+// stalls the first navigation. Keep native defaults on GPU desktops.
 pub fn prepare_renderer() {
-    if std::env::args_os().any(|arg| arg == "--prefer-software") {
-        let _ = ORIGINAL_GL.set(std::env::var_os("LIBGL_ALWAYS_SOFTWARE"));
-        std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "true");
+    let forced = std::env::args_os().any(|arg| arg == "--prefer-software");
+    let software = matches!(
+        std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref(),
+        Ok("true" | "1")
+    );
+    let headless = ["/dev/dri", "/dev/nvidia0", "/dev/dxg"]
+        .iter()
+        .all(|path| !std::path::Path::new(path).exists());
+    if forced || software || headless {
+        let mut original = Vec::new();
+        for key in [
+            "LIBGL_ALWAYS_SOFTWARE",
+            "WEBKIT_DISABLE_COMPOSITING_MODE",
+            "WEBKIT_DISABLE_DMABUF_RENDERER",
+        ] {
+            let previous = std::env::var_os(key);
+            if forced || previous.is_none() {
+                original.push((key, previous));
+                std::env::set_var(key, "1");
+            }
+        }
+        let _ = ORIGINAL_GL.set(original);
     }
 }
 
 pub fn restore_child_renderer(command: &mut std::process::Command) {
-    if let Some(value) = ORIGINAL_GL.get() {
+    for (key, value) in ORIGINAL_GL.get().into_iter().flatten() {
         if let Some(previous) = value {
-            command.env("LIBGL_ALWAYS_SOFTWARE", previous);
+            command.env(key, previous);
         } else {
-            command.env_remove("LIBGL_ALWAYS_SOFTWARE");
+            command.env_remove(key);
         }
     }
 }
