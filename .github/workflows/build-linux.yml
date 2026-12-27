@@ -75,7 +75,8 @@ jobs:
           dpkg-query -W dokky
           desktop-file-validate /usr/share/applications/com.goshkow.dokky.desktop
           test "$(readlink -f /usr/bin/dokky)" = /opt/dokky/DokkyApp
-          for file in /opt/dokky/{DokkyApp,dokky-backend,koddi/computer_use/native/agent-desktop/agent-desktop}; do
+          for file in /opt/dokky/{DokkyApp,dokky-backend,playwright/driver/node} \
+            /opt/dokky/koddi/computer_use/native/agent-desktop/{agent-desktop,agent-desktop-linux-clipboard-owner}; do
             test -x "$file"
             if ldd "$file" | grep 'not found'; then exit 1; fi
           done
@@ -98,3 +99,26 @@ jobs:
           name: dokky-linux-window
           path: ${{ runner.temp }}/dokky-linux.png
           if-no-files-found: error
+
+  wayland:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: dokky-linux-amd64
+          path: dist_linux
+      - name: Установка на отдельной машине без зависимостей сборки
+        working-directory: dist_linux
+        run: |
+          sha256sum --check SHA256SUMS-linux.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ./Dokky-*-Linux-amd64.deb weston python3-httpx dbus-x11
+      - name: Проверка установленной Докки в Wayland
+        run: |
+          dbus-run-session -- bash scripts/test_tauri_linux.sh wayland
+          sudo apt-get remove -y dokky

@@ -114,7 +114,8 @@ def check(package: Path, tmp: Path):
         (profile / "updates/ready.json").unlink(missing_ok=True)
         started = time.monotonic()
         wait = None
-        proc = subprocess.Popen([exe, "--prefer-software"], cwd=exe.parent, env=env)
+        flags = [] if sys.platform == "linux" and attempt == 0 else ["--prefer-software"]
+        proc = subprocess.Popen([exe, *flags], cwd=exe.parent, env=env)
         try:
             if portable:
                 assert proc.wait(timeout=10) == 0

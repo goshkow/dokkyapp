@@ -4,11 +4,12 @@
     const bridge = channel.objects.koddiWindow;
     if (!bridge) return;
     window.koddiWindowBridge = bridge;
-    // на macOS кнопки окна системные (их ставит хост), своих не рисуем
+    // macOS и Linux используют системные кнопки, в Linux вся рамка принадлежит GTK.
     const mac = document.documentElement.classList.contains('platform-mac');
+    const linux = document.documentElement.classList.contains('platform-linux');
     // окно выпадающего меню - не окно приложения: ни кнопок, ни перетаскивания, мост нужен только для связи
     const popup = new URLSearchParams(location.search).get('role') === 'popup';
-    const controls = mac || popup ? null : document.createElement('nav');
+    const controls = mac || linux || popup ? null : document.createElement('nav');
     if (controls) {
       controls.className = 'desktop-window-controls';
       document.documentElement.dataset.captionMode = 'windows-caption-glyph';
@@ -27,7 +28,7 @@
     }
     // окно тянется за всю верхнюю полосу, кроме кнопок, полей, диалогов и меню
     const skip = 'button,a,input,select,textarea,label,summary,dialog,[role="button"],[role="combobox"],[role="tab"],[role="menu"],[role="dialog"],[contenteditable="true"],.popover,.ai-product-switch,.desktop-window-controls';
-    const isDrag = event => !popup && event.clientY < 46 && !event.target.closest?.(skip);
+    const isDrag = event => !linux && !popup && event.clientY < 46 && !event.target.closest?.(skip);
     // системное перетаскивание съедает отпускание кнопки, и страница считает мышь зажатой: пока не пришло
     // отпускание или новое нажатие, выделение текста под курсором запрещено
     let dragging = false;

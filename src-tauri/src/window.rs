@@ -59,6 +59,16 @@ fn trusted(url: &Url, origin: &str) -> bool {
         && url.path() == "/ui/"
 }
 
+// WebKit also passes iframe navigations to the policy handler. This
+// exception grants navigation only. IPC still requires the local UI.
+fn site_frame(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.origin().ascii_serialization() == "https://dokky.dev"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/app-surface"
+}
+
 fn startup(url: &Url) -> bool {
     matches!(
         url.as_str(),
@@ -158,9 +168,7 @@ fn build_view(
         .on_navigation(move |url| {
             startup(url)
                 || trusted(url, &origin)
-                || (cfg!(target_os = "macos")
-                    && url.origin().ascii_serialization() == "https://dokky.dev"
-                    && url.path() == "/app-surface")
+                || (cfg!(any(target_os = "macos", target_os = "linux")) && site_frame(url))
         })
         .on_new_window(|url, _| {
             open_link(&url);
@@ -748,6 +756,22 @@ mod tests {
             assert!(!trusted(&other.parse().unwrap(), origin));
         }
     }
+    #[test]
+    fn only_dokky_site_frame_may_navigate_without_ipc() {
+        let frame = Url::parse("https://dokky.dev/app-surface?mode=chat").unwrap();
+        assert!(site_frame(&frame));
+        assert!(!trusted(&frame, "http://127.0.0.1:3838"));
+        for bad in [
+            "http://dokky.dev/app-surface",
+            "https://dokky.dev:8443/app-surface",
+            "https://user@dokky.dev/app-surface",
+            "https://dokky.dev.example.org/app-surface",
+            "https://dokky.dev/app-surface/other",
+        ] {
+            assert!(!site_frame(&bad.parse().unwrap()));
+        }
+    }
+
     #[test]
     fn external_links_are_web_only() {
         for bad in [

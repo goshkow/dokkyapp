@@ -83,6 +83,28 @@ async def test_keyring_unavailable_keeps_session_and_rejects_login(tmp_path, mon
     assert list(tmp_path.iterdir()) == [account.store.path]
 
 
+def test_missing_collection_can_only_be_created_on_explicit_login(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    import secretstorage
+
+    connection = Mock()
+    existing = Mock(side_effect=RuntimeError("no default collection"))
+    create = Mock()
+    create.return_value.search_items.return_value = iter(())
+    create.return_value.create_item.return_value.get_secret.return_value = b"x" * 32
+    monkeypatch.setattr(secretstorage, "dbus_init", lambda: connection)
+    monkeypatch.setattr(secretstorage, "get_collection_by_alias", existing)
+    monkeypatch.setattr(secretstorage, "get_default_collection", create)
+    with pytest.raises(keychain.KeychainUnavailable):
+        keychain.linux_key(tmp_path, create=False)
+    existing.assert_called_once_with(connection, "default")
+    create.assert_not_called()
+    assert keychain.linux_key(tmp_path, create=True) == b"x" * 32
+    create.assert_called_once_with(connection)
+    keychain.forget_cached_key()
+
+
 @pytest.mark.skipif(os.getenv("DOKKY_TEST_SECRET_SERVICE") != "1", reason="Isolated CI keyring only")
 @pytest.mark.asyncio
 async def test_secret_service_login_and_reopen(tmp_path, monkeypatch):

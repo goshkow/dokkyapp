@@ -22,6 +22,7 @@ def install_files(root: Path, binary: Path, server: Path) -> None:
     server.rename(app)
     shutil.copy2(binary, app / "DokkyApp")
     run(sys.executable, "scripts/bundle_browser.py", app)
+    run(sys.executable, "scripts/build_license_catalog.py", "--output", app / "koddi/licenses")
     for name in ("DokkyApp", "dokky-backend", "playwright/driver/node",
                  "koddi/computer_use/native/agent-desktop/agent-desktop",
                  "koddi/computer_use/native/agent-desktop/agent-desktop-linux-clipboard-owner"):

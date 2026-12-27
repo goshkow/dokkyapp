@@ -1,4 +1,4 @@
-"""Exercise the actual WKWebView or WebView2 without requiring a debugging socket."""
+"""Exercise the native WebView without requiring a debugging socket."""
 from __future__ import annotations
 
 import json
@@ -19,16 +19,21 @@ def check(exe: Path):
         env.update(DOKKY_PYTHON=sys.executable, DOKKY_TAURI_PROBE="1")
         proc = subprocess.run([exe, "--prefer-software"], cwd=exe.parent, env=env, timeout=70)
         proc.check_returncode()
-        mac = sys.platform == "darwin"
-        for role in ("main", "popup"):
+        platform, frame = {
+            "darwin": ("mac", "macos-native"),
+            "linux": ("linux", "linux-native"),
+            "win32": ("win", "windows-caption-glyph"),
+        }[sys.platform]
+        roles = ("main",) if platform == "linux" else ("main", "popup")
+        for role in roles:
             result = json.loads((root / "profile" / f"probe-{role}.json").read_bytes())
             assert result == {
-                "api": True, "ready": True, "restored": True, "secretVisible": False, "platform": "mac" if mac else "win",
-                "controls": 0 if mac or role == "popup" else 3,
-                "frame": "macos-native" if mac else "windows-caption-glyph",
+                "api": True, "ready": True, "restored": True, "secretVisible": False, "platform": platform,
+                "controls": 3 if platform == "win" and role == "main" else 0,
+                "frame": frame,
             }, (role, result)
         assert not (root / "profile/render-starting").exists()
-        print("OK", os.name, "main, popup, bridge, API, simulated page recovery, shutdown")
+        print("OK", os.name, *roles, "bridge, API, simulated page recovery, shutdown")
 
 
 if __name__ == "__main__":

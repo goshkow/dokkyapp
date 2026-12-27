@@ -1,0 +1,64 @@
+name: Release Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Номер успешного запуска сборки Linux из main"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: release-linux
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'goshkow/dokkyapp'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Проверка источника и контрольной суммы
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" | jq -e \
+            --arg repo "$GH_REPO" --arg commit "$GITHUB_SHA" '
+              .head_repository.full_name == $repo and .head_branch == "main" and
+              .head_sha == $commit and .conclusion == "success" and .event == "workflow_dispatch" and
+              (.path == ".github/workflows/build-linux.yml" or .path == ".github/workflows/build-release.yml")'
+          gh run download "$RUN_ID" -n dokky-linux-amd64 -D release
+          cd release
+          packages=(Dokky-*-Linux-amd64.deb)
+          [[ ${#packages[@]} == 1 ]]
+          pkg=${packages[0]}
+          version=$(dpkg-deb -f "$pkg" Version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$pkg" == "Dokky-$version-Linux-amd64.deb" ]]
+          [[ "$(dpkg-deb -f "$pkg" Architecture)" == amd64 && "$(dpkg-deb -f "$pkg" Package)" == dokky ]]
+          sha256sum "$pkg" | diff -u SHA256SUMS-linux.txt -
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          echo "PKG=$pkg" >> "$GITHUB_ENV"
+      - name: Добавление Linux к существующему релизу без замены файлов
+        working-directory: release
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO/releases/tags/$TAG"
+          release=$(gh api "$api")
+          jq -e '.draft == false and .prerelease == false and .immutable != true' <<< "$release"
+          for file in "$PKG" SHA256SUMS-linux.txt; do
+            expected="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            query='.assets[] | select(.name == $name) | .digest'
+            existing=$(jq -r --arg name "$file" "$query" <<< "$release")
+            if [[ -z "$existing" ]]; then
+              gh release upload "$TAG" "$file"
+            fi
+            actual=$(gh api "$api" | jq -r --arg name "$file" "$query")
+            [[ "$actual" == "$expected" ]]
+            echo "$file  $actual"
+          done

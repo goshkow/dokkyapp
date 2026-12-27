@@ -86,7 +86,10 @@ def linux_key(profile: Path, *, create: bool) -> bytes:
             import secretstorage
 
             with closing(secretstorage.dbus_init()) as connection:
-                collection = secretstorage.get_collection_by_alias(connection, "default")
+                collection = (
+                    secretstorage.get_default_collection(connection)
+                    if create else secretstorage.get_collection_by_alias(connection, "default")
+                )
                 collection.ensure_not_locked()
                 item = next(collection.search_items(attributes), None)
                 if item is None:
