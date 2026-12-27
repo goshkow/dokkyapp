@@ -108,6 +108,7 @@ fn build_view(
     };
     let params = json!({
         "origin": origin, "platform": platform,
+        "timings": cfg!(target_os = "linux") && std::env::var("KODDI_INTERNAL_TEST").as_deref() == Ok("1"),
         "role": role, "render": mode, "glass": glass, "off": look["glass_off"],
         "theme":look["theme"], "color":look["color"]
     });
@@ -544,6 +545,9 @@ async fn desktop(window: WebviewWindow, action: String, data: Value) -> Result<V
         if std::env::var_os("KODDI_INTERNAL_TEST").is_some() {
             if matches!(action.as_str(), "ready" | "interactive") {
                 eprintln!("Dokky startup: main {action}");
+                if let Ok(times) = serde_json::from_value::<[u64; 8]>(data.clone()) {
+                    eprintln!("Dokky startup ms [first byte, HTML, DOM, DCL, CSS, JS, controls, ready] {times:?}");
+                }
             } else if action == "frame" {
                 if let Some(flags) = data["startupFlags"].as_u64() {
                     eprintln!("Dokky startup: WebKit state {flags}");

@@ -1,6 +1,6 @@
 // Document-start script, injected only into the local, top-level application page.
 (() => {
-  const { origin, platform, role, render, glass, off, theme, color } = __DOKKY_CONFIG__;
+  const { origin, platform, role, render, glass, off, theme, color, timings } = __DOKKY_CONFIG__;
   const splash = location.href.startsWith('http://tauri.localhost/') || location.href.startsWith('tauri://localhost/');
   if (self !== top || (!splash && (location.origin !== origin || location.pathname !== '/ui/'))) return;
   window.koddiDesktop = true;
@@ -120,7 +120,17 @@
       if (!window.koddiWindowBridge) return;
       // Focusing the native window may be delayed by the OS. The updater
       // needs the bridge and a mounted screen, independently of focus.
-      send('ready');
+      let metrics = null;
+      if (timings) {
+        try {
+          // Only fixed numeric milestones, never URLs, in the isolated CI profile.
+          const nav = performance.getEntriesByType('navigation')[0];
+          const end = file => performance.getEntriesByName(origin + '/ui/' + file)[0]?.responseEnd ?? 0;
+          metrics = [nav.responseStart, nav.responseEnd, nav.domInteractive, nav.domContentLoadedEventEnd,
+            end('app.css'), end('app.js'), end('desktop-window.js'), performance.now()].map(Math.round);
+        } catch { /* Older WebKit versions can omit navigation timings. */ }
+      }
+      send('ready', metrics);
       if (firstScreen) firstScreen.then(() => send('interactive'));
     };
     document.head.append(script);

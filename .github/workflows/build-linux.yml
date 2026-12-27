@@ -53,10 +53,8 @@ jobs:
         run: |
           python -m ruff check backend tests scripts
           dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/test_tauri_linux.sh tests
-      - name: Сборка оболочки и тесты Rust
-        run: |
-          cargo test --release --locked --features custom-protocol --manifest-path src-tauri/Cargo.toml
-          cargo build --release --locked --features custom-protocol --manifest-path src-tauri/Cargo.toml
+      - name: Тесты Rust
+        run: cargo test --release --locked --features custom-protocol --manifest-path src-tauri/Cargo.toml
       - uses: actions/cache/save@v6
         if: steps.rust.outputs.cache-hit != 'true'
         with:
@@ -65,7 +63,7 @@ jobs:
             ~/.cargo/git
             src-tauri/target/release
           key: ${{ steps.rust.outputs.cache-primary-key }}
-      - name: Сборка deb
+      - name: Сборка оболочки и пакета deb
         run: python scripts/build_tauri_linux.py
       - name: Установка в систему и проверка состава
         working-directory: dist_linux
