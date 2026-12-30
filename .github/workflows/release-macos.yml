@@ -58,6 +58,8 @@ jobs:
             echo "Тег $tag не совпадает с версией $version" >&2
             exit 1
           fi
+          # сборка без прежнего сертификата не пройдёт проверку установленной Докки
+          jq -e '.update_compatible == true and .ad_hoc_signed == false' "release/Dokky-$version-macOS-arm64.json"
           cd release
           shasum -a 256 *.dmg > SHA256SUMS-macos.txt
           cd ..

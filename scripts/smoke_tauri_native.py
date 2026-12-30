@@ -27,11 +27,17 @@ def check(exe: Path):
         roles = ("main",) if platform == "linux" else ("main", "popup")
         for role in roles:
             result = json.loads((root / "profile" / f"probe-{role}.json").read_bytes())
+            if sys.platform == "darwin" and role == "main":
+                assert result.pop("visibility") == "visible", result
             assert result == {
                 "api": True, "ready": True, "restored": True, "secretVisible": False, "platform": platform,
                 "controls": 3 if platform == "win" and role == "main" else 0,
                 "frame": frame,
             }, (role, result)
+        if sys.platform == "darwin":
+            metrics = json.loads((root / "profile/probe-frame.json").read_bytes())
+            print("macOS", metrics)
+            assert metrics["left"] >= 12 and abs(metrics["center"] - 26) <= 3, metrics
         assert not (root / "profile/render-starting").exists()
         print("OK", os.name, *roles, "bridge, API, simulated page recovery, shutdown")
 

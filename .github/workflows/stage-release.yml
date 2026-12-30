@@ -55,6 +55,8 @@ jobs:
           for arch in arm64 x86_64; do
             gh run download "$MACOS_RUN" -n "dokky-dmg-$arch" -D release
           done
+          # сборка без прежнего сертификата не пройдёт проверку установленной Докки
+          jq -e '.update_compatible == true and .ad_hoc_signed == false' "release/Dokky-$VERSION-macOS-arm64.json"
           cd release
           for arch in arm64 x86_64; do
             file="Dokky-$VERSION-macOS-$arch.dmg"

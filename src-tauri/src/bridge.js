@@ -117,7 +117,7 @@
     // On the transition from the splash to loopback, WebKit can load
     // the guard's text-only denial before it sends the Strict cookie.
     // Retry once from the same origin. Never treat that reply as ready.
-    if (!splash && platform === 'linux' && document.contentType === 'text/plain' &&
+    if (!splash && (platform === 'linux' || platform === 'mac') && document.contentType === 'text/plain' &&
         !document.querySelector('#root')) {
       try {
         const key = 'dokky-loopback-retry';

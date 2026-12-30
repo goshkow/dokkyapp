@@ -202,7 +202,6 @@ fn build_view(
         {
             builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .traffic_light_position(tauri::LogicalPosition::new(18., 19.))
                 .hidden_title(true)
                 .transparent(glass);
         }
@@ -227,6 +226,8 @@ fn build_view(
     #[cfg(windows)]
     crate::windows::install(&view)?;
     if !popup {
+        #[cfg(target_os = "macos")]
+        crate::macos::prepare_frame(&view, &app.state::<Desktop>().glass_look.lock().unwrap())?;
         geometry::restore(&view, &session.profile);
     }
     let cookie = Cookie::build(("koddi_desktop_session", session.key.clone()))
@@ -238,6 +239,10 @@ fn build_view(
     view.set_cookie(cookie)?;
     if !popup {
         view.show()?;
+        #[cfg(all(debug_assertions, target_os = "macos"))]
+        if probing(&session.profile) {
+            crate::macos::probe_frame(&view, session.profile.join("probe-frame.json"))?;
+        }
     }
     Ok(view)
 }

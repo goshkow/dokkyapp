@@ -3,8 +3,8 @@
 use objc2::{rc::Retained, runtime::AnyClass, MainThreadMarker};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSAutoresizingMaskOptions, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
-    NSWindowOrderingMode,
+    NSAutoresizingMaskOptions, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSToolbar,
+    NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWindowToolbarStyle,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use serde::Deserialize;
@@ -16,6 +16,78 @@ use tauri::{
 
 pub fn supported() -> bool {
     AnyClass::get(c"NSGlassEffectView").is_some()
+}
+
+fn configured_radius(settings: &serde_json::Value) -> f64 {
+    settings["radius"].as_f64().unwrap_or(30.).clamp(8., 64.)
+}
+
+// системная панель держит светофор по центру строки при смене размера и фокуса.
+pub fn prepare_frame(view: &WebviewWindow, settings: &serde_json::Value) -> tauri::Result<()> {
+    let radius = configured_radius(settings);
+    view.with_webview(move |platform| {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let web = unsafe { &*platform.inner().cast::<NSView>() };
+        let Some(window) = web.window() else { return };
+        let toolbar = NSToolbar::new(mtm);
+        toolbar.setAllowsUserCustomization(false);
+        window.setToolbar(Some(&toolbar));
+        window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        window.setTitlebarAppearsTransparent(true);
+        if supported() {
+            frame_radius(&window, radius);
+        }
+    })
+}
+
+fn frame_radius(window: &NSWindow, radius: f64) -> f64 {
+    use objc2::{msg_send, runtime::NSObjectProtocol, sel};
+    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return 0.;
+    }
+    // как в прежней оболочке, меняем контур самого окна вместе с подложкой.
+    // закрытые методы AppKit доступны не на всех версиях macOS.
+    if window.respondsToSelector(sel!(_cornerRadius)) {
+        let current: f64 = unsafe { msg_send![window, _cornerRadius] };
+        if !window.respondsToSelector(sel!(_setCornerRadius:)) {
+            return current;
+        }
+        if (current - radius).abs() > 0.01 {
+            let _: () = unsafe { msg_send![window, _setCornerRadius: radius] };
+            window.invalidateShadow();
+        }
+    }
+    radius
+}
+
+#[cfg(debug_assertions)]
+pub fn probe_frame(view: &WebviewWindow, path: std::path::PathBuf) -> tauri::Result<()> {
+    view.with_webview(move |platform| {
+        let web = unsafe { &*platform.inner().cast::<NSView>() };
+        if let Some(window) = web.window() {
+            if let Some(metrics) = frame_metrics(&window) {
+                let _ = std::fs::write(path, metrics.to_string());
+            }
+        }
+    })
+}
+
+#[cfg(debug_assertions)]
+fn frame_metrics(window: &NSWindow) -> Option<serde_json::Value> {
+    use objc2::{msg_send, runtime::NSObjectProtocol, sel};
+    use objc2_app_kit::NSWindowButton;
+    let close = window.standardWindowButton(NSWindowButton::CloseButton)?;
+    let rect = close.convertRect_toView(close.bounds(), None);
+    let center = window.frame().size.height - rect.origin.y - rect.size.height / 2.;
+    let radius = window
+        .respondsToSelector(sel!(_cornerRadius))
+        .then(|| unsafe {
+            let value: f64 = msg_send![window, _cornerRadius];
+            value
+        });
+    Some(serde_json::json!({"left":rect.origin.x, "center":center, "radius":radius}))
 }
 
 thread_local! {
@@ -52,7 +124,7 @@ pub fn update(
         return Ok(());
     }
     let dark = state.theme != "light";
-    let radius = settings["radius"].as_f64().unwrap_or(30.).clamp(8., 64.);
+    let radius = configured_radius(settings);
     let look = &settings[if dark { "dark" } else { "light" }];
     let factor = look["base"]
         .as_f64()
@@ -97,6 +169,7 @@ pub fn update(
         } else {
             None
         });
+        let radius = frame_radius(&window, radius);
         BASE.with(|store| {
             let mut base = store.borrow_mut();
             if !state.enabled {

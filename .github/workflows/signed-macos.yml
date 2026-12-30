@@ -1,0 +1,85 @@
+name: Выпустить подписанную Докки для Apple Silicon
+
+# временная ветка содержит проверенный локально образ. Тег ставится на исходники из main.
+on:
+  push:
+    branches: ['codex/macos-release-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signed-macos-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.repository == 'goshkow/dokkyapp' && github.actor == 'goshkow' && github.event.created && !github.event.deleted
+    runs-on: macos-latest
+    timeout-minutes: 20
+    outputs:
+      source: ${{ steps.check.outputs.source }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Сверка исходников и версии
+        id: check
+        run: |
+          set -euo pipefail
+          source=$(git rev-parse HEAD^)
+          main=$(git ls-remote https://github.com/goshkow/dokkyapp.git refs/heads/main | cut -f1)
+          [[ "$source" == "$main" ]]
+          git diff --exit-code "$source" HEAD -- . ':(exclude)signed-payload'
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_REF_NAME" == "codex/macos-release-$version" ]]
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Сборка DMG из подписанного приложения
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements-dmg.txt
+          bash scripts/package_signed_macos.sh "$VERSION" signed-payload release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-macos-arm64
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-macos-arm64
+          path: release
+      - name: Публикация нового выпуска
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.package.outputs.version }}
+          SOURCE: ${{ needs.package.outputs.source }}
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum --check SHA256SUMS-macos.txt
+          tag="v$VERSION"
+          base="Dokky-$VERSION-macOS-arm64"
+          jq -e --arg v "$VERSION" '.app_version == $v and .update_compatible == true and .ad_hoc_signed == false' "$base.json"
+          [[ "$(git ls-remote https://github.com/goshkow/dokkyapp.git refs/heads/main | cut -f1)" == "$SOURCE" ]]
+          [[ -z "$(git ls-remote https://github.com/goshkow/dokkyapp.git "refs/tags/$tag")" ]]
+          gh release create "$tag" "$base.dmg" "$base.json" SHA256SUMS-macos.txt "RELEASE_NOTES-$VERSION.md" \
+            --target "$SOURCE" --title "Докки $VERSION для macOS" --notes-file "RELEASE_NOTES-$VERSION.md" --latest

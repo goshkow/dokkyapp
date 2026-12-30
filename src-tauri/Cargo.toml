@@ -1,6 +1,6 @@
 [package]
 name = "dokky"
-version = "1.3.0"
+version = "1.3.1"
 edition = "2021"
 publish = false
 
@@ -35,7 +35,7 @@ windows-sys = {version = "0.61", features=["Win32_UI_Input_KeyboardAndMouse", "W
 objc2 = "0.6"
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSString"] }
-objc2-app-kit = {version = "0.3", default-features = false, features=["NSAppearance", "NSGlassEffectView", "NSView", "NSColor", "NSWindow", "NSResponder", "NSGraphics", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSControl", "NSCell", "NSProgressIndicator", "NSMenu", "NSMenuItem", "NSStatusItem", "NSTextField", "NSFont"]}
+objc2-app-kit = {version = "0.3", default-features = false, features=["NSAppearance", "NSGlassEffectView", "NSView", "NSColor", "NSWindow", "NSToolbar", "NSResponder", "NSGraphics", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSControl", "NSCell", "NSProgressIndicator", "NSMenu", "NSMenuItem", "NSStatusItem", "NSTextField", "NSFont"]}
 
 [profile.release]
 lto = "thin"

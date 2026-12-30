@@ -31,6 +31,27 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+# это публичный отпечаток сертификата из designated requirement версии 1.2.2
+UPDATE_REQUIREMENT = (
+    'identifier "com.goshkow.dokky" and certificate root = H"96ce496581ebe93f220618d59765f80e5e9905ef"'
+)
+
+
+def check_update_signature(bundle: Path, architecture: str, *, test_build: bool) -> bool:
+    run("codesign", "--verify", "--deep", "--strict", str(bundle))
+    if "arm64" not in architecture.split():
+        return False
+    result = subprocess.run(
+        ["codesign", "--verify", "--deep", "--strict", "-R=" + UPDATE_REQUIREMENT, str(bundle)],
+        capture_output=True, text=True,
+    )
+    if result.returncode == 0:
+        return True
+    if not test_build:
+        raise ValueError("Подпись несовместима с установленной Докки 1.2.2. Для проверки без выпуска есть --test-build")
+    return False
+
+
 def resolve_output(value: Path, bundle: Path) -> Path:
     output = value.absolute()
     if os.path.lexists(output):
@@ -48,6 +69,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, help="Готовая папка Докки.app")
     parser.add_argument("--output", required=True, type=Path, help="Новый файл .dmg")
+    parser.add_argument("--test-build", action="store_true", help="Разрешить образ для тестов без совместимой подписи")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("dmgbuild работает только на macOS")
@@ -68,9 +90,12 @@ def main() -> None:
     executable = bundle / "Contents/MacOS" / name
     if not executable.is_file() or executable.is_symlink():
         parser.error("Не найден обычный файл executable")
-    run("codesign", "--verify", "--deep", "--strict", str(bundle))
     executable_hash = digest(executable)
     architecture = run("lipo", "-archs", str(executable))
+    try:
+        compatible = check_update_signature(bundle, architecture, test_build=args.test_build)
+    except ValueError as error:
+        parser.error(str(error))
     signature = subprocess.run(
         ["codesign", "-dvv", str(bundle)], check=True, capture_output=True, text=True
     ).stderr
@@ -83,7 +108,8 @@ def main() -> None:
     def check_copy(mount_point: str, _options: dict) -> None:
         # dmgbuild копирует через ditto; отдельно проверяем результат до упаковки
         copied = Path(mount_point) / "Докки.app"
-        run("codesign", "--verify", "--deep", "--strict", str(copied))
+        if check_update_signature(copied, architecture, test_build=args.test_build) != compatible:
+            raise ValueError("Подпись приложения изменилась при копировании")
         if digest(copied / "Contents/MacOS" / name) != executable_hash:
             raise ValueError("Хеш executable после копирования отличается")
         if os.readlink(Path(mount_point) / "Программы") != "/Applications":
@@ -133,6 +159,7 @@ def main() -> None:
             "app_build": info.get("CFBundleVersion"),
             "architecture": architecture,
             "source_executable_sha256": executable_hash,
+            "update_compatible": compatible,
             "ad_hoc_signed": "Signature=adhoc" in signature,
             "notarization_performed": False,
             "dmgbuild_version": importlib.metadata.version("dmgbuild"),

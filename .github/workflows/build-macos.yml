@@ -124,7 +124,7 @@ jobs:
       - name: DMG
         run: |
           mkdir -p release
-          python scripts/build_macos_dmg.py dist_macos/Докки.app \
+          python scripts/build_macos_dmg.py --test-build dist_macos/Докки.app \
             --output "release/Dokky-${{ steps.version.outputs.value }}-macOS-${{ matrix.arch }}.dmg"
 
           cd release

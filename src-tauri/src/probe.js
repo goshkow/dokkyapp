@@ -26,7 +26,8 @@
       await invoke('probeLoss');
       return;
     }
-    await invoke('probe', {platform, ready, restored, controls, api: api.ok, frame: frame.mode,
+    const visibility = platform === 'mac' && !popup ? document.visibilityState : undefined;
+    await invoke('probe', {platform, ready, visibility, restored, controls, api: api.ok, frame: frame.mode,
       secretVisible: document.cookie.includes('koddi_desktop_session')});
   })().catch(e => invoke('probe', {error: String(e).slice(0,200)}));
 })();

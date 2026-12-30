@@ -59,3 +59,27 @@ def test_dangling_destination_link_is_not_followed(tmp_path):
     with pytest.raises(ValueError, match="уже существует"):
         MODULE.resolve_output(destination, tmp_path / "Докки.app")
     assert destination.is_symlink()
+
+
+def test_update_requires_legacy_certificate(monkeypatch, tmp_path):
+    checks = []
+
+    def verify(cmd, **kwargs):
+        checks.append(cmd)
+        return MODULE.subprocess.CompletedProcess(cmd, int(any(arg.startswith("-R=") for arg in cmd)), "", "")
+
+    monkeypatch.setattr(MODULE.subprocess, "run", verify)
+    with pytest.raises(ValueError, match="1.2.2"):
+        MODULE.check_update_signature(tmp_path, "arm64", test_build=False)
+    assert "-R=" + MODULE.UPDATE_REQUIREMENT in checks[-1]
+    assert not MODULE.check_update_signature(tmp_path, "arm64", test_build=True)
+    assert not MODULE.check_update_signature(tmp_path, "x86_64", test_build=False)
+
+
+def test_test_build_still_rejects_broken_signature(monkeypatch, tmp_path):
+    def invalid(cmd, **kwargs):
+        return MODULE.subprocess.CompletedProcess(cmd, 1, "", "invalid")
+
+    monkeypatch.setattr(MODULE.subprocess, "run", invalid)
+    with pytest.raises(RuntimeError, match="invalid"):
+        MODULE.check_update_signature(tmp_path, "arm64", test_build=True)
