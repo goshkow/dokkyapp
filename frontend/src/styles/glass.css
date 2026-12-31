@@ -1,6 +1,4 @@
-/* Liquid Glass (macOS 26+)
-   Класс html.glass ставит lib/glass.ts. Одно нативное стекло лежит под всем окном и меняется вместе с ним;
-   плитки меню, карточки и поле ввода - полупрозрачные заливки самой страницы, поэтому с анимацией они не расходятся. */
+/* в Tauri нативные NSGlassEffectView находятся под прозрачным WKWebView */
 html.glass {
   --glass-gap: 8px;
   --glass-radius: 24px;
@@ -31,6 +29,12 @@ html.glass .sidebar-panel {
   border-radius: var(--glass-radius);
   background: var(--tile-fill);
 }
+/* строка системных кнопок уже входит в высоту шапки. Прокрутка начинается ниже переключателя. */
+html.glass.glass-underlay .sidebar-panel { padding-top: 0; }
+html.glass.glass-underlay .side-top {
+  height: calc(var(--controls-h) + var(--brand-row-h) - var(--glass-gap));
+}
+html.glass.glass-underlay .sidebar-scroll { --scroll-fade-top: 12px; }
 html.glass .left-collapsed .sidebar-panel { transform: translateX(calc(-100% - var(--glass-gap) * 2)); }
 html.glass .side-top::before, html.glass .side-bottom::before { display: none; }
 
@@ -40,8 +44,8 @@ html.glass .shell-controls-left { left: max(var(--controls-left-min), calc(var(-
 /* список чатов растворяется у краёв вместо затемнения */
 /* внизу список гаснет до строки профиля, а размытие идёт под всем подвалом до края плитки - иначе текст проступал под именем */
 html.glass .sidebar-scroll {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 26px, #000 calc(100% - 104px), transparent calc(100% - 56px));
-  mask-image: linear-gradient(to bottom, transparent 0, #000 26px, #000 calc(100% - 104px), transparent calc(100% - 56px));
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-top, 26px), #000 calc(100% - 104px), transparent calc(100% - 56px));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-top, 26px), #000 calc(100% - 104px), transparent calc(100% - 56px));
 }
 html.glass .sidebar-panel::after {
   content: "";
@@ -82,9 +86,9 @@ html.glass main.chat-page .chat-edge-fade-bottom {
     color-mix(in srgb, var(--glass-base) 36%, transparent) calc(100% - 14px),
     transparent 100%);
 }
-/* над полем открыт слой, и стекло лежит ниже страницы: затемнение закрыло бы его целиком, поэтому лента гаснет сама над полем */
-html.glass.tiles-under main.chat-page .chat-edge-fade-bottom { display: none; }
-html.glass.tiles-under .chat-page:not([data-home]) > #feed {
+/* в Tauri стекло всегда под страницей. Гасим только ленту, иначе затемнение закроет и само стекло */
+html.glass:is(.tiles-under, .glass-underlay) main.chat-page .chat-edge-fade-bottom { display: none; }
+html.glass:is(.tiles-under, .glass-underlay) .chat-page:not([data-home]) > #feed {
   --feed-end: calc(100% - var(--feed-bottom, 140px) + 4px);
   -webkit-mask-image: linear-gradient(to bottom, transparent calc(var(--feed-top, 84px) - 30px), #000 calc(var(--feed-top, 84px) + 6px), #000 calc(var(--feed-end) - 30px), transparent var(--feed-end));
   mask-image: linear-gradient(to bottom, transparent calc(var(--feed-top, 84px) - 30px), #000 calc(var(--feed-top, 84px) + 6px), #000 calc(var(--feed-end) - 30px), transparent var(--feed-end));
@@ -191,8 +195,8 @@ html.tile .tile-home-tab .surface-icon { flex: none; }
 :root { --capsule: #0b0b0c; }
 :root[data-theme="light"] { --capsule: #e2e2e5; }
 
-/* кнопки ряда над полем остаются на странице: от них рамка настоящего стекла, меню и клавиатура. Рисует их плитка над ними */
-html.native-tiles:not(.tile) .composer-toolbar :is(.workspace-selector, .select-trigger)[data-glass] {
+/* геометрия стекла общая. Только с отдельной плиткой подпись рисуется во втором виде */
+html.glass:not(.tile) .composer-toolbar :is(.workspace-selector, .select-trigger)[data-glass] {
   position: relative;
   min-height: 28px;
   padding: 0 11px;
@@ -200,8 +204,9 @@ html.native-tiles:not(.tile) .composer-toolbar :is(.workspace-selector, .select-
   border-radius: 999px;
   background: transparent;
   box-shadow: none;
-  color: transparent;
+  color: var(--text);
 }
+html.native-tiles:not(.tile) .composer-toolbar :is(.workspace-selector, .select-trigger)[data-glass] { color: transparent; }
 html.native-tiles:not(.tile) .composer-toolbar :is(.workspace-selector, .select-trigger)[data-glass] > * { visibility: hidden; }
 html.tile .composer-toolbar .tile-control {
   position: fixed;

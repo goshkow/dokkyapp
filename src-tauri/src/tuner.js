@@ -4,7 +4,7 @@
   const invoke = (data = null) => window.__TAURI_INTERNALS__.invoke('desktop', {action:'glassLook',data});
   const defaults = () => ({
     radius:30, dark:{style:0,tint:[.1961,.1961,.1961,.64],base:.8},
-    light:{style:1,tint:[1,1,1,.8],base:1}
+    light:{style:0,tint:[.8,.8,.82,.32],base:1}
   });
   const fields = [
     ['Оттенок: красный',0,255,''], ['Оттенок: зелёный',0,255,''], ['Оттенок: синий',0,255,''],

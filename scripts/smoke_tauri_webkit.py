@@ -70,7 +70,8 @@ def scenario_glass():
         page.set_viewport_size({"width": 1152, "height": 780})
         page.wait_for_function("""() => window.lastGlass?.enabled &&
             lastGlass.vw === innerWidth && lastGlass.vh === innerHeight &&
-            lastGlass.regions.length >= 2 &&
+            ['composer', 'pill', 'product', 'mode'].every(id =>
+                lastGlass.regions.some(r => r.id === id && r.r > 0)) &&
             lastGlass.regions.every(r => r.id && r.w > 0 && r.h > 0 &&
                 [r.x, r.y, r.r].every(Number.isFinite))""")
         page.wait_for_timeout(1200)
@@ -81,6 +82,26 @@ def scenario_glass():
         panel = page.get_by_role("dialog", name="Настройка стекла")
         panel.get_by_role("button", name="Закрыть").click()
         panel.wait_for(state="hidden")
+        smoke_next.open_chat(page)
+        page.wait_for_function("""() => {
+            const field = document.querySelector('#composer [data-field="live"]').getBoundingClientRect();
+            const rect = lastGlass.regions.find(r => r.id === 'composer');
+            return rect && Math.abs(rect.y - field.top) < 1 && field.top > innerHeight / 2;
+        }""")
+        assert page.evaluate("""() => {
+            const box = selector => document.querySelector(selector).getBoundingClientRect();
+            const controls = document.querySelectorAll('.composer-toolbar [data-glass]');
+            return document.visibilityState === 'visible' &&
+                box('.side-tiles').top >= box('.mode-switch').bottom + 8 &&
+                box('.sidebar-scroll').top >= box('.side-tiles').bottom &&
+                getComputedStyle(document.querySelector('.chat-edge-fade-bottom')).display === 'none' &&
+                controls.length === 3 && [...controls].every(node => {
+                    const box = node.getBoundingClientRect();
+                    const r = lastGlass.regions.find(r => r.id === node.dataset.glass);
+                    return r && Math.abs(r.x - box.left) < 1 && Math.abs(r.y - box.top) < 1 &&
+                        Math.abs(r.w - box.width) < 1 && Math.abs(r.h - box.height) < 1;
+                });
+        }""")
 
 
 def scenario_local_backend():

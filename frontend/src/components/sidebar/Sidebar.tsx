@@ -1,4 +1,6 @@
 import { useState, type UIEvent } from 'react';
+import { singleWebView } from '../../lib/glass';
+import { isMac } from '../../lib/platform';
 import { useLimits } from '../../state/limits';
 import { openBilling } from '../../state/remote';
 import { useSurface } from '../../state/surface';
@@ -18,6 +20,7 @@ function ResetButton() {
 
 /** Левое меню по образцу нового меню сайта: название с переключателем режима, плитки разделов, список чатов и нижний блок с аккаунтом. */
 export function Sidebar() {
+  const fixedNav = isMac() && singleWebView();
   const development = useUi((state) => state.scope === 'development');
   const site = useSurface((state) => state.status !== 'off');
   const [scrolled, setScrolled] = useState(false);
@@ -34,8 +37,9 @@ export function Sidebar() {
           <ModeSwitch />
         </span>
       </div>
+      {fixedNav && <Nav />}
       <div className="sidebar-scroll" onScroll={onScroll}>
-        <Nav />
+        {!fixedNav && <Nav />}
         <ResetButton />
         {site && !development ? <SurfaceChatLists /> : <ChatLists />}
       </div>

@@ -130,12 +130,12 @@ pub fn update(
         .as_f64()
         .unwrap_or(if dark { 0.8 } else { 1.0 })
         .clamp(0.3, 1.5);
-    let regular = look["style"].as_i64().map(|n| n != 1).unwrap_or(dark);
+    let regular = look["style"].as_i64() != Some(1);
     let [red, green, blue, alpha] = serde_json::from_value::<[f64; 4]>(look["tint"].clone())
         .unwrap_or(if dark {
             [0.1961, 0.1961, 0.1961, 0.64]
         } else {
-            [1., 1., 1., 0.8]
+            [0.8, 0.8, 0.82, 0.32]
         })
         .map(|c| c.clamp(0., 1.));
     view.with_webview(move |platform| {

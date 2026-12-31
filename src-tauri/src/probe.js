@@ -27,7 +27,20 @@
       return;
     }
     const visibility = platform === 'mac' && !popup ? document.visibilityState : undefined;
-    await invoke('probe', {platform, ready, visibility, restored, controls, api: api.ok, frame: frame.mode,
+    let layout;
+    if (platform === 'mac' && !popup && root.classList.contains('glass-capable')) {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const bottom = rect('.mode-switch').bottom;
+      layout = {
+        glass: root.classList.contains('glass'),
+        gap: rect('.side-tiles').top - bottom,
+        scrollGap: rect('.sidebar-scroll').top - bottom,
+        controls: [...document.querySelectorAll('.composer-toolbar [data-glass]')].map(node => node.dataset.glass),
+        live: !!document.querySelector('#composer [data-field="live"] #prompt'),
+        fade: getComputedStyle(document.querySelector('.chat-edge-fade-bottom')).display,
+      };
+    }
+    await invoke('probe', {platform, ready, visibility, layout, restored, controls, api: api.ok, frame: frame.mode,
       secretVisible: document.cookie.includes('koddi_desktop_session')});
   })().catch(e => invoke('probe', {error: String(e).slice(0,200)}));
 })();

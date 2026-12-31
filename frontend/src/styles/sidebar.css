@@ -53,6 +53,17 @@ html[data-theme="light"] .brand-mark { filter: invert(1); }
 .sidebar-scroll::-webkit-scrollbar { display: none; }
 .sidebar-nav { display: block; padding: 0 0 4px; }
 
+/* в едином окне на macOS прокручиваются списки, а не кнопки разделов */
+.sidebar-panel > .sidebar-nav {
+  flex: none;
+  padding-top: 8px;
+  max-height: 45%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.sidebar-panel > .sidebar-nav + .sidebar-scroll { margin-top: 0; padding-top: 0; }
+.sidebar-panel > .side-top:has(+ .sidebar-nav)::before { display: none; }
+
 /* плитки разделов: пять равных квадратов в ряд */
 .side-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 4px 2px 6px; }
 /* в широком меню плитка тянется только в ширину */

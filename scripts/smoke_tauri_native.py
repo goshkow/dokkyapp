@@ -29,6 +29,12 @@ def check(exe: Path):
             result = json.loads((root / "profile" / f"probe-{role}.json").read_bytes())
             if sys.platform == "darwin" and role == "main":
                 assert result.pop("visibility") == "visible", result
+                layout = result.pop("layout", None)
+                if layout is not None:
+                    assert layout["glass"] and layout["live"], layout
+                    assert layout["gap"] >= 8 and layout["scrollGap"] > layout["gap"], layout
+                    assert layout["controls"] == ["pill", "product", "mode"], layout
+                    assert layout["fade"] == "none", layout
             assert result == {
                 "api": True, "ready": True, "restored": True, "secretVisible": False, "platform": platform,
                 "controls": 3 if platform == "win" and role == "main" else 0,

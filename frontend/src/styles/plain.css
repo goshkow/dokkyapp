@@ -73,12 +73,13 @@ html:not(.glass) .composer-toolbar :is(.workspace-selector, .select-trigger) > s
 html:not(.glass) .composer-toolbar :is(.workspace-selector:hover, .select-trigger:hover:not(:disabled), .select-trigger[aria-expanded="true"]) { background: var(--solid-hover); }
 
 /* в узком чате сначала сокращаем название папки, сохраняя разрешения и режим */
-html:not(.glass) #composer[data-product-scope="development"] .composer-toolbar { container: code-controls / inline-size; }
+html:not(.native-tiles, .tile) #composer[data-product-scope="development"] .composer-toolbar { container: code-controls / inline-size; }
 @container code-controls (width >= 0px) {
   .agent-controls { flex-shrink: 0; max-width: calc(100% - 96px); }
   .agent-controls .select-trigger:last-child { flex-shrink: 0; }
 }
 @container code-controls (width < 460px) {
+  html:not(.native-tiles, .tile) .composer-toolbar .select-trigger[data-glass],
   html:not(.glass) .composer-toolbar .select-trigger { padding-inline: 8px; gap: 4px; }
 }
 @container code-controls (width < calc(13em + 155px)) {

@@ -3,7 +3,7 @@ import { ArrowDown, ChevronRight, Folder, ListTodo, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { watchComposerBar } from '../../state/composerBar';
 import { surfaceShown, useSurface } from '../../state/surface';
-import { useNativeTiles } from '../../lib/glass';
+import { useGlassUnderlay, useNativeTiles } from '../../lib/glass';
 import { PERMISSION_OPTIONS } from '../../lib/permissions';
 import { useFeedUi } from '../../state/feedUi';
 import { changeChatModel, chooseWorkspace, savePermission } from '../../state/chat';
@@ -55,7 +55,9 @@ export function Composer() {
   const bar = useRef<HTMLElement>(null);
   // страница сайта поверх занимает те же плитки своими пилюлями
   const siteOver = useSurface((state) => surfaceShown(state, scope));
-  const barGlass = native && !siteOver;
+  // Tauri рисует стекло под живыми кнопками. Копии нужны только хосту с отдельными плитками.
+  const underlay = useGlassUnderlay();
+  const barGlass = (native || underlay) && !siteOver;
   const menu = useFieldHost((s) => s.menu);
   const expanded = useFieldHost((s) => s.expanded);
   const height = useFieldHost((s) => s.height);
@@ -100,7 +102,7 @@ export function Composer() {
   const reasoningDisabled = running || busy || load !== 'ready' || (chatOpen && !hasSession);
 
   const locked = development && access.locked;
-  useEffect(() => (barGlass && !locked && bar.current ? watchComposerBar(bar.current) : undefined), [barGlass, locked]);
+  useEffect(() => (native && barGlass && !locked && bar.current ? watchComposerBar(bar.current) : undefined), [native, barGlass, locked]);
 
   // у Free, пробного периода и Base Докки Code закрыт: вместо поля ввода приглашение, чат остаётся доступным для чтения
   if (locked) return <LockedComposer />;

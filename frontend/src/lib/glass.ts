@@ -142,15 +142,18 @@ function animatedTargets(): Set<Element> | null {
   return targets;
 }
 
+export const singleWebView = (): boolean => !!window.koddiDesktopLink && !window.koddiTiles;
+const glassUnderlay = (): boolean => active && singleWebView();
+
 function collect(): Region[] {
   const regions: Region[] = [];
   const seen = new Set<string>();
   const animated = animatedTargets();
-  const singleView = window.koddiDesktopLink && !window.koddiTiles;
+  const singleView = glassUnderlay();
   const selector = singleView ? '[data-glass], .sidebar-panel, .composer-field[data-field="live"]' : '[data-glass]';
-  document.querySelectorAll<HTMLElement>(selector).forEach((node, index) => {
+  document.querySelectorAll<HTMLElement>(selector).forEach((node) => {
     if (!node.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return;
-    const id = node.dataset.glass || String(index);
+    const id = node.dataset.glass || (node.dataset.field === 'live' ? 'composer' : 'sidebar');
     const box = rectOf(node);
     if (box.w < 2 || box.h < 2) return;
     const radius = Math.min(parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0, box.h / 2, box.w / 2);
@@ -251,6 +254,7 @@ export function glassActive(): boolean { return active; }
 /** Боковые панели - нативные плитки стекла со своим веб-видом: хост создал их, и стекло включено. */
 export const nativeTiles = (): boolean => active && window.koddiTiles === true;
 export const onGlassChange = (fn: () => void): (() => void) => { listeners.add(fn); return () => listeners.delete(fn); };
+export const useGlassUnderlay = (): boolean => useSyncExternalStore(onGlassChange, glassUnderlay);
 export const useNativeTiles = (): boolean => useSyncExternalStore(onGlassChange, nativeTiles);
 
 export function setGlassEnabled(enabled: boolean, remember = true): void {
@@ -261,6 +265,7 @@ export function setGlassEnabled(enabled: boolean, remember = true): void {
   }
   active = next;
   root.classList.toggle('glass', next);
+  root.classList.toggle('glass-underlay', glassUnderlay());
   root.classList.toggle('native-tiles', next && window.koddiTiles === true);
   push(true);
   kickGlass();
@@ -282,7 +287,7 @@ function watch(): void {
   document.addEventListener('visibilitychange', wake);
   addEventListener('koddi:window-active', (event) => { if ((event as CustomEvent<boolean>).detail) wake(); });
   for (const type of ['transitionstart', 'transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel', 'pointerdown', 'keydown', 'scroll']) document.addEventListener(type, kickGlass, true);
-  new MutationObserver(kickGlass).observe(document.getElementById('root') ?? document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-open', 'aria-expanded', 'data-focus', 'data-glass-fade'] });
+  new MutationObserver(kickGlass).observe(document.getElementById('root') ?? document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-open', 'aria-expanded', 'data-focus', 'data-glass', 'data-glass-fade'] });
   new MutationObserver(() => { push(true); kickGlass(); }).observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-surface'] });
   // после ресайза мышью блоки сообщаются заново
   let resizing = root.classList.contains('resizing');
