@@ -1,0 +1,71 @@
+name: Собрать выпуск 1.4.0 из проверенного образа
+on:
+  push:
+    branches: ['codex/macos-publish-1.4.0']
+concurrency:
+  group: signed-macos-release
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  windows:
+    if: github.repository == 'goshkow/dokkyapp' && github.actor == 'goshkow' && !github.event.deleted
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-windows.yml
+    secrets:
+      WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
+      WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+  publish:
+    needs: windows
+    if: github.repository == 'goshkow/dokkyapp' && github.actor == 'goshkow' && github.event_name == 'push' && github.ref == 'refs/heads/codex/macos-publish-1.4.0' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Собрать образ и сверить все файлы с проверенной установкой
+        env:
+          SOURCE: cdbf3f8576840e637e46daa41504ee219ee160d1
+        run: |
+          set -euo pipefail
+          repo=https://github.com/goshkow/dokkyapp.git
+          git init -q
+          git fetch --no-tags --depth=2 "$repo" "$GITHUB_REF"
+          [[ "$(git rev-parse FETCH_HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse FETCH_HEAD^)" == ebd2ddfab6a281ffed2633675a6d862aa9163b4b ]]
+          [[ "$(git ls-remote "$repo" refs/heads/main | cut -f1)" == "$SOURCE" ]]
+          git restore --source=FETCH_HEAD -- signed-payload
+          cd signed-payload
+          cat part-aaa part-aab part-aac part-aad rest-aaa rest-aab rest-aac rest-aad rest-aae rest-aaf rest-aag > Dokky-1.4.0-macOS-arm64.dmg
+          sha256sum --check <<'HASHES'
+          aae59e3b3cf43dead2c36da3cdec065258983fba913657955eac65a480b83c91  Dokky-1.4.0-macOS-arm64.dmg
+          69d14a74e6f1071cb0338c4ff93bc3c42d555f29fbf668cb8d0fd16ddc8d416f  Dokky-1.4.0-macOS-arm64.json
+          6bec2cd4cda67e2685061cb98e8808bedcf4bb9dc474f07abe8d7a3cde8e5f95  RELEASE_NOTES-1.4.0.md
+          00724731ecca1b03c967895cdec16d142e518583a28f81484ba2a681e7f74221  SHA256SUMS-macos.txt
+          HASHES
+          sha256sum --check SHA256SUMS-macos.txt
+          jq -e '.app_version == "1.4.0" and .architecture == "arm64" and .update_compatible == true and .ad_hoc_signed == false' Dokky-1.4.0-macOS-arm64.json
+          tags=$(git ls-remote "$repo" refs/tags/v1.4.0)
+          [[ -z "$tags" ]]
+      - uses: actions/download-artifact@v8
+        with:
+          name: dokky-windows-x64
+          path: windows
+      - name: Проверить установщик и переносную версию Windows
+        env:
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" == 1.4.0 ]]
+          cd windows
+          test -s Dokky-1.4.0-Windows-x64-Setup.exe
+          test -s Dokky-1.4.0-Windows-x64-portable.zip
+          sha256sum --check SHA256SUMS-windows.txt
+      - name: Опубликовать через Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd signed-payload
+          gh release create v1.4.0 Dokky-1.4.0-macOS-arm64.dmg Dokky-1.4.0-macOS-arm64.json SHA256SUMS-macos.txt RELEASE_NOTES-1.4.0.md ../windows/Dokky-1.4.0-Windows-x64-Setup.exe ../windows/Dokky-1.4.0-Windows-x64-portable.zip ../windows/SHA256SUMS-windows.txt \
+            --target cdbf3f8576840e637e46daa41504ee219ee160d1 --title "Докки 1.4.0 для macOS и Windows" --notes-file RELEASE_NOTES-1.4.0.md --latest
