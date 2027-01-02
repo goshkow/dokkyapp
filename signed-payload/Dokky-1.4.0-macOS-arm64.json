@@ -1,0 +1,14 @@
+{
+  "file": "Dokky-1.4.0-macOS-arm64.dmg",
+  "sha256": "aae59e3b3cf43dead2c36da3cdec065258983fba913657955eac65a480b83c91",
+  "bytes": 227482061,
+  "app_version": "1.4.0",
+  "app_build": "1.4.0",
+  "architecture": "arm64",
+  "source_executable_sha256": "f8881999c48b07d97374da39798da3632073849b514353e1c1728a6ae9099e82",
+  "update_compatible": true,
+  "ad_hoc_signed": false,
+  "notarization_performed": false,
+  "dmgbuild_version": "1.6.7",
+  "background_sha256": "f9240b4d7b9e20c16bd9b1b32c84723f389950af221cf2b8af3f1b3a96304a3e"
+}

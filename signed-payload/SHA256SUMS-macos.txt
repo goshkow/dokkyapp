@@ -1,0 +1,1 @@
+aae59e3b3cf43dead2c36da3cdec065258983fba913657955eac65a480b83c91  Dokky-1.4.0-macOS-arm64.dmg
