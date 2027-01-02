@@ -13,12 +13,13 @@ import { composer, setText, uploadPath, upload } from './composer';
 import { guarded, notify } from './overlay';
 import { enqueueDraft, interruptAndSend } from './queue';
 import { attachFromField, siteFieldActive } from './siteField';
-import { cancelVoice, stopVoice, toggleVoice, voiceLevels } from './voice';
+import { cancelVoice, stopVoice, toggleVoice, voiceLevel } from './voice';
 
 export interface FieldMirror {
   text: string;
   cleared: number;
   hasFiles: boolean;
+  voicePreview?: string;
   recording: boolean;
   transcribing: boolean;
   dragging: boolean;
@@ -41,14 +42,13 @@ export const fieldHost = createStore({
 export const useFieldHost = <S,>(selector: (state: ReturnType<typeof fieldHost.get>) => S): S => useStore(fieldHost, selector);
 
 export const voiceMeter = createStore<{ levels: number[] }>({ levels: [] });
-export const METER_BARS = 36;
 
 const sync = () => {
-  const { text, attachments, uploads, recording, transcribing, dragging, focus } = composer.get();
+  const { text, attachments, uploads, voicePreview, recording, transcribing, dragging, focus } = composer.get();
   // набор и очистка могут попасть в один пакет зеркала, в котором текст снова пуст
   const previous = fieldMirror.get();
   const cleared = previous.cleared + Number(!text && Boolean(previous.text));
-  fieldMirror.set({ text, cleared, hasFiles: attachments.length + uploads.length > 0, recording, transcribing, dragging, focus });
+  fieldMirror.set({ text, cleared, voicePreview, hasFiles: attachments.length + uploads.length > 0, recording, transcribing, dragging, focus });
 };
 
 // один relay ограничен 4 МиБ: большую вставку собираем до открытия кнопки восстановления
@@ -70,7 +70,7 @@ export function startFieldMirror(): void {
   let timer = 0;
   const watchVoice = () => {
     const recording = composer.get().recording;
-    if (recording && !timer) timer = window.setInterval(() => voiceMeter.set({ levels: voiceLevels(METER_BARS) }), 33);
+    if (recording && !timer) timer = window.setInterval(() => voiceMeter.set({ levels: [voiceLevel()] }), 33);
     else if (!recording && timer) { window.clearInterval(timer); timer = 0; voiceMeter.set({ levels: [] }); }
   };
   composer.subscribe(watchVoice);

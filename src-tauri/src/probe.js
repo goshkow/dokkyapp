@@ -26,12 +26,20 @@
       await invoke('probeLoss');
       return;
     }
-    const visibility = platform === 'mac' && !popup ? document.visibilityState : undefined;
     let layout;
     if (platform === 'mac' && !popup && root.classList.contains('glass-capable')) {
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const bottom = rect('.mode-switch').bottom;
+      const voiceReady = !!(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode && window.MediaRecorder);
+      const socket = await new Promise(resolve => {
+        const ws = new WebSocket('ws://' + location.host + '/api/dokky/coding/live');
+        ws.onopen = () => { resolve(true); ws.close(); };
+        ws.onerror = () => resolve(false);
+        setTimeout(() => resolve(false), 3500);
+      });
+      for (let i = 0; i < 50 && document.visibilityState !== 'visible'; i++) await pause();
       layout = {
+        voiceReady, socket,
         glass: root.classList.contains('glass'),
         gap: rect('.side-tiles').top - bottom,
         scrollGap: rect('.sidebar-scroll').top - bottom,
@@ -40,6 +48,7 @@
         fade: getComputedStyle(document.querySelector('.chat-edge-fade-bottom')).display,
       };
     }
+    const visibility = platform === 'mac' && !popup ? document.visibilityState : undefined;
     await invoke('probe', {platform, ready, visibility, layout, restored, controls, api: api.ok, frame: frame.mode,
       secretVisible: document.cookie.includes('koddi_desktop_session')});
   })().catch(e => invoke('probe', {error: String(e).slice(0,200)}));

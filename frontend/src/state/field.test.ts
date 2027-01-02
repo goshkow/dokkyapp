@@ -5,7 +5,7 @@ vi.mock('../lib/mirror', () => ({ isMirror: true, remote: (_name: string, local:
 vi.mock('./chat', () => ({ send: vi.fn(), sendOrStop: vi.fn() }));
 vi.mock('./codingSession', () => ({ recordCodingActivity: vi.fn() }));
 vi.mock('./queue', () => ({ enqueueDraft: vi.fn(), interruptAndSend: vi.fn() }));
-vi.mock('./voice', () => ({ cancelVoice: vi.fn(), stopVoice: vi.fn(), toggleVoice: vi.fn(), voiceLevels: vi.fn() }));
+vi.mock('./voice', () => ({ cancelVoice: vi.fn(), stopVoice: vi.fn(), toggleVoice: vi.fn(), voiceLevel: vi.fn() }));
 vi.mock('./overlay', () => ({ notify: vi.fn(), guarded: (fn: unknown) => fn }));
 vi.mock('./siteField', () => ({ siteFieldActive: () => false, attachFromField: vi.fn() }));
 import { uploadFromField } from './field';

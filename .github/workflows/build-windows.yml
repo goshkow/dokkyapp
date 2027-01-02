@@ -101,7 +101,7 @@ jobs:
           python -m pip install -e ".[dev,tauri-windows]"
           python -m playwright install chromium-headless-shell
           python -m ruff check backend tests scripts
-          python -m pytest -q tests/test_dokky_client.py tests/test_tauri_sidecar.py tests/test_ingress.py tests/test_file_read_cache.py tests/test_appearance_settings.py
+          python -m pytest -q tests/test_code_live.py tests/test_dokky_client.py tests/test_tauri_sidecar.py tests/test_ingress.py tests/test_file_read_cache.py tests/test_appearance_settings.py
           cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
       # On hosted Windows the WebView2 debug port can be unavailable even when
@@ -110,7 +110,10 @@ jobs:
         run: >-
           python scripts/smoke_next.py scenario_boot_and_open scenario_send_stream
           scenario_cloud scenario_cloud_send scenario_history_anchor scenario_search
-          scenario_cached_history scenario_live_stream scenario_par_login scenario_site_surface
+          scenario_cached_history scenario_live_stream scenario_par_login scenario_site_surface scenario_voice_segments
+
+      - name: Голосовые задачи в Code на тестовом микрофоне
+        run: python scripts/smoke_code_live.py live-test
 
       - name: Сборка и проверка Tauri
         shell: pwsh

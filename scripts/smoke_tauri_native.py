@@ -31,6 +31,7 @@ def check(exe: Path):
                 assert result.pop("visibility") == "visible", result
                 layout = result.pop("layout", None)
                 if layout is not None:
+                    assert layout["voiceReady"] and layout["socket"], layout
                     assert layout["glass"] and layout["live"], layout
                     assert layout["gap"] >= 8 and layout["scrollGap"] > layout["gap"], layout
                     assert layout["controls"] == ["pill", "product", "mode"], layout

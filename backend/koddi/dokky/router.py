@@ -12,11 +12,13 @@ import asyncio
 import httpx
 
 from koddi.dokky.client import API, ORIGIN, DokkyError, dokky
+from koddi.dokky.voice import router as voice_router
 from koddi.dokky.privacy import scrub_event_line
 from koddi.policy.network import NetworkAccessError, NetworkLimits, fetch_response
 from koddi.storage.db import get_setting
 
 router = APIRouter(prefix="/api/dokky")
+router.include_router(voice_router)
 
 
 def failure(exc: DokkyError):
@@ -164,7 +166,7 @@ async def upload(file: UploadFile, request: Request):
 
 @router.post("/cloud/speech/transcriptions")
 async def transcribe(audio: UploadFile, request: Request, seconds: int = Form(0)):
-    """Один сегмент записи: приложение режет речь по паузам и шлёт куски, сервер Докки распознаёт каждый."""
+    """Серверный резерв диктовки, если TinyASR не вернул итоговый текст на устройстве."""
     content = await audio.read(25 * 1024 * 1024 + 1)
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(413, "Запись превышает 25 МБ")

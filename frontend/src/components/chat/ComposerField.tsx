@@ -10,6 +10,9 @@ import { fieldActions, uploadFromField, useField, useFieldHost, voiceMeter } fro
 import { pressOutsideSurface, surface, useSurface } from '../../state/surface';
 import { useUi } from '../../state/ui';
 import { StopGlyph } from '../ui/DokkyIcons';
+import { CodeLive, LiveButton } from './CodeLive';
+import { warmVoice } from '../../state/voice';
+import { DictationLine } from './DictationLine';
 import { VoiceWave } from './VoiceWave';
 import { appendPastedText, pastedTextFile } from '../../lib/pastedText';
 import { promptHistory, rememberPrompt, stepHistory, type PromptScope } from '../../lib/promptHistory';
@@ -18,7 +21,7 @@ import { findToken } from '../../lib/suggestToken';
 import { suggestActions } from '../../state/suggest';
 import { notify } from '../../state/overlay';
 
-const levelsFromMeter = (count: number): number[] => voiceMeter.get().levels.slice(0, count);
+const levelFromMeter = () => voiceMeter.get().levels[0] ?? 0;
 
 const draftLength = (busy: boolean, text: string, development: boolean) => (busy ? null : lengthState(text.trim().length, development ? CODE_LIMIT : CHAT_LIMIT));
 
@@ -52,6 +55,8 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
   const cleared = useField((s) => s.cleared);
   const mirrored = useField((s) => s.text);
   const hasFiles = useField((s) => s.hasFiles);
+  const [live, setLive] = useState<(() => boolean) | null>(null);
+  const preview = useField((s) => s.voicePreview);
   const recording = useField((s) => s.recording);
   const transcribing = useField((s) => s.transcribing);
   const focus = useField((s) => s.focus);
@@ -229,10 +234,14 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
     <div
       className="composer-field"
       data-field="live"
+      data-live-call={Boolean(live) || undefined}
+      data-dictating={Boolean((recording || transcribing) && preview) || undefined}
       data-multiline={String(multiline)}
       // меню режимов сайта закрывается нажатием мимо него, а нажатие в поле приложения странице не видно
       onPointerDownCapture={() => { if (surface.get().siteField?.tabs?.items.some((tab) => tab.open)) void pressOutsideSurface(); }}
     >
+      {live && development && <CodeLive current={live} close={() => setLive(null)} />}
+      {voiceBusy && preview && <DictationLine text={[mirrored, preview].filter(Boolean).join(' ')} />}
       {site && siteSearch && !voiceBusy && <span className="composer-icon composer-search-mark" aria-hidden="true"><Search /></span>}
       <button
         id="attach"
@@ -346,15 +355,18 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
           }
         }}
       />
-      {recording && <VoiceWave levels={isMirror ? levelsFromMeter : undefined} />}
-      {recording && <VoiceTimer />}
+      {recording && <VoiceWave level={isMirror ? levelFromMeter : undefined} />}
+
       {length && <span className="composer-length" role="status" data-over={length.over || undefined} title={length.over ? 'Сократите текст или прикрепите его файлом' : 'Длина сообщения'}>{length.label}</span>}
       {tall && !site && (
         <button id="expand-composer" type="button" className="composer-icon expand-composer" title="Развернуть поле ввода" aria-label="Развернуть поле ввода" onClick={() => void fieldActions.expand()}>
           <Maximize2 aria-hidden="true" />
         </button>
       )}
-      <button id="voice" type="button" className={`composer-icon${recording ? ' recording' : ''}`} hidden={transcribing} title={recording ? 'Завершить запись и распознать' : 'Голосовой ввод'} aria-label={recording ? 'Завершить запись и распознать' : 'Голосовой ввод'} onClick={() => void fieldActions.toggleVoice()}>
+      {development && !isMirror && !voiceBusy && !ready && !live && !stopping && (
+        <LiveButton start={(current) => setLive(() => current)} />
+      )}
+      <button onMouseEnter={warmVoice} onFocus={warmVoice} id="voice" type="button" className={`composer-icon${recording ? ' recording' : ''}`} hidden={transcribing || Boolean(live)} title={recording ? 'Завершить запись и распознать' : 'Голосовой ввод'} aria-label={recording ? 'Завершить запись и распознать' : 'Голосовой ввод'} onClick={() => void fieldActions.toggleVoice()}>
         {recording ? <StopGlyph /> : <Mic aria-hidden="true" />}
       </button>
       <button id="queue-draft" type="button" className="composer-icon" title={enterSends ? `Добавить в очередь (${mod()}Enter)` : 'Добавить в очередь'} aria-label="Добавить в очередь" hidden={!steering} onClick={() => { remember(); void fieldActions.queue(); }}>
@@ -381,17 +393,6 @@ export function ComposerField({ attach, menuOpen, onExpanded }: { attach?: RefOb
       </button>
     </div>
   );
-}
-
-/** Длительность записи: видно, что микрофон слушает, и сколько осталось до предела в 5 минут. */
-function VoiceTimer() {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const started = Date.now();
-    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 500);
-    return () => window.clearInterval(timer);
-  }, []);
-  return <span className="voice-timer" aria-hidden="true">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span>;
 }
 
 /** Вид поля целиком: блок #composer без остального содержимого, на который опираются стили записи. */

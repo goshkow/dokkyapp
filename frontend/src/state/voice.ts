@@ -1,6 +1,6 @@
-/* Голосовой ввод как на сайте Докки: запись режется на куски по паузам в речи, каждый кусок сразу уходит на сервер
-   Докки и распознаётся там (до двух запросов одновременно), текст склеивается по порядку и виден по мере готовности.
-   Отдельный путь остаётся только для внутреннего тестового режима: локальное распознавание всей записи. */
+import * as dictation from '../live/dictation.js';
+import { view } from './view';
+import { ui } from './ui';
 import { osName } from '../lib/platform';
 import { api, post } from '../lib/api';
 import { readText, writeText } from '../lib/storage';
@@ -10,304 +10,183 @@ import { composer } from './composer';
 import { data, login } from './data';
 import { confirmDialog, notify } from './overlay';
 
-const MAX_RECORDING_MS = 300_000;
-const MAX_PARALLEL = 2;
-/** Кусок закрывается принудительно, если говорят дольше этого времени и сделали паузу. */
-const LONG_SEGMENT_MS = 6000;
+const MAX_RECORDING_MS = 295_000;
 
-interface Session {
-  stream: MediaStream;
-  context: AudioContext | null;
-  analyser: AnalyserNode | null;
-  recorder: MediaRecorder | null;
-  abort: AbortController;
-  texts: string[];
-  tasks: Promise<void>[];
-  waiters: Array<() => void>;
-  active: number;
-  count: number;
-  error: Error | null;
-  timer: number;
-  started: number;
-  draft: string;
-  stopRequested: boolean;
-  cancelled: boolean;
-  submit: boolean;
-  finishing: boolean;
+const access = async (path: string, init: RequestInit) => {
+  const response = await fetch(path.replace('/api/dictation/', '/api/dokky/dictation/'), init);
+  if (!response.ok) throw new Error('Модель диктовки недоступна');
+  return response;
+};
+
+export function warmVoice() {
+  const account = data.get().account;
+  if (!account?.authenticated || account.internal_test || !account.user?.id) return;
+  dictation.configure(access, account.user.id);
+  void dictation.warm(true);
 }
 
-let session: Session | null = null;
-let localStop: ((cancel: boolean) => void) | null = null;
-let transcribing: { abort: AbortController; draft: string } | null = null;
+let session: { analyser: AnalyserNode | null; cancel(): void; stop(submit: boolean): void } | null = null;
+let pending: AbortController | null = null;
 
-/** Куски приходят не по порядку: склеиваем по номерам и поправляем многоточия на стыках. */
-export function joinSegments(segments: Array<string | undefined>): string {
-  let text = '';
-  for (const segment of segments) {
-    if (segment == null) break;
-    let next = String(segment).trim();
-    if (!next) continue;
-    if (text && /(?:\.{3,}|…)\s*$/u.test(text)) {
-      text = text.replace(/\s*(?:\.{3,}|…)\s*$/u, '').trimEnd();
-      next = next.replace(/^(["«“‘(\[]*)(\p{L})/u, (_all, prefix: string, letter: string) => prefix + letter.toLocaleLowerCase());
-    }
-    text += `${text ? ' ' : ''}${next}`;
-  }
-  return text;
-}
-
-/** Уровень звука для волны над полем ввода: значения 0..1 по частотным полосам. */
-export function voiceLevels(count: number): number[] {
+const samples = new Uint8Array(1024);
+export function voiceLevel(): number {
   const analyser = session?.analyser;
-  if (!analyser) return Array.from({ length: count }, () => 0);
-  const bins = new Uint8Array(analyser.frequencyBinCount);
-  analyser.getByteFrequencyData(bins);
-  const usable = Math.min(bins.length, 56);
-  return Array.from({ length: count }, (_value, index) => {
-    const from = Math.floor((index / count) * usable);
-    const to = Math.max(from + 1, Math.floor(((index + 1) / count) * usable));
-    let sum = 0;
-    for (let i = from; i < to; i += 1) sum += bins[i] ?? 0;
-    return Math.min(1, (sum / (to - from) / 255) * 1.6);
-  });
+  if (!analyser) return 0;
+  analyser.getByteTimeDomainData(samples);
+  let energy = 0;
+  for (const sample of samples) energy += (sample - 128) ** 2;
+  const rms = Math.sqrt(energy / samples.length);
+  return Math.min(1, Math.sqrt(Math.max(0, rms - 1) / 20));
 }
 
 const mimeFor = (): string => ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'].find((type) => MediaRecorder.isTypeSupported?.(type)) ?? '';
 const extensionFor = (mime: string): string => (mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm');
 
-function release(current: Session): void {
-  window.clearInterval(current.timer);
-  current.stream.getTracks().forEach((track) => track.stop());
-  void current.context?.close().catch(() => undefined);
-  current.analyser = null;
-  current.context = null;
+export function cancelVoice() {
+  pending?.abort();
+  pending = null;
+  session?.cancel();
 }
-
-function restoreDraft(draft: string): void {
-  composer.set({ text: draft });
-}
-
-/** Запись остановлена без распознавания (во время записи) или распознавание отменено. */
-export function cancelVoice(): void {
-  if (localStop) return localStop(true);
-  if (transcribing) {
-    transcribing.abort.abort();
-    const { draft } = transcribing;
-    transcribing = null;
-    composer.set({ transcribing: false, voicePreview: '' });
-    restoreDraft(draft);
-    setStatus('Распознавание отменено');
-    return;
-  }
-  const current = session;
-  if (!current) return;
-  current.cancelled = true;
-  current.stopRequested = true;
-  current.abort.abort();
-  if (current.recorder?.state === 'recording') current.recorder.stop();
-  else void finish(current);
-}
-
-/** Завершить запись; submit - отправить сообщение сразу после распознавания (Enter или кнопка отправки). */
-export function stopVoice(submit = false): void {
-  const current = session;
-  if (!current || current.stopRequested) return;
-  current.stopRequested = true;
-  current.submit = submit;
-  if (current.recorder?.state === 'recording') current.recorder.stop();
-}
-
-async function finish(current: Session): Promise<void> {
-  if (current.finishing) return;
-  current.finishing = true;
-  release(current);
-  session = null;
-  composer.set({ recording: false });
-  if (current.cancelled) {
-    composer.set({ voicePreview: '' });
-    restoreDraft(current.draft);
-    setStatus('Запись отменена');
-    return;
-  }
-  transcribing = { abort: current.abort, draft: current.draft };
-  composer.set({ transcribing: true });
-  setStatus('Распознаю речь…');
-  try {
-    await Promise.all(current.tasks);
-    if (current.abort.signal.aborted || transcribing?.abort !== current.abort) return;
-    const text = joinSegments(current.texts).trim();
-    if (text) composer.set({ text: [current.draft.trim(), text].filter(Boolean).join(' ') });
-    else restoreDraft(current.draft);
-    if (current.error) throw current.error;
-    if (!text) throw new Error('Речь не распознана');
-    setStatus('Запись распознана');
-    transcribing = null;
-    composer.set({ transcribing: false, voicePreview: '' });
-    if (current.submit) await send();
-  } catch (error) {
-    notify((error as Error).message || 'Не удалось распознать речь', true);
-  } finally {
-    if (transcribing?.abort === current.abort) transcribing = null;
-    composer.set({ transcribing: false, voicePreview: '' });
-  }
-}
-
-function sendSegment(current: Session, blob: Blob, seconds: number): void {
-  const index = current.count;
-  current.count += 1;
-  const task = (async () => {
-    if (current.active >= MAX_PARALLEL) await new Promise<void>((resolve) => current.waiters.push(resolve));
-    else current.active += 1;
-    try {
-      if (current.abort.signal.aborted) return;
-      const form = new FormData();
-      form.append('audio', new File([blob], `voice-${Date.now()}-${index}.${extensionFor(blob.type)}`, { type: blob.type || 'audio/webm' }));
-      form.append('seconds', String(seconds));
-      const result = await api<{ text?: string }>('/api/dokky/cloud/speech/transcriptions', { method: 'POST', body: form, signal: current.abort.signal });
-      current.texts[index] = String(result.text ?? '').trim();
-      composer.set({ voicePreview: joinSegments(current.texts) });
-    } catch (error) {
-      if ((error as Error).name !== 'AbortError' && !current.abort.signal.aborted) current.error = error as Error;
-    } finally {
-      const next = current.waiters.shift();
-      if (next) next();
-      else current.active -= 1;
-    }
-  })();
-  current.tasks.push(task);
-}
-
-function startSegment(current: Session): void {
-  const mime = mimeFor();
-  const recorder = new MediaRecorder(current.stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 48000 });
-  const chunks: Blob[] = [];
-  const started = Date.now();
-  let heard = false;
-  let lastSpeech = 0;
-  let speechFrames = 0;
-  let floor = 3;
-  current.recorder = recorder;
-  recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
-  recorder.onstop = () => {
-    window.clearInterval(current.timer);
-    const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
-    const blob = new Blob(chunks, { type: recorder.mimeType || mime || 'audio/webm' });
-    // хвост тишины после последнего куска не отправляем
-    const trailingSilence = !heard && current.count > 0 && seconds <= 2;
-    if (!current.cancelled && !trailingSilence && blob.size) sendSegment(current, blob, seconds);
-    else if (!current.cancelled && !trailingSilence && seconds > 1) {
-      current.error = new Error('Не удалось сохранить часть записи');
-      current.stopRequested = true;
-    }
-    if (!current.stopRequested && current.stream.active && Date.now() - current.started < MAX_RECORDING_MS) {
-      startSegment(current);
-      return;
-    }
-    void finish(current);
-  };
-  recorder.start();
-  const samples = new Uint8Array(current.analyser?.fftSize ?? 256);
-  current.timer = window.setInterval(() => {
-    const now = Date.now();
-    const elapsed = now - started;
-    if (current.analyser) {
-      current.analyser.getByteTimeDomainData(samples);
-      let peak = 0;
-      for (const value of samples) peak = Math.max(peak, Math.abs(value - 128));
-      const speaking = peak > Math.max(7, floor * 2.6);
-      if (speaking) { speechFrames += 1; if (speechFrames >= 2 || heard) { heard = true; lastSpeech = now; } }
-      else { speechFrames = 0; floor = floor * 0.94 + peak * 0.06; }
-    }
-    if (now - current.started >= MAX_RECORDING_MS) stopVoice(false);
-    const silenceNeeded = elapsed >= LONG_SEGMENT_MS ? 900 : 1700;
-    if (recorder.state === 'recording' && heard && (elapsed >= LONG_SEGMENT_MS || (current.context?.state === 'running' && elapsed >= 1200 && now - lastSpeech >= silenceNeeded))) recorder.stop();
-  }, 120);
-}
-
-async function localRecording(stream: MediaStream, draft: string): Promise<void> {
-  const recorder = new MediaRecorder(stream);
-  const chunks: Blob[] = [];
-  recorder.ondataavailable = (event) => chunks.push(event.data);
-  let cancelled = false;
-  const stopLocal = (cancel: boolean) => { cancelled = cancel; if (recorder.state === 'recording') recorder.stop(); };
-  localStop = stopLocal;
-  recorder.onstop = () => {
-    stream.getTracks().forEach((track) => track.stop());
-    localStop = null;
-    composer.set({ recording: false });
-    if (cancelled) return void setStatus('Запись отменена');
-    void (async () => {
-      try {
-        const form = new FormData();
-        form.append('file', new Blob(chunks, { type: recorder.mimeType }), 'voice.webm');
-        setStatus('Распознаю речь…');
-        const result = await api<{ text?: string; error?: string }>('/api/speech/recording', { method: 'POST', body: form });
-        if (!result.text) throw new Error(result.error || 'Речь не распознана');
-        composer.set({ text: [draft.trim(), result.text].filter(Boolean).join(' ') });
-        setStatus('Запись распознана');
-      } catch (error) {
-        notify((error as Error).message, true);
-      }
-    })();
-  };
-  recorder.start();
-  composer.set({ recording: true });
-  setStatus('Идёт запись…');
-}
+export const abortVoice = cancelVoice;
+export function stopVoice(submit = false) { session?.stop(submit); }
 
 export async function toggleVoice(): Promise<void> {
-  if (!navigator.mediaDevices?.getUserMedia) return notify('Голосовой ввод недоступен в этой среде', true);
-  if (localStop) return localStop(false);
-  if (session) return stopVoice(false);
-  if (transcribing) return;
+  if (session) return stopVoice();
+  if (pending) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return notify('Голосовой ввод недоступен в этой среде', true);
   const account = data.get().account;
   const remote = !account?.internal_test;
   if (remote && !account?.authenticated) return login();
-  const consent = remote
-    ? { consented: readText('dokky-microphone-consent') === '1', model_status: 'installed' }
-    : await api<{ consented: boolean; model_status: string }>('/api/speech/status');
-  if (!consent.consented) {
-    if (!(await confirmDialog('Голосовой ввод', 'Микрофон используется для записи сообщения. Запись будет отправлена в Докки для распознавания.', 'Разрешить'))) return;
-    if (remote) writeText('dokky-microphone-consent', '1');
-    else await post('/api/speech/consent', { consented: true });
-  }
-  if (consent.model_status !== 'installed') return notify('Модуль распознавания речи не установлен. Запись не начата.', true);
-  let stream: MediaStream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  } catch {
-    return notify('Нет доступа к микрофону. Разрешите его в настройках ' + osName(), true);
-  }
-  const draft = composer.get().text;
-  if (!remote) return localRecording(stream, draft);
-  const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  let context: AudioContext | null = null;
-  let analyser: AnalyserNode | null = null;
-  try {
-    context = new Context();
-    void context.resume().catch(() => undefined);
-    analyser = context.createAnalyser();
-    analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.6;
-    context.createMediaStreamSource(stream).connect(analyser);
-  } catch {
-    context = null;
-    analyser = null;
-  }
-  const current: Session = {
-    stream, context, analyser, recorder: null, abort: new AbortController(), texts: [], tasks: [], waiters: [], active: 0, count: 0, error: null, timer: 0,
-    started: Date.now(), draft, stopRequested: false, cancelled: false, submit: false, finishing: false,
+  const controller = pending = new AbortController();
+  const { signal } = controller;
+  const owner = account?.user?.id;
+  const version = view.get().version;
+  const scope = ui.get().scope;
+  let currentSession: { cancel(): void } | undefined;
+  const check = () => {
+    if (owner !== data.get().account?.user?.id || version !== view.get().version || scope !== ui.get().scope) {
+      if (pending === controller || session === currentSession) cancelVoice();
+      dictation.configure(access, null);
+    }
   };
-  session = current;
-  composer.set({ recording: true, voicePreview: '' });
-  setStatus('Идёт запись…');
-  startSegment(current);
-}
-
-/** Отмена записи из любого места (смена чата, выход из аккаунта). */
-export function abortVoice(): void {
-  if (session || transcribing || localStop) {
-    if (localStop) localStop(true);
-    else cancelVoice();
-  }
+  const unsubscribe = [data.subscribe(check), view.subscribe(check), ui.subscribe(check)];
+  const cleanup = () => {
+    unsubscribe.forEach((off) => off());
+    if (pending === controller) pending = null;
+  };
+  let stream: MediaStream | undefined;
+  let context: AudioContext | undefined;
+  let preview: dictation.Preview | undefined;
+  let timer = 0;
+  const release = () => {
+    window.clearTimeout(timer);
+    preview?.();
+    stream?.getTracks().forEach((track) => track.stop());
+    void context?.close().catch(() => undefined);
+    cleanup();
+  };
+  try {
+    const consent = remote
+      ? { consented: readText('dokky-microphone-consent') === '1', model_status: 'installed' }
+      : await api<{ consented: boolean; model_status: string }>('/api/speech/status');
+    if (!consent.consented) {
+      if (!await confirmDialog('Голосовой ввод', remote
+        ? 'Сначала Докки попробует распознать речь на устройстве. Если это не получится, после остановки запись отправится в Докки для распознавания.'
+        : 'Разрешите использовать микрофон для записи сообщения.', 'Разрешить') || signal.aborted) return;
+      if (remote) writeText('dokky-microphone-consent', '1');
+      else await post('/api/speech/consent', { consented: true });
+    }
+    if (signal.aborted) return;
+    if (consent.model_status !== 'installed') return notify('Модуль распознавания речи не установлен', true);
+    if (remote) warmVoice();
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (signal.aborted) { release(); return; }
+    const draft = composer.get().text;
+    const mime = mimeFor();
+    const recorder = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 48000 });
+    const chunks: Blob[] = [];
+    let stopping = false;
+    let submit = false;
+    let final: Promise<string> | undefined;
+    let analyser: AnalyserNode | null = null;
+    const reset = () => {
+      release();
+      if (session !== current) return;
+      session = null;
+      composer.set({ recording: false, transcribing: false, voicePreview: '' });
+    };
+    const current = {
+      analyser,
+      cancel() {
+        controller.abort();
+        if (recorder.state === 'recording') recorder.stop();
+        reset();
+        setStatus('Запись отменена');
+      },
+      stop(sendNow: boolean) {
+        if (stopping || signal.aborted) return;
+        stopping = true;
+        submit = sendNow;
+        final = preview?.finish(signal);
+        if (recorder.state === 'recording') recorder.stop();
+        stream?.getTracks().forEach((track) => track.stop());
+        composer.set({ recording: false, transcribing: true });
+        setStatus('Распознаю речь…');
+      },
+    };
+    try {
+      context = new AudioContext();
+      void context.resume().catch(() => undefined);
+      analyser = context.createAnalyser();
+      analyser.fftSize = samples.length;
+      const source = context.createMediaStreamSource(stream);
+      source.connect(analyser);
+      if (remote) preview = dictation.start({ api: access, source, context, paint(text) {
+        if (!signal.aborted && session === current) composer.set({ voicePreview: text });
+      } });
+    } catch { /* при недоступном Web Audio остаётся полная запись */ }
+    const started = Date.now();
+    recorder.ondataavailable = ({ data }) => { if (!signal.aborted && data.size) chunks.push(data); };
+    recorder.onerror = () => {
+      if (session !== current) return;
+      current.cancel();
+      notify('Не удалось записать звук', true);
+    };
+    recorder.onstop = async () => {
+      if (session !== current || signal.aborted) return;
+      if (!stopping) current.stop(false);
+      const seconds = Math.min(300, Math.max(1, Math.ceil((Date.now() - started) / 1000)));
+      try {
+        let text = (await final)?.trim();
+        if (!text && !signal.aborted) {
+          const type = recorder.mimeType || mime || 'audio/webm';
+          const audio = new Blob(chunks, { type });
+          if (!audio.size) throw new Error('Запись пуста');
+          const body = new FormData();
+          body.append(remote ? 'audio' : 'file', audio, 'voice.' + extensionFor(type));
+          body.append('seconds', String(seconds));
+          const result = await api<{text?: string; error?: string}>(remote ? '/api/dokky/cloud/speech/transcriptions' : '/api/speech/recording', { method: 'POST', body, signal });
+          text = result.text?.trim();
+          if (!text) throw new Error(result.error || 'Речь не распознана');
+        }
+        if (signal.aborted || session !== current) return;
+        const before = composer.get().text;
+        composer.set({ text: [before.trim(), text].filter(Boolean).join(' ') });
+        reset();
+        setStatus('Запись распознана');
+        if (submit && before === draft) await send();
+      } catch (error) {
+        if (!signal.aborted) notify((error as Error).message || 'Не удалось распознать речь', true);
+      } finally { if (session === current) reset(); }
+    };
+    recorder.start();
+    currentSession = session = Object.assign(current, { analyser });
+    pending = null;
+    timer = window.setTimeout(() => current.stop(false), MAX_RECORDING_MS);
+    composer.set({ recording: true, voicePreview: '' });
+    setStatus('Идёт запись…');
+  } catch {
+    release();
+    if (!signal.aborted) notify('Проверьте доступ к микрофону в настройках ' + osName(), true);
+  } finally { if (pending === controller || signal.aborted) cleanup(); }
 }

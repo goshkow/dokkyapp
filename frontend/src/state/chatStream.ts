@@ -1,4 +1,5 @@
 /* События хода: живой текст, статус, журнал, план, лимиты. Один обработчик на локальный и облачный потоки. */
+import { reportVoiceStage } from './liveProgress';
 import { testResult, testStatus } from '../lib/testProgress';
 import { registerMedia } from '../lib/cloud';
 import { announceAgentNotice } from '../lib/bridge';
@@ -301,6 +302,7 @@ export async function consume(response: Response, chatId: Id, controller: AbortC
       else if (activity.text) setStatus(activity.text);
     }
     if (kind === 'auth.revoked') revoke();
+    reportVoiceStage(kind, payload.name);
     if (kind === 'correction.applied') {
       void hooks.sync().catch(() => undefined);
       void refreshQueue().catch(() => undefined);

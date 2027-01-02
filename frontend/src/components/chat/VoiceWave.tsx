@@ -1,31 +1,51 @@
 import { useEffect, useRef } from 'react';
-import { voiceLevels } from '../../state/voice';
+import { voiceLevel } from '../../state/voice';
 
-const BARS = 36;
+const STEP = 5;
+const PERIOD = 60;
 
-/** Волна записи: полоски следят за уровнем звука с микрофона, обновляются напрямую без перерисовки React. */
-export function VoiceWave({ levels: source = voiceLevels }: { levels?: (count: number) => number[] }) {
+/** Как на сайте, каждый столбик хранит пик за 60 мс. */
+export function VoiceWave({ level = voiceLevel }: { level?: () => number }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const wave = box.current!;
+    const track = document.createElement('span');
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    wave.replaceChildren(track);
+    const resize = () => {
+      const count = Math.ceil(wave.clientWidth / STEP) + 2;
+      while (track.childElementCount < count) track.prepend(document.createElement('i'));
+      while (track.childElementCount > count) track.firstElementChild!.remove();
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(wave);
+    const start = performance.now();
     let frame = 0;
-    const smooth = new Array<number>(BARS).fill(0);
-    const tick = () => {
-      const levels = source(BARS);
-      const bars = box.current?.children;
-      if (bars) {
-        for (let i = 0; i < BARS; i += 1) {
-          smooth[i] = Math.max(levels[i] ?? 0, (smooth[i] ?? 0) * 0.82);
-          (bars[i] as HTMLElement).style.transform = `scaleY(${(0.12 + smooth[i]! * 0.88).toFixed(3)})`;
+    let index = 0;
+    let peak = 0;
+    const tick = (now: number) => {
+      const position = Math.max(0, now - start) / PERIOD;
+      const next = Math.floor(position);
+      if (next > index) {
+        for (let i = 0; i < Math.min(track.childElementCount, next - index); i++) {
+          const bar = track.firstElementChild as HTMLElement;
+          bar.style.height = '';
+          track.append(bar);
         }
+        index = next;
+        peak = 0;
       }
+      const height = 2 + Math.round(22 * level());
+      if (height > peak) {
+        peak = height;
+        (track.lastElementChild as HTMLElement).style.height = height + 'px';
+      }
+      track.style.transform = reduced.matches ? 'none' : `translateX(${(index - position) * STEP}px)`;
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [source]);
-  return (
-    <div className="voice-wave" ref={box} role="img" aria-label="Идёт запись">
-      {Array.from({ length: BARS }, (_value, index) => <i key={index} />)}
-    </div>
-  );
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, [level]);
+  return <div className="voice-wave" ref={box} role="img" aria-label="Идёт запись" />;
 }

@@ -15,6 +15,10 @@ vi.mock('../../state/field', () => ({
   useField: (select: (s: unknown) => unknown) => select({ text: '', cleared: state.cleared, hasFiles: false, recording: state.recording, transcribing: false, focus: 0 }),
   useFieldHost: (select: (s: unknown) => unknown) => select({ menu: state.menu, suggest: state.suggest, suggestCount: state.suggestCount, place: 0, placeAt: 0 }),
 }));
+vi.mock('../../state/voice', () => ({ warmVoice: vi.fn() }));
+vi.mock('../../state/chat', () => ({ sendLocal: vi.fn(), stopRun: vi.fn() }));
+vi.mock('../../state/queue', () => ({ enqueueDraft: vi.fn() }));
+vi.mock('../../state/access', () => ({ requireDeveloper: vi.fn() }));
 vi.mock('./VoiceWave', () => ({ VoiceWave: () => null }));
 const suggest = vi.hoisted(() => ({ set: vi.fn(), move: vi.fn(), pick: vi.fn() }));
 vi.mock('../../state/suggest', () => ({ suggestActions: suggest }));
@@ -173,7 +177,7 @@ describe('кнопки поля, пока агент работает', () => {
   it('без текста справа голос и остановка', () => {
     state.running = true;
     const { container } = render(<ComposerField />);
-    expect(visible(container)).toEqual(['attach', 'voice', 'send']);
+    expect(visible(container)).toEqual(['attach', 'code-live-start', 'voice', 'send']);
     fireEvent.click(container.querySelector('#send')!);
     expect(actions.sendOrStop).toHaveBeenCalledTimes(1);
   });
@@ -191,4 +195,13 @@ describe('кнопки поля, пока агент работает', () => {
     fireEvent.click(container.querySelector('#queue-draft')!);
     expect(actions.queue).toHaveBeenCalledTimes(1);
   });
+});
+
+it('в пустом поле Live и микрофон рядом, во время записи Live скрыт', () => {
+  const { container, rerender } = render(<ComposerField />);
+  expect(container.querySelector('.code-live-start')).toBeTruthy();
+  expect(container.querySelector('#voice')).toBeTruthy();
+  state.recording = true;
+  rerender(<ComposerField />);
+  expect(container.querySelector('.code-live-start')).toBeNull();
 });

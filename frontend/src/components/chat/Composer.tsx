@@ -34,7 +34,6 @@ export function Composer() {
   const label = mode === 'research' ? 'Исследование без правок' : mode === 'review' ? 'Проверка' : 'Планирование';
   const recording = useComposer((s) => s.recording);
   const transcribing = useComposer((s) => s.transcribing);
-  const voicePreview = useComposer((s) => s.voicePreview);
   const dragging = useComposer((s) => s.dragging);
   const running = useChat((s) => s.running);
   const busy = useChat((s) => s.reasoningBusy);
@@ -128,7 +127,6 @@ export function Composer() {
       <RequestPanel />
       <SkillChips />
       <AttachmentStrip />
-      {(recording || transcribing) && voicePreview && <div className="voice-preview" role="status" aria-live="polite">{voicePreview}</div>}
       {native ? (
         <div ref={slot} className={`composer-field field-slot${expanded ? ' expanded' : ''}`} data-glass="composer" style={{ minHeight: height || undefined }} />
       ) : (

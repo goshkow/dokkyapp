@@ -1615,7 +1615,7 @@ def scenario_media_files_viewer():
 
 
 def scenario_voice_segments():
-    """Голосовой ввод: запись режется на куски, куски уходят на сервер по мере записи, текст склеивается по порядку."""
+    """При недоступной модели на устройстве целая запись уходит на сервер только после остановки."""
     api = cloud_api()
     api.extra["/api/dokky/session"] = lambda m, p, b, q: {**api.session(), "internal_test": False}
     sent = []
@@ -1643,15 +1643,19 @@ def scenario_voice_segments():
         page.click("#voice")
         page.wait_for_selector("#composer.recording .voice-wave", timeout=5000)
         check(page.locator("#composer textarea").is_hidden(), "во время записи вместо поля - волна")
-        # непрерывный звук закрывает первый кусок через ~6 с, его текст виден над полем ещё во время записи
-        page.wait_for_selector(".voice-preview", timeout=15000)
-        check("часть 1" in page.locator(".voice-preview").inner_text(), "готовый кусок виден во время записи")
-        # после завершения кусков не меньше двух, текст склеен по порядку и стоит после прежнего черновика
-        page.wait_for_timeout(2500)
+        page.wait_for_timeout(800)
+        gaps = page.evaluate("""() => {
+            const rect = s => document.querySelector(s).getBoundingClientRect();
+            const wave = rect('.voice-wave');
+            return [wave.left - rect('#attach').right, rect('#voice').left - wave.right,
+                    rect('.voice-wave span').width - wave.width];
+        }""")
+        check(all(0 <= gap <= 4 for gap in gaps[:2]) and gaps[2] >= 0, f"волна между кнопками: {gaps}")
+        check(not sent, "звук не уходит до остановки")
         page.click("#voice")
         page.wait_for_function("document.querySelector('#prompt').value.includes('часть')", timeout=15000)
         value = page.input_value("#prompt")
-        check(value.startswith("было часть 1") and len(sent) >= 2 and "часть 2" in value, f"текст записи: {value!r}, кусков {len(sent)}")
+        check(value == "было часть 1" and len(sent) == 1, f"текст записи: {value!r}, кусков {len(sent)}")
         check(page.locator("#composer.recording, #composer.transcribing").count() == 0, "режим записи не выключился")
         check(not page.errors, f"ошибки страницы: {page.errors}")
 

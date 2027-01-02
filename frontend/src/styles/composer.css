@@ -84,9 +84,6 @@ html[data-theme="light"] .agent-working #composer[data-product-scope="developmen
 
 /* голосовой ввод: во время записи вместо текста волна, готовые куски текста видны над полем */
 #composer.recording textarea { display: none; }
-.voice-wave { flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; justify-content: center; gap: 3px; padding: 0 6px; }
-.voice-wave i { flex: 1; max-width: 5px; height: 100%; border-radius: 3px; background: var(--text); opacity: 0.8; transform: scaleY(0.12); transform-origin: center; will-change: transform; }
-.voice-preview { margin: 0 6px 6px; padding: 8px 14px; max-height: 84px; overflow: auto; border-radius: 14px; background: var(--hover); color: var(--muted); font-size: var(--fs-13); line-height: 1.45; animation: pop-in 160ms var(--ease) both; }
 #composer.transcribing textarea { opacity: 0.55; }
 #composer.transcribing #voice { opacity: 0.5; }
 
@@ -206,7 +203,6 @@ html[data-theme="light"] .agent-working #composer[data-product-scope="developmen
 @keyframes queue-pulse { 50% { opacity: 0.35; } }
 
 /* запись: волна на всю ширину поля, «+» становится отменой, как на сайте Докки */
-#composer.recording .voice-wave i { background: var(--danger); }
 #composer.recording #attach, #composer.transcribing #attach { color: var(--text); }
 #composer.transcribing #send { opacity: 0.5; }
 /* без текста и вложений кнопка сжимается, а место рядом с микрофоном отдаёт строке ввода */
@@ -216,7 +212,6 @@ html:not(.glass) #send { --send-space: 34px; }
 @media (prefers-reduced-motion: reduce) { #send { transition: none; } }
 .composer-length { flex: none; align-self: center; padding: 0 4px; color: var(--muted); font-size: var(--fs-12); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .composer-length[data-over] { color: var(--danger); }
-.voice-timer { flex: none; min-width: 38px; color: var(--muted); font-size: var(--fs-12); font-variant-numeric: tabular-nums; }
 
 /* кнопка «к последнему сообщению» всегда в разметке: появляется и уходит плавно, а не через display */
 #composer .jump-bottom {
@@ -422,3 +417,78 @@ dialog.command-palette { width: min(560px, calc(100vw - 32px)); margin: 12vh aut
 .user-copy.folded > .user-text { max-height: 7lh; overflow: hidden; mask-image: linear-gradient(to bottom, #000 calc(100% - 2lh), transparent); }
 .user-more { display: block; margin-top: 4px; color: inherit; font-size: var(--fs-13); opacity: 0.72; }
 .user-more:hover, .user-copy.folded:hover > .user-more { opacity: 1; }
+
+.dictation-window {
+  --left-fade: 14px;
+  --right-fade: 12px;
+  flex: 0 0 100%;
+  min-width: 0;
+  overflow: clip;
+  height: 40px;
+  font-size: clamp(17px, 2.4vw, 20px);
+  letter-spacing: -.014em;
+  line-height: 40px;
+  color: var(--text);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--left-fade), #000 calc(100% - var(--right-fade)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--left-fade), #000 calc(100% - var(--right-fade)), transparent);
+  animation: dictationOpen .16s var(--ease);
+}
+.dictation-line {
+  width: max-content;
+  white-space: nowrap;
+  padding-inline: calc(var(--left-fade) + 2px) calc(var(--right-fade) + 2px);
+  transition: transform .2s cubic-bezier(.25,.78,.28,1);
+}
+.dictation-line span { display: inline-block; white-space: pre; animation: dictationWord .6s ease both; }
+@keyframes dictationOpen { from { height: 0; opacity: 0; } }
+@keyframes dictationWord {
+  from { opacity: 0; transform: translateY(4px); filter: blur(2px); }
+  12%,35% { color: light-dark(#1561d1,#63aaff); opacity: 1; transform: none; filter: none; }
+  to { color: var(--text); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dictation-window, .dictation-line, .dictation-line span { animation: none; transition: none; }
+}
+#composer .composer-field:is([data-dictating],[data-live-call]) {
+  flex-wrap: wrap;
+  row-gap: 0;
+  height: auto;
+}
+#composer .composer-field[data-dictating] textarea { display: none; }
+#composer.transcribing .dictation-window { flex: 1; order: 0; font-size: var(--fs-15); }
+#composer.transcribing #attach { order: -1; }
+#composer.recording :is(#attach,#voice) { background: var(--hover); border-radius: 50%; color: var(--text); }
+#composer .code-live-start {
+  background: linear-gradient(120deg,#1765cf,#7154d7,#ba4380,#1765cf);
+  background-size: 300% 100%;
+  animation: live-pulse 7s ease infinite;
+  color: white;
+  border-radius: 50%;
+  margin-inline-start: 2px;
+  order: 5;
+}
+@keyframes live-pulse { 50% { background-position: 100% 50%; } }
+#composer .code-live-start:hover { filter: brightness(1.1); color: white; }
+#composer .code-live {
+  flex: 0 0 100%; min-width: 0; display: flex; align-items: center;
+  flex-wrap: wrap; padding: 0 4px 5px; gap: 2px;
+  border-bottom: 1px solid var(--line); margin-bottom: 5px;
+  animation: pop-in 180ms var(--ease);
+}
+.code-live canvas { width: clamp(58px, 16%, 116px); height: 66px; pointer-events: none; }
+.code-live-copy { flex: 1; min-width: 0; padding-inline: 5px; }
+.code-live-heading { font-weight: 600; font-size: var(--fs-14); }
+.code-live time { margin-inline-start: 6px; font-size: var(--fs-12); color: var(--muted); font-variant-numeric: tabular-nums; }
+.code-live [role="status"] { display: block; font-size: var(--fs-13); color: var(--muted); }
+.code-live .live-caption { flex: 0 0 100%; padding: 0 10px 6px; max-height: 4.8em; overflow-y: auto; overflow-wrap: anywhere; font-size: var(--fs-14); }
+#composer .code-live button { color: var(--text); border-radius: 50%; }
+#composer .code-live [data-finish] { color: white; background: #d42f42; }
+#composer .code-live [aria-pressed=true] { background: var(--hover); color: var(--accent); }
+.code-live [data-mic]:not([aria-pressed=true]) svg:last-child,
+.code-live [data-mic][aria-pressed=true] svg:first-child { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  #composer :is(.code-live-start,.code-live) { animation: none; }
+}
+.voice-wave { display: flex; --wave-step: 5px; position: relative; flex: 1; min-width: 0; height: 36px; overflow: hidden; color: var(--muted); mask-image: linear-gradient(to right, transparent, #000 14%, #000 98%, transparent); }
+.voice-wave span { position: absolute; inset: 0 2px 0 auto; display: flex; align-items: center; gap: calc(var(--wave-step) - 2px); direction: ltr; will-change: transform; }
+.voice-wave i { flex: none; width: 2px; height: 2px; border-radius: 2px; background: currentColor; opacity: .8; }
